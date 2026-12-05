@@ -23,6 +23,8 @@ const MAX_EVENT_LINE_BYTES = 64 * 1024;
 const MAX_RECENT_HEARTBEATS = 12;
 const MAX_PHASES = 20;
 const MAX_TOP_STACKS = 30;
+const MAX_REPORT_RENAME_ATTEMPTS = 5;
+const REPORT_RENAME_RETRY_DELAY_MS = 20;
 
 const PROFILED_FILES = [
   'src/compareMerge/metadata/metadataIndexer.js',
@@ -188,6 +190,11 @@ function runBoundedWorker(input) {
     shell: false,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  const terminateOwnedWorkerOnExit = () => {
+    if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) {return;}
+    try {child.kill();} catch {}
+  };
+  process.once('exit', terminateOwnedWorkerOnExit);
   const startedAt = Date.now();
   let lastHeartbeatAt = startedAt;
   let pendingStdout = '';
@@ -277,6 +284,7 @@ function runBoundedWorker(input) {
     child.once('close', (exitCode, signal) => {
       clearTimeout(wallTimer);
       clearInterval(heartbeatTimer);
+      process.removeListener('exit', terminateOwnedWorkerOnExit);
       if (!timedOut && !rssExceeded && !outputExceeded) {
         if (isHeapOutOfMemory(stderrTail)) {
           supervisorStatus = 'heap-budget-exceeded';
@@ -361,10 +369,27 @@ function persistReport(reportPath, report) {
   const temporaryPath = `${reportPath}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(temporaryPath, serialized, 'utf8');
-    fs.renameSync(temporaryPath, reportPath);
+    renameReportWithRetry(temporaryPath, reportPath);
   } finally {
     if (fs.existsSync(temporaryPath)) {fs.unlinkSync(temporaryPath);}
   }
+}
+
+function renameReportWithRetry(temporaryPath, reportPath) {
+  for (let attempt = 1; attempt <= MAX_REPORT_RENAME_ATTEMPTS; attempt += 1) {
+    try {
+      fs.renameSync(temporaryPath, reportPath);
+      return;
+    } catch (error) {
+      if (!isTransientReportRenameError(error) || attempt === MAX_REPORT_RENAME_ATTEMPTS) {throw error;}
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, REPORT_RENAME_RETRY_DELAY_MS);
+    }
+  }
+}
+
+function isTransientReportRenameError(error) {
+  const code = error && typeof error === 'object' ? error.code : undefined;
+  return code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
 }
 
 function serializeBoundedReport(report) {
