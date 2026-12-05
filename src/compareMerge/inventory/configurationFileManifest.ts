@@ -5,6 +5,7 @@ import type { MetadataIdentity } from '../domain/compareContracts';
 import { metadataDescriptorPathKey, metadataManifestRelativePathKey } from '../metadataObjectLookup';
 import { throwIfCompareCancelled, type CompareCancellationToken } from '../compareCancellation';
 import { indexMetadataFolder } from '../metadata/metadataIndexer';
+import { appendCanonicalDirectoryEntryPath } from './canonicalPathAppend';
 
 export type ConfigurationArtifactKindHint =
   | 'metadataXml'
@@ -289,12 +290,11 @@ async function collectMetadataOwnedPaths(
     for (const wake of waitingWorkers) {wake();}
     waitingWorkers.clear();
   };
-  const enqueueDirectory = (directoryPath: string): void => {
-    const normalizedPath = path.normalize(directoryPath);
-    const key = normalizeDirectoryVisitKey(normalizedPath);
+  const enqueueDirectory = (canonicalDirectoryPath: string): void => {
+    const key = normalizeDirectoryVisitKey(canonicalDirectoryPath);
     if (visitedDirectories.has(key)) {return;}
     visitedDirectories.add(key);
-    queue.push(normalizedPath);
+    queue.push(canonicalDirectoryPath);
     outstandingDirectories += 1;
     signalWorkers();
   };
@@ -332,7 +332,7 @@ async function collectMetadataOwnedPaths(
         entries.sort((left, right) => left.name.localeCompare(right.name));
         for (const entry of entries) {
           throwIfCompareCancelled(cancellation);
-          const entryPath = path.join(directoryPath, entry.name);
+          const entryPath = appendCanonicalDirectoryEntryPath(directoryPath, entry.name);
           if (entry.isDirectory()) {
             enqueueDirectory(entryPath);
           } else if (entry.isFile()) {

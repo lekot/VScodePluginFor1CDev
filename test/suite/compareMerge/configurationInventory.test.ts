@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import fsPromises = require('fs/promises');
@@ -11,11 +12,79 @@ import {
 } from '../../../src/compareMerge/inventory/configurationInventory';
 import { createArtifactUnit } from '../../../src/compareMerge/inventory/configurationArtifacts';
 import { buildConfigurationFileManifest } from '../../../src/compareMerge/inventory/configurationFileManifest';
+import { appendCanonicalDirectoryEntryPath } from '../../../src/compareMerge/inventory/canonicalPathAppend';
 import { hydrateConfigurationInventoryFromManifest } from '../../../src/compareMerge/inventory/configurationInventory';
 import { findInventoryObjectByDescriptor, metadataDescriptorPathKey } from '../../../src/compareMerge/metadataObjectLookup';
 import type { MetadataIdentity } from '../../../src/compareMerge/domain/compareContracts';
 
 suite('ConfigurationInventory', () => {
+  test('appends canonical directory entries with exact path semantics for supported path flavors', () => {
+    const cases: Array<{ api: typeof path.posix; parent: string; name: string } | { api: typeof path.win32; parent: string; name: string }> = [
+      { api: path.posix, parent: '/', name: 'Пакеты\\Модуль.xml' },
+      { api: path.posix, parent: '/tmp/MiXeD/Пакеты', name: 'Файл.xml' },
+      { api: path.posix, parent: '.', name: 'Файл.xml' },
+      { api: path.posix, parent: './', name: 'Файл.xml' },
+      { api: path.win32, parent: 'C:\\', name: 'Пакеты.xml' },
+      { api: path.win32, parent: 'C:\\MiXeD\\Пакеты', name: 'Файл.xml' },
+      { api: path.win32, parent: '.', name: 'Файл.xml' },
+      { api: path.win32, parent: '.\\', name: 'Файл.xml' },
+      { api: path.win32, parent: 'C:.', name: 'Файл.xml' },
+      { api: path.win32, parent: '\\\\server\\share\\', name: 'Файл.xml' },
+    ];
+    for (const { api, parent, name } of cases) {
+      assert.strictEqual(appendCanonicalDirectoryEntryPath(parent, name, api), api.join(parent, name));
+    }
+    assert.strictEqual(appendCanonicalDirectoryEntryPath('/tmp/MiXeD', 'File\\Segment.xml', path.posix), '/tmp/MiXeD/File\\Segment.xml');
+  });
+
+  test('rejects non-basename directory entries for the selected path flavor', () => {
+    for (const name of ['', '.', '..', '/absolute', 'nested/child']) {
+      assert.throws(() => appendCanonicalDirectoryEntryPath('/tmp/Parent', name, path.posix), /valid basename/u);
+    }
+    for (const name of ['', '.', '..', '/absolute', '\\\\server\\share\\file.xml', 'nested/child', 'nested\\child']) {
+      assert.throws(() => appendCanonicalDirectoryEntryPath('C:\\Parent', name, path.win32), /valid basename/u);
+    }
+  });
+
+  test('reduces retained path memory for many names sharing one canonical parent', () => {
+    const helperPath = require.resolve('../../../src/compareMerge/inventory/canonicalPathAppend');
+    const script = `
+      const path = require('path');
+      const { appendCanonicalDirectoryEntryPath } = require(${JSON.stringify(helperPath)});
+      const count = 50000;
+      const parent = path.resolve('shared', 'MiXeD-Пакеты', 'Forms');
+      const names = Array.from({ length: count }, (_, index) => 'File-' + String(index).padStart(6, '0') + '-Абвгдежз.xml');
+      function retain(createPath) {
+        global.gc();
+        const before = process.memoryUsage().heapUsed;
+        const values = new Array(count);
+        for (let index = 0; index < count; index += 1) { values[index] = createPath(parent, names[index]); }
+        global.gc();
+        return { bytes: process.memoryUsage().heapUsed - before, values };
+      }
+      const joined = retain((directoryPath, name) => path.join(directoryPath, name));
+      const joinedBytes = joined.bytes;
+      joined.values = null;
+      global.gc();
+      const appended = retain(appendCanonicalDirectoryEntryPath);
+      process.stdout.write(JSON.stringify({ joinedBytes, appendedBytes: appended.bytes }));
+    `;
+    const child = spawnSync(process.execPath, ['--expose-gc', '--max-old-space-size=192', '-e', script], {
+      encoding: 'utf8',
+      maxBuffer: 1024 * 1024,
+      timeout: 15_000,
+      windowsHide: true,
+    });
+    assert.ifError(child.error);
+    assert.strictEqual(child.status, 0, child.stderr || child.stdout);
+    const measurement = JSON.parse(child.stdout) as { joinedBytes: number; appendedBytes: number };
+    assert.ok(measurement.joinedBytes > 10 * 1024 * 1024, `expected a bounded but meaningful path.join baseline: ${measurement.joinedBytes}`);
+    assert.ok(
+      measurement.appendedBytes < measurement.joinedBytes * 0.5,
+      `expected shared-parent paths below half the joined-string memory: ${measurement.appendedBytes}/${measurement.joinedBytes}`,
+    );
+  });
+
   test('appends only explicitly hashed BSL paths and keeps the default all-path contract strict', async () => {
     const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-inventory-bsl-hash-scope-'));
     const descriptorPath = path.join(tempRoot, 'Catalogs', 'Products.xml');
