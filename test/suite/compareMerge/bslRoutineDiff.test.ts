@@ -237,6 +237,53 @@ suite('BslRoutineDiff', () => {
     assert.match(readRoutineMergeBlockReason(guarded) ?? '', /условн/i);
   });
 
+  test('blocks changed routines when incoming conditional context is conditional or unknown', () => {
+    const routine = ['Procedure Save()', '  Value = 1;', 'EndProcedure'];
+    const changedRoutine = ['Procedure Save()', '  Value = 2;', 'EndProcedure'];
+    const cases = [
+      {
+        name: 'same conditional context',
+        left: ['#If Client Then', ...routine, '#EndIf'].join('\n'),
+        right: ['#If Client Then', ...changedRoutine, '#EndIf'].join('\n'),
+        expectBlocked: true,
+      },
+      {
+        name: 'different conditional context',
+        left: ['#If Server Then', ...routine, '#EndIf'].join('\n'),
+        right: ['#If Client Then', ...changedRoutine, '#EndIf'].join('\n'),
+        expectBlocked: true,
+      },
+      {
+        name: 'ordinary context',
+        left: routine.join('\n'),
+        right: changedRoutine.join('\n'),
+        expectBlocked: false,
+      },
+      {
+        name: 'unknown incoming context',
+        left: routine.join('\n'),
+        right: changedRoutine.join('\n'),
+        expectBlocked: true,
+        unknownContext: true,
+      },
+    ] as const;
+
+    for (const scenario of cases) {
+      const left = moduleFromSource('left', 'left', scenario.left);
+      const right = moduleFromSource('right', 'right', scenario.right);
+      if ('unknownContext' in scenario && scenario.unknownContext) {
+        right.routineConditionalContextFingerprints = undefined;
+      }
+      const changed = diffBslModules({ left, right }).routines.find((item) => item.normalizedName === 'save');
+
+      assert.strictEqual(changed?.status, 'changed', `${scenario.name}: routine remains diffed`);
+      assert.strictEqual(Boolean(readRoutineMergeBlockReason(changed)), scenario.expectBlocked, scenario.name);
+      if (scenario.expectBlocked) {
+        assert.match(readRoutineMergeBlockReason(changed) ?? '', /условн/i, scenario.name);
+      }
+    }
+  });
+
   test('fails closed for dangling conditional directives when adding a routine', () => {
     const base = moduleFromSource('left', 'left', [
       'Procedure Keep()',
@@ -670,7 +717,9 @@ suite('BslRoutineDiff', () => {
               ? '.ValueManager'
               : '';
       const expectedId = descriptor.kind === 'CommonModule'
-        ? `CommonModule.${objectName}`
+        ? descriptor.metadataType === 'HTTPService' || descriptor.metadataType === 'WebService'
+          ? `${descriptor.metadataType}.${objectName}`
+          : `CommonModule.${objectName}`
         : `${descriptor.metadataType}.${objectName}${idSuffix}`;
       const expectedKind = descriptor.kind === 'CommonModule'
         ? 'CommonModule'

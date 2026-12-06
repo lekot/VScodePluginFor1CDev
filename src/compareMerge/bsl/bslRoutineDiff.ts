@@ -77,8 +77,9 @@ export function diffBslModules(input: BslRoutineDiffInput): BslRoutineDiffResult
     return createResult(input, [], diagnostics, false, nonRoutineChange);
   }
 
-  const routines = blockUnsafeAddedRoutines(
+  const routines = blockUnsafeRoutineCandidates(
     diffRoutines(input.left.routines, input.right.routines),
+    input.left,
     input.right
   );
   return createResult(input, routines, diagnostics, true, nonRoutineChange);
@@ -332,23 +333,37 @@ function haveCommonRoutineContextsChanged(
   return false;
 }
 
-function blockUnsafeAddedRoutines(
+function blockUnsafeRoutineCandidates(
   routines: BslRoutineDiffItem[],
+  left: BslModuleIndexEntry,
   right: BslModuleIndexEntry
 ): BslRoutineDiffItem[] {
   return routines.map((routine) => {
-    if (routine.status !== 'added' || routine.rightIndex === undefined) {
+    if (routine.status === 'added' && routine.rightIndex !== undefined) {
+      const context = right.routineConditionalContextFingerprints?.[routine.rightIndex];
+      if (context === '') {
+        return routine;
+      }
+      return {
+        ...routine,
+        mergeBlockReason: context === undefined
+          ? 'Условный контекст новой рутины не подтверждён; требуется ручное добавление.'
+          : 'Новая рутина расположена внутри условных директив; автоматическое добавление небезопасно.',
+      };
+    }
+    if (routine.status !== 'changed' || routine.leftIndex === undefined || routine.rightIndex === undefined) {
       return routine;
     }
-    const context = right.routineConditionalContextFingerprints?.[routine.rightIndex];
-    if (context === '') {
+    const leftContext = left.routineConditionalContextFingerprints?.[routine.leftIndex];
+    const rightContext = right.routineConditionalContextFingerprints?.[routine.rightIndex];
+    if (leftContext === '' && rightContext === '') {
       return routine;
     }
     return {
       ...routine,
-      mergeBlockReason: context === undefined
-        ? 'Условный контекст новой рутины не подтверждён; требуется ручное добавление.'
-        : 'Новая рутина расположена внутри условных директив; автоматическое добавление небезопасно.',
+      mergeBlockReason: leftContext === undefined || rightContext === undefined
+        ? 'Условный контекст изменённой рутины не подтверждён; требуется ручное слияние.'
+        : 'Изменённая рутина находится внутри условных директив; автоматическое слияние небезопасно.',
     };
   });
 }
