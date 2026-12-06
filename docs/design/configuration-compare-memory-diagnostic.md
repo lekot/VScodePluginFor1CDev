@@ -56,3 +56,60 @@ Worker ограничен old-space 768 MiB, порогом диагностич
 
 - На Node.js `v24.14.0` контрольный `path.join(parent, name)` удерживал 30,847,608 B heap; canonical append удерживал 5,236,376 B, то есть 0.170 от контроля. Замер делается после GC, пока массив результата остаётся достижимым.
 - Это искусственная проба построения строк-путей. Она подтверждает сохранение общего префикса в строках, но не измеряет полный inventory workflow, время сравнения или end-to-end выигрыш на `FormatSamples/uh`.
+
+## Прогон UH после path sharing 2026-12-05
+
+Отчёт: [`configuration-compare-memory-pathprefix-20261205-213014-b0ace05c.json`](../../suite-reports/configuration-compare-memory-pathprefix-20261205-213014-b0ace05c.json).
+
+- Прогон использовал приватную сборку; все пять файлов, вошедших в JSON fingerprint, совпадали с `dist` коммита `fd2d1bde`. `canonicalPathAppend.js` отдельно сверяли с `dist`, но его hash в этот отчёт не вошёл. Node.js `v24.14.0`; направление `FormatSamples/uh` → `FormatSamples/uh`.
+- Worker завершился с `diagnostic-stopped`, exit code 0 за 144.5 секунды. Мягкий heap-порог 512 MiB был превышен, но триггером стала контрольная точка после обоих manifest (`both-manifests-complete`, heap 745,845,264 B), а не `heap-used-threshold`. Обе стороны завершили manifest: по 50,217 объектов, 125,422 записей и 115,951 каталогов на сторону. Два hydration-вызова были отменены до работы; hydration и полное сравнение не измерялись.
+- Последний heartbeat сообщил heap 647,743,320 B; отдельный heap-снимок при отмене — 745,845,264 B. Это разные точки наблюдения, не точный максимум. Лимиты old-space 768 MiB, RSS 1 GiB и wall-time не достигнуты; OOM не было. Суммарная оценка `sampledSelfBytes` — 655,089,216 B.
+- Крупнейшие sampled stacks: построение индексов дерева manifest — 79,452,272 B; `path.relative` при сборе файлов — 63,727,552 B; `path.relative` при сборе каталогов — 59,266,512 B; subtree file joins — 41,170,168 B; subtree directory joins — 35,138,520 B. Среди 15 крупнейших стеков этого отчёта нет `path.normalize`.
+
+Это ограниченный диагностический прогон до hydration, а не полный workflow и не контролируемый сравнительный benchmark. Результат показывает состояние конкретного запуска и сам по себе не устанавливает end-to-end выигрыш path sharing.
+
+## Конструкция subtree count maps 2026-12-06
+
+Для двух счётчиков рассматривались три формы хранения:
+
+| Форма | Результат |
+| --- | --- |
+| Два обычных `Map<string, number>` с полными путями | Сохраняют нативный `Map`, но отдельно удерживают повторяющиеся ключи и значения обоих счётчиков. Это исходная реализация. |
+| Общий индекс «родитель + сегмент» и два `ReadonlyMap`-представления | Выбранный контракт: один edge-index хранит короткие ключи `parentId + NUL + segment`; массивы хранят parent ID, два набора счётчиков и прежний порядок вставки. Полный ключ собирается только при обходе. `get` проходит уже канонический slash-separated ключ без дополнительной нормализации. |
+| Полное дерево с отдельной child-`Map` у узлов | В probe отдельные карты детей съели экономию: пик составил около 1.23 от двух обычных `Map`. Этот вариант не используется. |
+
+Readonly views сохраняют `size`, `get`, `has`, `keys`, `values`, `entries`, `[Symbol.iterator]`, `forEach`, `thisArg` и передачу самого view третьим аргументом. `forEach` и итераторы восстанавливают ключи по цепочке сегментов; manifest потребители используют только `get`. View не нормализует запрос: поведение остаётся case-sensitive, а пустые, повторные и конечные разделители не совпадают с сохранённым ключом. Backing store хранится в приватных полях, поэтому `JSON.stringify(view)` даёт `{}`.
+
+Измерения сделаны в отдельных Node.js `v24.14.0` child-процессах с одинаковыми входами и memory cap на scratch-probe выбранного контракта; это ещё не замер текущего emitted TypeScript helper. `process.memoryUsage()` опрашивался каждые 250 входных путей; build peak снимался до проверки итераторов и API, а retained — после GC при достижимом результате. Порядок и значения обеих карт совпали с reference-алгоритмом. Это sampled peak, поэтому короткие внутрипроходные пики могли не попасть в измерение.
+
+| Synthetic workload | Исходные Map: build peak delta / retained | Shared views: build peak delta / retained | Соотношение views / Map |
+| --- | ---: | ---: | ---: |
+| 20,009 файлов, 60,009 каталогов, короткие пути и высокая доля общих ключей; cap 192 MiB | 49,634,760 B / 13,680,328 B | 53,899,240 B / 14,943,000 B | 1.086 peak / 1.092 retained |
+| 125,422 файлов, 115,951 каталогов, длинные Unicode пути; cap 512 MiB | 223,104,744 B / 153,991,184 B | 170,226,544 B / 89,267,272 B | 0.763 peak / 0.580 retained |
+
+Короткая модель проиграла по heap, поэтому выигрыш от неё не предполагается для любой формы пути. Длинная модель соответствует масштабу последнего UH manifest и показывает выигрыш при широком пересечении родительских ключей, характерном для file/directory counts. Это изолированная synthetic-проба, а не профиль реального manifest; решение о принятии требует нового bounded UH capture после сборки точного frozen snapshot. Она не подтверждает снижение end-to-end времени сравнения.
+
+## UH capture subtree counts 2026-12-06
+
+Отчёт: [`configuration-compare-memory-countviews-20261206-113851.json`](../../suite-reports/configuration-compare-memory-countviews-20261206-113851.json).
+
+- Это контролируемый counts-only snapshot, а не чистая сборка текущего HEAD: основа приватного build root — проверенный runtime baseline `fd2d1bde`; поверх него скопированы только emitted `configurationFileManifest.js` и `subtreePathCountViews.js` после общего test TSC. `canonicalPathAppend.js` и остальные runtime-файлы остались от baseline. Owner marker описывает этот состав.
+- JSON содержит семь compiled-file fingerprints, перечисленных ниже. Node.js `v24.14.0`; `FormatSamples/uh` сравнивался сам с собой.
+- Worker завершился с `diagnostic-stopped`, exit code 0 за 135.5 секунды. Оба metadata-индекса завершились с 50,217 identities; оба manifest завершились с 50,217 объектов, 125,422 записей и 115,951 каталогом. Причина остановки — `both-manifests-complete` при 134,857 ms и heap 696,692,328 B. Мягкий порог 512 MiB был превышен, но не был причиной остановки.
+- Предыдущий path-sharing capture остановился после обоих manifest при 745,845,264 B. В этом запуске контрольная точка была на 49,152,936 B (46.9 MiB, 6.6%) ниже. Это направление одного диагностического прогона, а не статистическая оценка или доказательство ускорения; порядок, filesystem cache и runtime не контролировались.
+- На контрольной точке последнее значение heap heartbeat было 604,091,952 B, а heap manifest-stage snapshot — 696,684,320 B. Это разные sampling points и не точный максимум. Максимальный heartbeat RSS составил 860,295,168 B; snapshot после правого manifest сообщил RSS 892,407,808 B. Лимиты old-space 768 MiB, RSS 1 GiB и wall-time 180 секунд не достигнуты; timeout, RSS stop и OOM не было.
+- Два hydration-вызова были отменены на контрольной точке; hydration и полное сравнение не измерялись. `sampledSelfBytes` составил 600,783,888 B и остаётся оценкой sampling, а не retained size. Крупнейшие стеки: `buildManifestTreeIndexes → indexEntriesByRelativePath` — 86,007,608 B; `path.relative` при сборе файлов — 57,433,720 B; `path.relative` при сборе каталогов — 54,021,256 B. В новом helper stacks оценены в 24,602,280 B для `buildSubtreePathCountViews`, 9,963,608 B для `internDirectoryPath` и 7,340,112 B для `Map.set`. В прежнем отчёте subtree file/directory joins оценивались в 41,170,168 B и 35,138,520 B; значения sampled self-size из отдельных прогонов нельзя считать retained-size сравнением.
+
+Точные fingerprints этого смешанного snapshot:
+
+| Compiled file | SHA-256 |
+| --- | --- |
+| `metadataIndexer.js` | `349e7fc3f3d484815b74340683f0bb15a14afee1f5fcf54ce224f9b1abb1d577` |
+| `configurationFileManifest.js` | `de74e2a787a3eb680a8e0cea19ddd097a33e9df4e12c58c30ade05518e73ed24` |
+| `canonicalPathAppend.js` | `c561cfca913e73433ed7849912d22764db0f6a71d9f304134e16c78bb55e08ed` |
+| `subtreePathCountViews.js` | `2ca36051bd53a1ecc92d45d34fe78343697cc82eae2ddedb27b23f513e0db088` |
+| `configurationInventory.js` | `3da2331adc9201fdcdde25d14ad7314840f96eced62e88888973f4f046f75db4` |
+| `configurationCompareService.js` | `0a4a90b9b7159f87085ec2a0820b43b02e3a69ab6a7fee74c0adec5a8cc87dfd` |
+| `compareCancellation.js` | `cd5e7ed59da56b7c2248fb203cbc171f6cb2608ee0ceeb076152926ac4fcf7e7` |
+
+Этот capture оценивает эффект нового subtree-count helper при baseline runtime; он не заменяет production QG на чистом снимке PR и не покрывает hydration или end-to-end время сравнения.

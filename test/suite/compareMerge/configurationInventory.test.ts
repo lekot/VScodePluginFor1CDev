@@ -13,8 +13,13 @@ import {
 import { createArtifactUnit } from '../../../src/compareMerge/inventory/configurationArtifacts';
 import { buildConfigurationFileManifest } from '../../../src/compareMerge/inventory/configurationFileManifest';
 import { appendCanonicalDirectoryEntryPath } from '../../../src/compareMerge/inventory/canonicalPathAppend';
+import { buildSubtreePathCountViews } from '../../../src/compareMerge/inventory/subtreePathCountViews';
 import { hydrateConfigurationInventoryFromManifest } from '../../../src/compareMerge/inventory/configurationInventory';
-import { findInventoryObjectByDescriptor, metadataDescriptorPathKey } from '../../../src/compareMerge/metadataObjectLookup';
+import {
+  findInventoryObjectByDescriptor,
+  metadataDescriptorPathKey,
+  metadataManifestRelativePathKey,
+} from '../../../src/compareMerge/metadataObjectLookup';
 import type { MetadataIdentity } from '../../../src/compareMerge/domain/compareContracts';
 
 suite('ConfigurationInventory', () => {
@@ -44,6 +49,77 @@ suite('ConfigurationInventory', () => {
     for (const name of ['', '.', '..', '/absolute', '\\\\server\\share\\file.xml', 'nested/child', 'nested\\child']) {
       assert.throws(() => appendCanonicalDirectoryEntryPath('C:\\Parent', name, path.win32), /valid basename/u);
     }
+  });
+
+  test('preserves subtree count order and ReadonlyMap behavior over a shared path index', () => {
+    const backslash = String.fromCharCode(92);
+    const entries = [
+      'Catalogs/MiXeD/Пакеты/Файл.xml',
+      'catalogs//mixed//пакеты//Вложенная/Файл.xml',
+      'Catalogs' + backslash + 'MiXeD' + backslash + 'Пакеты' + backslash + 'Другой.xml',
+      '/Leading///Dir/file.xml',
+      'a/./../B/file.xml',
+      'a/папка/ß.xml',
+      'RootFile.xml',
+      '',
+      '/',
+    ].map((relativePath) => ({ relativePath }));
+    const directories = [
+      'Catalogs/MiXeD/Пакеты',
+      'catalogs//mixed//пакеты/Подпапка/',
+      '/Leading/dir///',
+      'One',
+      'a/./../B',
+      'a' + backslash + 'папка',
+      'a/папка/ß',
+      '',
+      '/',
+    ].map((relativePath) => ({ relativePath }));
+    const views = buildSubtreePathCountViews(entries, directories);
+    const expectedFileCounts = referenceSubtreePathCounts(entries, false);
+    const expectedDirectoryCounts = referenceSubtreePathCounts(directories, true);
+
+    assertReadonlyCountMapMatches(views.subtreeFileCountsByDirectory, expectedFileCounts);
+    assertReadonlyCountMapMatches(views.subtreeDirectoryCountsByDirectory, expectedDirectoryCounts);
+    assert.strictEqual(views.subtreeFileCountsByDirectory.get('catalogs/mixed/пакеты'), 3);
+    assert.strictEqual(views.subtreeDirectoryCountsByDirectory.get('catalogs/mixed/пакеты'), 2);
+    assert.strictEqual(views.subtreeDirectoryCountsByDirectory.get('one'), 1);
+    assert.strictEqual(views.subtreeFileCountsByDirectory.get(''), undefined, 'the synthetic root is excluded');
+    assert.strictEqual(views.subtreeDirectoryCountsByDirectory.get(''), undefined, 'the synthetic root is excluded');
+    assert.strictEqual(
+      views.subtreeFileCountsByDirectory.get('Catalogs/mixed/пакеты'),
+      undefined,
+      'get remains case-sensitive',
+    );
+    assert.strictEqual(
+      views.subtreeFileCountsByDirectory.get('catalogs//mixed/пакеты'),
+      undefined,
+      'get does not normalize repeated separators',
+    );
+    assert.strictEqual(
+      views.subtreeFileCountsByDirectory.get('catalogs/mixed/пакеты/'),
+      undefined,
+      'get does not trim trailing separators',
+    );
+    assert.strictEqual(
+      views.subtreeFileCountsByDirectory.get('catalogs' + backslash + 'mixed'),
+      undefined,
+      'get does not normalize backslashes',
+    );
+    assert.strictEqual(
+      views.subtreeFileCountsByDirectory.get(12 as unknown as string),
+      undefined,
+      'non-string keys are absent',
+    );
+    assert.strictEqual(views.subtreeFileCountsByDirectory.has('catalogs/mixed/пакеты'), true);
+    assert.strictEqual(views.subtreeFileCountsByDirectory.has('Catalogs/mixed/пакеты'), false);
+    assert.strictEqual(
+      JSON.stringify(views.subtreeFileCountsByDirectory),
+      '{}',
+      'the private backing store is not serialized',
+    );
+    assert.deepStrictEqual(Object.keys(views.subtreeFileCountsByDirectory), []);
+    assert.strictEqual(Object.prototype.toString.call(views.subtreeFileCountsByDirectory), '[object Map]');
   });
 
   test('reduces retained path memory for many names sharing one canonical parent', () => {
@@ -252,6 +328,7 @@ suite('ConfigurationInventory', () => {
       assert.ok(manifest.entriesByRelativePath.get(path.join('catalogs', 'mixed', 'пакеты', 'tabularsections', 'строки', 'ext', 'описание.xml').replace(/\\/gu, '/'))
         ?.some((entry) => entry.ownerObjectId === child.objectId));
       assert.ok(manifest.subtreeFileCountsByDirectory.get('catalogs/mixed/пакеты')! >= 4);
+      assert.ok(manifest.subtreeDirectoryCountsByDirectory.get('catalogs/mixed/пакеты')! > 0);
     } finally {
       await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
@@ -616,6 +693,43 @@ interface MetadataFixture {
   metadataType: string;
   name: string;
   uuid: string;
+}
+
+function referenceSubtreePathCounts(
+  items: readonly { readonly relativePath: string }[],
+  includeSelf: boolean,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const segments = metadataManifestRelativePathKey(item.relativePath).split('/').filter(Boolean);
+    const lastExclusive = includeSelf ? segments.length : segments.length - 1;
+    for (let length = lastExclusive; length > 0; length -= 1) {
+      const key = segments.slice(0, length).join('/');
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+function assertReadonlyCountMapMatches(actual: ReadonlyMap<string, number>, expected: ReadonlyMap<string, number>): void {
+  assert.strictEqual(actual.size, expected.size);
+  assert.deepStrictEqual(
+    Array.from(actual),
+    Array.from(expected),
+    'entry values and insertion order should match the Map reference',
+  );
+  assert.deepStrictEqual(Array.from(actual.keys()), Array.from(expected.keys()));
+  assert.deepStrictEqual(Array.from(actual.values()), Array.from(expected.values()));
+  assert.deepStrictEqual(Array.from(actual.entries()), Array.from(expected.entries()));
+
+  const forEachEntries: Array<[string, number]> = [];
+  const thisArg = { marker: true };
+  actual.forEach(function (this: typeof thisArg, value, key, map) {
+    assert.strictEqual(this, thisArg);
+    assert.strictEqual(map, actual, 'forEach receives this view as its third argument');
+    forEachEntries.push([key, value]);
+  }, thisArg);
+  assert.deepStrictEqual(forEachEntries, Array.from(expected.entries()));
 }
 
 function representativeMetadataFixtures(): MetadataFixture[] {

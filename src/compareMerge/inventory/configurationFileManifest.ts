@@ -6,6 +6,7 @@ import { metadataDescriptorPathKey, metadataManifestRelativePathKey } from '../m
 import { throwIfCompareCancelled, type CompareCancellationToken } from '../compareCancellation';
 import { indexMetadataFolder } from '../metadata/metadataIndexer';
 import { appendCanonicalDirectoryEntryPath } from './canonicalPathAppend';
+import { buildSubtreePathCountViews } from './subtreePathCountViews';
 
 export type ConfigurationArtifactKindHint =
   | 'metadataXml'
@@ -119,8 +120,8 @@ interface OwnedFileEntries {
 interface ManifestTreeIndexes {
   readonly entriesByRelativePath: Map<string, ConfigurationFileManifestEntry[]>;
   readonly directoryPathsByRelativePath: Set<string>;
-  readonly subtreeFileCountsByDirectory: Map<string, number>;
-  readonly subtreeDirectoryCountsByDirectory: Map<string, number>;
+  readonly subtreeFileCountsByDirectory: ReadonlyMap<string, number>;
+  readonly subtreeDirectoryCountsByDirectory: ReadonlyMap<string, number>;
 }
 
 function createManifestObjects(identities: readonly MetadataIdentity[]): ManifestObject[] {
@@ -211,13 +212,12 @@ function buildManifestTreeIndexes(
   const entriesByRelativePath = indexEntriesByRelativePath(entries);
   const allDirectories = [...directoriesByOwnerObjectId.values()].flat();
   const directoryPathsByRelativePath = new Set(allDirectories.map((directory) => normalizeRelativeKey(directory.relativePath)));
-  const subtreeFileCountsByDirectory = countSubtreeFiles(entries);
-  const subtreeDirectoryCountsByDirectory = countSubtreeDirectories(allDirectories);
+  const subtreePathCountViews = buildSubtreePathCountViews(entries, allDirectories);
   return {
     entriesByRelativePath,
     directoryPathsByRelativePath,
-    subtreeFileCountsByDirectory,
-    subtreeDirectoryCountsByDirectory,
+    subtreeFileCountsByDirectory: subtreePathCountViews.subtreeFileCountsByDirectory,
+    subtreeDirectoryCountsByDirectory: subtreePathCountViews.subtreeDirectoryCountsByDirectory,
   };
 }
 
@@ -232,28 +232,6 @@ function indexEntriesByRelativePath(
     entriesByRelativePath.set(key, matches);
   }
   return entriesByRelativePath;
-}
-
-function countSubtreeFiles(entries: readonly ConfigurationFileManifestEntry[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const entry of entries) {
-    for (const directoryKey of parentDirectoryKeys(entry.relativePath)) {
-      counts.set(directoryKey, (counts.get(directoryKey) ?? 0) + 1);
-    }
-  }
-  return counts;
-}
-
-function countSubtreeDirectories(
-  directories: readonly ConfigurationFileManifestDirectory[]
-): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const directory of directories) {
-    for (const directoryKey of ancestorDirectoryKeys(directory.relativePath, true)) {
-      counts.set(directoryKey, (counts.get(directoryKey) ?? 0) + 1);
-    }
-  }
-  return counts;
 }
 
 export function metadataObjectId(identity: Pick<MetadataIdentity, 'uuid' | 'qualifiedName'>): string {
@@ -446,21 +424,6 @@ function normalizeKey(filePath: string): string {
 
 function normalizeRelativeKey(relativePath: string): string {
   return metadataManifestRelativePathKey(relativePath);
-}
-
-function parentDirectoryKeys(relativePath: string): string[] {
-  return ancestorDirectoryKeys(relativePath, false);
-}
-
-function ancestorDirectoryKeys(relativePath: string, includeSelf: boolean): string[] {
-  const normalized = normalizeRelativeKey(relativePath);
-  const segments = normalized.split('/').filter(Boolean);
-  const result: string[] = [];
-  const lastExclusive = includeSelf ? segments.length : segments.length - 1;
-  for (let length = lastExclusive; length > 0; length -= 1) {
-    result.push(segments.slice(0, length).join('/'));
-  }
-  return result;
 }
 
 function normalizeDirectoryVisitKey(directoryPath: string): string {
