@@ -475,7 +475,7 @@ function createRegisteredModuleIdentity(
   if (descriptor?.kind !== spec.standardKind) {return undefined;}
 
   const localModuleId = spec.identitySuffix === undefined
-    ? `CommonModule.${location.objectName}`
+    ? `${metadataType}.${location.objectName}`
     : `${metadataType}.${location.objectName}.${spec.identitySuffix}`;
   return moduleIdentity(base, localModuleId, { moduleKind: spec.moduleKind });
 }

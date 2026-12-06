@@ -1949,6 +1949,139 @@ suite('ConfigurationCompareService', () => {
     }
   });
 
+  suite('HTTPService and WebService BSL modules', () => {
+    test('compares same-named service modules independently and composes paired insertions', async () => {
+      const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-compare-service-modules-'));
+      const leftRoot = path.join(tempRoot, 'target');
+      const rightRoot = path.join(tempRoot, 'incoming');
+      const cases = [
+        { folder: 'HTTPServices', metadataType: 'HTTPService', moduleId: 'HTTPService.Shared' },
+        { folder: 'WebServices', metadataType: 'WebService', moduleId: 'WebService.Shared' },
+      ] as const;
+      const targetText = logicalBaseRoutine();
+      const incomingText = [
+        logicalIncomingRoutine(),
+        '',
+        'Procedure AddedHandler()',
+        '  Value = 42;',
+        'EndProcedure',
+      ].join('\n');
+      let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
+
+      try {
+        for (const service of cases) {
+          await writeServiceDescriptor(leftRoot, service.folder, service.metadataType, 'Shared', `${service.metadataType.toLowerCase()}-id`);
+          await writeServiceDescriptor(rightRoot, service.folder, service.metadataType, 'Shared', `${service.metadataType.toLowerCase()}-id`);
+          await writeFile(
+            path.join(leftRoot, service.folder, 'Shared', 'Ext', 'Module.bsl'),
+            targetText
+          );
+          await writeFile(
+            path.join(rightRoot, service.folder, 'Shared', 'Ext', 'Module.bsl'),
+            incomingText
+          );
+        }
+
+        const result = await buildConfigurationCompare({
+          leftRootPath: leftRoot,
+          rightRootPath: rightRoot,
+          backupRootPath: path.join(tempRoot, 'backups'),
+          createdAt: new Date('2026-12-06T10:00:00.000Z'),
+        });
+        workspace = result.workspace;
+
+        const selectedIds = cases.flatMap((service) => [
+          `bsl:routine:${service.moduleId}:run`,
+          `bsl:routine:${service.moduleId}:addedhandler`,
+        ]);
+        for (const nodeId of selectedIds) {
+          const node = requireNode(workspace.payload.root, nodeId);
+          assert.strictEqual(node.kind, 'bslRoutine');
+          assert.strictEqual(node.mergeable, true, `${nodeId} should remain independently selectable`);
+        }
+
+        const preview = await workspace.createPreviewForNodeIds(selectedIds);
+        assert.strictEqual(preview.ok, true, JSON.stringify(preview));
+        if (!preview.ok) {return;}
+        assert.strictEqual(preview.preview.operationCount, cases.length, 'each owner module should produce one composed write');
+        const approval = workspace.approvePreview(preview.preview.previewId);
+        assert.strictEqual(approval.ok, true, JSON.stringify(approval));
+        const execution = await workspace.executeApprovedPreview(preview.preview.previewId, {
+          destructiveConfirmed: true,
+        });
+        assert.strictEqual(execution.ok, true, JSON.stringify(execution));
+
+        for (const service of cases) {
+          const target = await readText(path.join(leftRoot, service.folder, 'Shared', 'Ext', 'Module.bsl'));
+          assert.match(target, /Try[\s\S]*C = 1;/u, `${service.moduleId}: logical insertion should be applied`);
+          assert.match(target, /Procedure AddedHandler\(\)[\s\S]*Value = 42;/u, `${service.moduleId}: independent routine should be applied`);
+          assert.strictEqual(
+            await readText(path.join(rightRoot, service.folder, 'Shared', 'Ext', 'Module.bsl')),
+            incomingText,
+            `${service.moduleId}: incoming source remains unchanged`
+          );
+        }
+      } finally {
+        workspace?.dispose();
+        await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    });
+
+    test('copies a service module under a paired owner byte-for-byte without parsing it', async () => {
+      const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-compare-unpaired-service-module-'));
+      const leftRoot = path.join(tempRoot, 'target');
+      const rightRoot = path.join(tempRoot, 'incoming');
+      const leftModulePath = path.join(leftRoot, 'HTTPServices', 'Shared', 'Ext', 'Module.bsl');
+      const rightModulePath = path.join(rightRoot, 'HTTPServices', 'Shared', 'Ext', 'Module.bsl');
+      const moduleBytes = Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf]),
+        Buffer.from(['// exact source bytes', 'Procedure Imported()', '  Value = 42;', 'EndProcedure', ''].join('\r\n'), 'utf8'),
+      ]);
+      const originalIndexer = bslModuleIndexerRuntime.indexBslModuleSource;
+      const indexedPaths: string[] = [];
+      let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
+      bslModuleIndexerRuntime.indexBslModuleSource = (input) => {
+        indexedPaths.push(input.identity.filePath);
+        return originalIndexer(input);
+      };
+
+      try {
+        await writeServiceDescriptor(leftRoot, 'HTTPServices', 'HTTPService', 'Shared', 'http-shared-id');
+        await writeServiceDescriptor(rightRoot, 'HTTPServices', 'HTTPService', 'Shared', 'http-shared-id');
+        await writeFileBytes(rightModulePath, moduleBytes);
+
+        const result = await buildConfigurationCompare({
+          leftRootPath: leftRoot,
+          rightRootPath: rightRoot,
+          backupRootPath: path.join(tempRoot, 'backups'),
+          createdAt: new Date('2026-12-06T10:10:00.000Z'),
+        });
+        workspace = result.workspace;
+        assert.deepStrictEqual(indexedPaths, [], 'an unpaired service module should bypass the routine parser');
+
+        const moduleNode = requireSingleNode(
+          workspace.payload.root,
+          (node) => node.kind === 'fileArtifact' && node.label === 'Module.bsl' && node.status === 'rightOnly'
+        );
+        const preview = await workspace.createPreviewForNodeIds([moduleNode.id]);
+        assert.strictEqual(preview.ok, true, JSON.stringify(preview));
+        if (!preview.ok) {return;}
+        const approval = workspace.approvePreview(preview.preview.previewId);
+        assert.strictEqual(approval.ok, true, JSON.stringify(approval));
+        const execution = await workspace.executeApprovedPreview(preview.preview.previewId, {
+          destructiveConfirmed: true,
+        });
+        assert.strictEqual(execution.ok, true, JSON.stringify(execution));
+        assert.deepStrictEqual(await fs.readFile(leftModulePath), moduleBytes, 'the copied target must preserve source bytes');
+        assert.deepStrictEqual(await fs.readFile(rightModulePath), moduleBytes, 'the incoming source must remain unchanged');
+      } finally {
+        bslModuleIndexerRuntime.indexBslModuleSource = originalIndexer;
+        workspace?.dispose();
+        await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    });
+  });
+
   test('exposes a blocking reason for paired BSL conflicts without blocking a healthy added routine', async () => {
     const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-compare-paired-bsl-conflict-'));
     const leftRoot = path.join(tempRoot, 'target');
@@ -3802,6 +3935,28 @@ async function writeMetadataDescriptor(
       '    <Properties>',
       `      <Name>${name}</Name>`,
       `      <Synonym>${qualifiedName} ${synonymSuffix}</Synonym>`,
+      '    </Properties>',
+      `  </${metadataType}>`,
+      '</MetaDataObject>',
+    ].join('\n')
+  );
+}
+
+async function writeServiceDescriptor(
+  root: string,
+  folder: string,
+  metadataType: string,
+  name: string,
+  uuid: string
+): Promise<void> {
+  await writeFile(
+    path.join(root, folder, name, `${name}.xml`),
+    [
+      '<MetaDataObject>',
+      `  <${metadataType} uuid="${uuid}">`,
+      '    <Properties>',
+      `      <Name>${name}</Name>`,
+      `      <Synonym>${name}</Synonym>`,
       '    </Properties>',
       `  </${metadataType}>`,
       '</MetaDataObject>',

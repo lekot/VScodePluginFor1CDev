@@ -24,6 +24,35 @@ suite('metadataFileLocator', () => {
     assert.deepStrictEqual(result.subPath, { kind: 'commonModule' });
   });
 
+  test('HTTPService and WebService modules use the exact registered Module.bsl path', () => {
+    const httpModule = locateMetadataFile(
+      p(root, 'HTTPServices/Api/Ext/Module.bsl'),
+      roots
+    );
+    const webModule = locateMetadataFile(
+      p(root, 'WebServices/Exchange/Ext/Module.bsl'),
+      roots
+    );
+
+    assert.strictEqual(httpModule?.objectType, 'HTTPServices');
+    assert.strictEqual(httpModule?.objectName, 'Api');
+    assert.deepStrictEqual(httpModule?.subPath, { kind: 'commonModule' });
+    assert.strictEqual(webModule?.objectType, 'WebServices');
+    assert.strictEqual(webModule?.objectName, 'Exchange');
+    assert.deepStrictEqual(webModule?.subPath, { kind: 'commonModule' });
+
+    assert.strictEqual(
+      locateMetadataFile(p(root, 'HTTPServices/Api/Ext/ObjectModule.bsl'), roots),
+      null,
+      'HTTPService must not admit a filename registered for a different metadata type'
+    );
+    assert.strictEqual(
+      locateMetadataFile(p(root, 'WebServices/Exchange/Ext/Nested/Module.bsl'), roots),
+      null,
+      'nested lookalike paths must remain unsupported'
+    );
+  });
+
   // -------------------------------------------------------------------------
   // 2a. ObjectModule
   // -------------------------------------------------------------------------

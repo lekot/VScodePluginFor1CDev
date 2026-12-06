@@ -232,6 +232,18 @@ export const METADATA_STANDARD_MODULE_DESCRIPTORS: readonly MetadataStandardModu
     label: 'Модуль',
   },
   {
+    metadataType: MetadataType.HTTPService,
+    kind: 'CommonModule',
+    fileName: 'Module.bsl',
+    label: 'Модуль',
+  },
+  {
+    metadataType: MetadataType.WebService,
+    kind: 'CommonModule',
+    fileName: 'Module.bsl',
+    label: 'Модуль',
+  },
+  {
     metadataType: MetadataType.Configuration,
     kind: 'ManagedApplicationModule',
     fileName: 'ManagedApplicationModule.bsl',

@@ -94,6 +94,8 @@ const EXPECTED_MODULES: Partial<
   [MetadataType.CalculationRegister]: [RECORD_SET_MODULE, MANAGER_MODULE],
   [MetadataType.Sequence]: [RECORD_SET_MODULE, MANAGER_MODULE],
   [MetadataType.CommonModule]: [COMMON_MODULE],
+  [MetadataType.HTTPService]: [COMMON_MODULE],
+  [MetadataType.WebService]: [COMMON_MODULE],
   [MetadataType.Configuration]: [
     {
       kind: 'ManagedApplicationModule',
@@ -282,6 +284,13 @@ suite('canonical standard module integration', () => {
         assert.ok(debugResult, `${descriptor.fileName} should resolve through the debug adapter`);
         assert.strictEqual(debugResult!.moduleId.objectId, CONSTANT_UUID);
         assert.strictEqual(debugResult!.moduleId.propertyId, debugPropertyIds[descriptor.kind]);
+        if (metadataType === MetadataType.HTTPService || metadataType === MetadataType.WebService) {
+          assert.strictEqual(
+            debugResult!.label,
+            `${folder!.replace(/s$/u, '')}.${objectName}.${descriptor.kind}`,
+            'debug forward resolution must label the actual service owner type'
+          );
+        }
       }
     }
   });

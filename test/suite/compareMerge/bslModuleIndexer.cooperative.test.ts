@@ -63,6 +63,49 @@ suite('BslModuleIndexerCooperative', () => {
     }
   });
 
+  test('assigns distinct identities to same-named CommonModule, HTTPService and WebService modules', () => {
+    const root = path.join(os.tmpdir(), 'bsl-indexer-cooperative');
+    const owners = [
+      {
+        folder: 'CommonModules',
+        metadataType: 'CommonModule',
+        expectedModuleId: 'CommonModule.Shared',
+      },
+      {
+        folder: 'HTTPServices',
+        metadataType: 'HTTPService',
+        expectedModuleId: 'HTTPService.Shared',
+      },
+      {
+        folder: 'WebServices',
+        metadataType: 'WebService',
+        expectedModuleId: 'WebService.Shared',
+      },
+    ];
+
+    const identities = owners.map((owner) => {
+      const input: BslModuleFileInput = {
+        sourceId: 'left-source',
+        side: 'left',
+        filePath: path.join(root, owner.folder, 'Shared', 'Ext', 'Module.bsl'),
+        configRoots: [root],
+        source: 'Procedure Work()\nEndProcedure',
+      };
+      const result = resolveSupportedBslModuleIdentity(
+        input,
+        (filePath, configRoots) => locateMetadataFileWithinRoot(filePath, configRoots[0]!)
+      );
+      assert.ok(result.identity, `${owner.metadataType} should resolve its registered Module.bsl`);
+      assert.strictEqual(result.identity!.metadataType, owner.metadataType);
+      assert.strictEqual(result.identity!.objectName, 'Shared');
+      assert.strictEqual(result.identity!.moduleId, owner.expectedModuleId);
+      assert.strictEqual(result.identity!.moduleKind, 'CommonModule');
+      return result.identity!.moduleId;
+    });
+
+    assert.strictEqual(new Set(identities).size, owners.length, 'owner types must not collide by name');
+  });
+
   test('yields to cancellation after the module batch limit', async () => {
     const originalNow = performance.now;
     const cancellation = { isCancellationRequested: false };
