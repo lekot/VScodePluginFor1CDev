@@ -6,7 +6,13 @@ import { performance } from 'perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'url';
 
 import { discoverConfigurationCompareManifest } from '../../../src/compareMerge/configurationCompareManifest';
+import { captureConfigurationRootModules } from '../../../src/compareMerge/configurationRootModules';
+import { captureLinkedRootConfiguration } from '../../../src/compareMerge/linkedDesignerRootConfiguration';
+import { logicalRoutineCompositionBlockReason } from '../../../src/compareMerge/linkedDesignerBslMaterializer';
+import { hashText } from '../../../src/compareMerge/bsl/bslRoutineLogicalScanner';
 import metadataIndexerRuntime = require('../../../src/compareMerge/metadata/metadataIndexer');
+import bslInventoryCollectionRuntime = require('../../../src/compareMerge/bsl/bslInventoryCollection');
+import bslRoutineLogicalMergeRuntime = require('../../../src/compareMerge/bsl/bslRoutineLogicalMerge');
 import {
   buildConfigurationCompare as buildConfigurationCompareWithoutMutationRuntime,
   type ConfigurationCompareInput,
@@ -2797,6 +2803,830 @@ suite('ConfigurationCompareService', () => {
     } finally {
       await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
+  });
+
+  suite('BSL routine composer', () => {
+    test('public preview rejects an invalid logical section anchor and leaves source modules unchanged', async () => {
+      const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-compare-bsl-invalid-anchor-'));
+      const leftRoot = path.join(tempRoot, 'target');
+      const rightRoot = path.join(tempRoot, 'incoming');
+      const leftModulePath = path.join(leftRoot, 'CommonModules', 'Shared', 'Ext', 'Module.bsl');
+      const rightModulePath = path.join(rightRoot, 'CommonModules', 'Shared', 'Ext', 'Module.bsl');
+      const leftSource = logicalBaseRoutine();
+      const rightSource = logicalIncomingRoutine();
+      const originalPlanFactory = bslRoutineLogicalMergeRuntime.createBslRoutineLogicalMergePlan;
+      let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
+      bslRoutineLogicalMergeRuntime.createBslRoutineLogicalMergePlan = (input) => {
+        const plan = originalPlanFactory(input);
+        if (plan.status !== 'auto' || plan.operations.length === 0) {return plan;}
+        return {
+          ...plan,
+          operations: plan.operations.map((operation, index) => index === 0
+            ? {
+              ...operation,
+              startAnchor: {
+                kind: 'sentinel',
+                parentPath: operation.startAnchor.parentPath,
+                sectionId: 'routine/missing-section',
+                sentinel: 'section-start',
+              },
+            }
+            : operation),
+        };
+      };
+
+      try {
+        const descriptor = '<MetaDataObject><CommonModule uuid="common-shared"><Properties><Name>Shared</Name></Properties></CommonModule></MetaDataObject>';
+        await writeFile(path.join(leftRoot, 'CommonModules', 'Shared.xml'), descriptor);
+        await writeFile(path.join(rightRoot, 'CommonModules', 'Shared.xml'), descriptor);
+        await writeFile(leftModulePath, leftSource);
+        await writeFile(rightModulePath, rightSource);
+        const result = await buildConfigurationCompare({
+          leftRootPath: leftRoot,
+          rightRootPath: rightRoot,
+          backupRootPath: path.join(tempRoot, 'backups'),
+        });
+        workspace = result.workspace;
+        const nodeId = 'bsl:routine:CommonModule.Shared:run';
+        assert.ok(workspace.listMergeableNodeIds().includes(nodeId), 'malformed anchor fixture must reach the public preview guard');
+        const preview = await workspace.createPreviewForNodeIds([nodeId]);
+        assert.strictEqual(preview.ok, false, JSON.stringify(preview));
+        if (!preview.ok) {
+          assert.ok(preview.diagnostics.some((diagnostic) => diagnostic.code === 'MERGE_LOGICAL_GUARD_BLOCKED'));
+        }
+        assert.strictEqual(await readText(leftModulePath), leftSource);
+        assert.strictEqual(await readText(rightModulePath), rightSource);
+      } finally {
+        bslRoutineLogicalMergeRuntime.createBslRoutineLogicalMergePlan = originalPlanFactory;
+        workspace?.dispose();
+        await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    });
+
+    test('rejects mixed routine candidates with collisions, stale snapshots or destructive operations', () => {
+      const moduleId = 'CommonModule.Shared';
+      const sourceId = 'incoming-source';
+      const snapshotId = 'incoming-snapshot';
+      const targetPath = path.join(os.tmpdir(), 'logical-routine-composition-policy', 'Module.bsl');
+      const targetUri = pathToFileURL(targetPath).toString();
+      const targetSource = `${logicalBaseRoutine()}\n\n${secondBaseRoutine()}`;
+      const expectedOldHash = hashText(targetSource);
+      const logicalCandidate = {
+        kind: 'bslLogicalRoutineMerge',
+        sourceId,
+        snapshotId,
+        nodeId: `bsl:routine:${moduleId}:run`,
+        targetUri,
+        expectedOldHash,
+        logicalRoutine: {
+          moduleId,
+          current: { source: targetSource, routine: {} },
+          plan: {
+            kind: 'logicalRoutineMergePlan',
+            status: 'auto',
+            moduleId,
+            routine: { normalizedName: 'run', kind: 'procedure', signatureHash: 'sig-run', directivesHash: 'directives-run', exported: false },
+            eol: '\n',
+            operations: [{ kind: 'insertBlock' }],
+            diagnostics: [],
+          },
+        },
+      } as unknown as import('../../../src/compareMerge/merge/mergePreview').MergeCandidate;
+      const insertCandidate = (name: string) => ({
+        kind: 'bslRoutineInsert',
+        sourceId,
+        snapshotId,
+        nodeId: `bsl:routine:${moduleId}:${name.toLowerCase()}`,
+        targetUri,
+        expectedOldHash,
+        bslRoutine: {
+          kind: 'insertRoutine',
+          targetPath: targetUri,
+          expectedOldHash,
+          newHash: 'new-hash',
+          routine: { name, normalizedName: name.toLowerCase(), kind: 'procedure', exported: false },
+          sourceText: `Procedure ${name}()\nEndProcedure`,
+        },
+      } as unknown as import('../../../src/compareMerge/merge/mergePreview').MergeCandidate);
+      const validInsert = insertCandidate('Added');
+
+      assert.strictEqual(logicalRoutineCompositionBlockReason([logicalCandidate, validInsert], moduleId, sourceId, snapshotId, targetPath), undefined);
+
+      const collision = insertCandidate('Run');
+      assert.match(logicalRoutineCompositionBlockReason([logicalCandidate, collision], moduleId, sourceId, snapshotId, targetPath) ?? '', /одну и ту же процедуру/u);
+
+      const staleSnapshot = { ...validInsert, snapshotId: 'different-snapshot' };
+      assert.match(logicalRoutineCompositionBlockReason([logicalCandidate, staleSnapshot], moduleId, sourceId, snapshotId, targetPath) ?? '', /разным снимкам источника/u);
+
+      const staleHash = { ...validInsert, expectedOldHash: 'different-target-hash', bslRoutine: { ...validInsert.bslRoutine!, expectedOldHash: 'different-target-hash' } };
+      assert.match(logicalRoutineCompositionBlockReason([logicalCandidate, staleHash], moduleId, sourceId, snapshotId, targetPath) ?? '', /разными версиями целевого файла/u);
+
+      const deletion = {
+        ...validInsert,
+        kind: 'bslRoutineDelete',
+        nodeId: `bsl:routine:${moduleId}:delete-me`,
+        bslRoutine: { ...validInsert.bslRoutine!, kind: 'deleteRoutine' },
+      } as unknown as import('../../../src/compareMerge/merge/mergePreview').MergeCandidate;
+      assert.match(logicalRoutineCompositionBlockReason([logicalCandidate, deletion], moduleId, sourceId, snapshotId, targetPath) ?? '', /независимые вставки процедур/u);
+
+      const replacement = { ...validInsert, kind: 'bslRoutineReplace' } as unknown as import('../../../src/compareMerge/merge/mergePreview').MergeCandidate;
+      assert.match(logicalRoutineCompositionBlockReason([logicalCandidate, replacement], moduleId, sourceId, snapshotId, targetPath) ?? '', /независимые вставки процедур/u);
+    });
+
+    test('composes a logical routine merge and a distinct new routine in Common, Object, and Configuration modules', async () => {
+      const moduleCases = [
+        { moduleId: 'Catalog.Products.Object', relativePath: path.join('Catalogs', 'Products', 'Ext', 'ObjectModule.bsl'), kind: 'object' },
+        { moduleId: 'CommonModule.Shared', relativePath: path.join('CommonModules', 'Shared', 'Ext', 'Module.bsl'), kind: 'common' },
+        { moduleId: 'Configuration.ManagedApplicationModule', relativePath: path.join('Ext', 'ManagedApplicationModule.bsl'), kind: 'configuration' },
+      ] as const;
+
+      for (const [index, moduleCase] of moduleCases.entries()) {
+        const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), `configuration-compare-bsl-composition-${moduleCase.kind}-`));
+        const leftRoot = path.join(tempRoot, 'target');
+        const rightRoot = path.join(tempRoot, 'incoming');
+        const leftModulePath = path.join(leftRoot, moduleCase.relativePath);
+        const rightModulePath = path.join(rightRoot, moduleCase.relativePath);
+        const leftSource = `${logicalBaseRoutine()}\n\n${secondBaseRoutine()}`;
+        const rightSource = `${logicalIncomingRoutine()}\n\n${secondBaseRoutine()}\n\nProcedure AddedOnRight()\n  Value = 2;\nEndProcedure`;
+        const rightModuleBytes = Buffer.from(rightSource, 'utf8');
+        const leftModuleBytes = Buffer.from(leftSource, 'utf8');
+        let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
+
+        try {
+          if (moduleCase.kind === 'object') {
+            await writeCatalog(leftRoot, 'Products', 'catalog-products');
+            await writeCatalog(rightRoot, 'Products', 'catalog-products');
+          } else if (moduleCase.kind === 'common') {
+            const commonDescriptor = '<MetaDataObject><CommonModule uuid="common-shared"><Properties><Name>Shared</Name></Properties></CommonModule></MetaDataObject>';
+            await writeFile(path.join(leftRoot, 'CommonModules', 'Shared.xml'), commonDescriptor);
+            await writeFile(path.join(rightRoot, 'CommonModules', 'Shared.xml'), commonDescriptor);
+          } else {
+            await writeFile(path.join(leftRoot, 'Configuration.xml'), configurationXml('Target', '11111111-1111-4111-8111-111111111111', []));
+            await writeFile(path.join(rightRoot, 'Configuration.xml'), configurationXml('Incoming', '22222222-2222-4222-8222-222222222222', []));
+          }
+          await writeFileBytes(leftModulePath, leftModuleBytes);
+          await writeFileBytes(rightModulePath, rightModuleBytes);
+
+          const result = await buildConfigurationCompare({
+            leftRootPath: leftRoot,
+            rightRootPath: rightRoot,
+            backupRootPath: path.join(tempRoot, 'backups'),
+            createdAt: new Date(`2026-12-06T15:00:0${index}.000Z`),
+          });
+          workspace = result.workspace;
+          const logicalNodeId = `bsl:routine:${moduleCase.moduleId}:run`;
+          const addedNodeId = `bsl:routine:${moduleCase.moduleId}:addedonright`;
+          assert.ok(workspace.listMergeableNodeIds().includes(logicalNodeId), `${moduleCase.kind}: logical insertion remains selectable`);
+          assert.ok(workspace.listMergeableNodeIds().includes(addedNodeId), `${moduleCase.kind}: independent routine insertion remains selectable`);
+
+          const preview = await workspace.createPreviewForNodeIds([logicalNodeId, addedNodeId]);
+          assert.strictEqual(preview.ok, true, `${moduleCase.kind}: all healthy module changes should compose: ${JSON.stringify(preview)}`);
+          if (!preview.ok) {continue;}
+          assert.strictEqual(preview.preview.operationCount, 1, `${moduleCase.kind}: same-file changes become one write`);
+          assert.strictEqual(workspace.approvePreview(preview.preview.previewId).ok, true);
+          const execution = await workspace.executeApprovedPreview(preview.preview.previewId, { destructiveConfirmed: true });
+          assert.strictEqual(execution.ok, true, `${moduleCase.kind}: composed write should execute: ${JSON.stringify(execution)}`);
+
+          const merged = await fs.readFile(leftModulePath, 'utf8');
+          assert.match(merged, /Procedure Run\(\)/u);
+          assert.match(merged, /Try/u);
+          assert.match(merged, /Procedure Other\(\)/u, `${moduleCase.kind}: unrelated target routine remains`);
+          assert.match(merged, /Procedure AddedOnRight\(\)/u);
+          assert.deepStrictEqual(await fs.readFile(rightModulePath), rightModuleBytes, `${moduleCase.kind}: source module remains immutable`);
+        } finally {
+          workspace?.dispose();
+          await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+        }
+      }
+    });
+  });
+
+  suite('Configuration root modules', () => {
+  test('deeply compares exact Configuration root modules across distinct root names and UUIDs', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-compare-root-modules-'));
+    const leftRoot = path.join(tempRoot, 'target');
+    const rightRoot = path.join(tempRoot, 'incoming');
+    const leftConfigurationPath = path.join(leftRoot, 'Configuration.xml');
+    const rightConfigurationPath = path.join(rightRoot, 'Configuration.xml');
+    const moduleCases = [
+      { kind: 'ManagedApplicationModule', fileName: 'ManagedApplicationModule.bsl', adds: true, conflicts: false, equal: false },
+      { kind: 'OrdinaryApplicationModule', fileName: 'OrdinaryApplicationModule.bsl', adds: true, conflicts: true, equal: false },
+      { kind: 'SessionModule', fileName: 'SessionModule.bsl', adds: false, conflicts: false, equal: true },
+      { kind: 'ExternalConnectionModule', fileName: 'ExternalConnectionModule.bsl', adds: true, conflicts: false, equal: false },
+    ] as const;
+    const sourceBytes = new Map<string, Buffer>();
+    const modulePaths = new Map<string, string>();
+    let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
+    const originalIndexer = bslModuleIndexerRuntime.indexBslModuleSource;
+    const indexed: Array<{ moduleId: string; metadataType: string; objectName: string; moduleKind: string; side: string }> = [];
+    bslModuleIndexerRuntime.indexBslModuleSource = (input) => {
+      const entry = originalIndexer(input);
+      indexed.push({
+        moduleId: input.identity.moduleId,
+        metadataType: input.identity.metadataType,
+        objectName: input.identity.objectName,
+        moduleKind: input.identity.moduleKind,
+        side: input.identity.side,
+      });
+      return entry;
+    };
+
+    try {
+      const leftConfiguration = Buffer.from(configurationXml('TargetApplication', '11111111-1111-4111-8111-111111111111', []), 'utf8');
+      const rightConfiguration = Buffer.from(configurationXml('IncomingApplication', '22222222-2222-4222-8222-222222222222', []), 'utf8');
+      await writeFileBytes(leftConfigurationPath, leftConfiguration);
+      await writeFileBytes(rightConfigurationPath, rightConfiguration);
+
+      for (const moduleCase of moduleCases) {
+        const leftPath = path.join(leftRoot, 'Ext', moduleCase.fileName);
+        const rightPath = path.join(rightRoot, 'Ext', moduleCase.fileName);
+        const suffix = moduleCase.kind.toLowerCase();
+        const leftSource = moduleCase.equal
+          ? '// identical comment-only module\n'
+          : moduleCase.conflicts
+            ? 'Procedure Stable()\n  Value = 1;\nEndProcedure\n'
+            : moduleCase.kind === 'ManagedApplicationModule'
+              ? ''
+              : '// target comment-only module\n';
+        const incomingBase = moduleCase.equal
+          ? leftSource
+          : moduleCase.conflicts
+            ? 'Procedure Stable()\n  Value = 2;\nEndProcedure\n'
+            : moduleCase.kind === 'ManagedApplicationModule'
+              ? ''
+              : leftSource;
+        const rightSource = moduleCase.equal
+          ? incomingBase
+          : `${incomingBase}${moduleCase.adds ? `\nProcedure Added_${suffix}()\n  Value = 2;\nEndProcedure\n` : ''}${moduleCase.kind === 'ManagedApplicationModule' ? `\n${secondIncomingRoutine()}` : ''}`;
+        const leftBytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(leftSource, 'utf8')]);
+        const rightBytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(rightSource, 'utf8')]);
+        await writeFileBytes(leftPath, leftBytes);
+        await writeFileBytes(rightPath, rightBytes);
+        sourceBytes.set(moduleCase.kind, rightBytes);
+        modulePaths.set(moduleCase.kind, leftPath);
+      }
+
+      const result = await buildConfigurationCompare({
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: path.join(tempRoot, 'backups'),
+        createdAt: new Date('2026-12-05T10:00:00.000Z'),
+      });
+      workspace = result.workspace;
+
+      assert.strictEqual(indexed.length, 8, 'each paired root module must be parsed once per selected Configuration side');
+      for (const moduleCase of moduleCases) {
+        const moduleId = `Configuration.${moduleCase.kind}`;
+        const pair = indexed.filter((item) => item.moduleId === moduleId);
+        assert.strictEqual(pair.length, 2, `${moduleId}: expected one indexed source per side`);
+        assert.deepStrictEqual(pair.map((item) => item.side).sort(), ['left', 'right']);
+        assert.ok(pair.every((item) => item.metadataType === 'Configuration'));
+        assert.strictEqual(pair.find((item) => item.side === 'left')?.objectName, 'TargetApplication');
+        assert.strictEqual(pair.find((item) => item.side === 'right')?.objectName, 'IncomingApplication');
+        assert.ok(pair.every((item) => item.moduleKind === moduleCase.kind));
+
+        if (moduleCase.adds) {
+          const addedId = `bsl:routine:${moduleId}:added_${moduleCase.kind.toLowerCase()}`;
+          const added = requireNode(workspace.payload.root, addedId);
+          assert.strictEqual(added.mergeable, true, `${moduleId}: root role pairing must not depend on matching names or UUIDs`);
+        }
+        if (moduleCase.conflicts) {
+          const conflict = requireNode(workspace.payload.root, `bsl:routine:${moduleId}:stable`);
+          assert.strictEqual(conflict.mergeable, false, `${moduleId}: conflicting changes to the same routine stay manual`);
+          assert.strictEqual(conflict.conflict?.blocking, true);
+        }
+      }
+
+      const selectedId = 'bsl:routine:Configuration.ManagedApplicationModule:added_managedapplicationmodule';
+      const secondSelectedId = 'bsl:routine:Configuration.ManagedApplicationModule:other';
+      assert.strictEqual(requireNode(workspace.payload.root, secondSelectedId).mergeable, true);
+      const preview = await workspace.createPreviewForNodeIds([selectedId, secondSelectedId]);
+      assert.strictEqual(preview.ok, true, JSON.stringify(preview));
+      if (!preview.ok) { return; }
+      const approval = workspace.approvePreview(preview.preview.previewId);
+      assert.strictEqual(approval.ok, true, JSON.stringify(approval));
+      const execution = await workspace.executeApprovedPreview(preview.preview.previewId, { destructiveConfirmed: true });
+      assert.strictEqual(execution.ok, true, JSON.stringify(execution));
+
+      const mergedBytes = await fs.readFile(modulePaths.get('ManagedApplicationModule')!);
+      assert.deepStrictEqual(mergedBytes.subarray(0, 3), Buffer.from([0xef, 0xbb, 0xbf]), 'merged root BSL retains UTF-8 BOM');
+      assert.match(mergedBytes.toString('utf8'), /Procedure Added_managedapplicationmodule\(\)/u);
+      assert.match(mergedBytes.toString('utf8'), /Procedure Other\(\)/u);
+      assert.deepStrictEqual(await fs.readFile(rightConfigurationPath), rightConfiguration, 'incoming Configuration.xml remains byte-for-byte unchanged');
+      assert.deepStrictEqual(await fs.readFile(leftConfigurationPath), leftConfiguration, 'target Configuration.xml remains byte-for-byte unchanged');
+      for (const [kind, bytes] of sourceBytes) {
+        const sourcePath = path.join(rightRoot, 'Ext', moduleCases.find((item) => item.kind === kind)!.fileName);
+        assert.deepStrictEqual(await fs.readFile(sourcePath), bytes, `${kind}: source BSL remains byte-for-byte unchanged`);
+      }
+    } finally {
+      bslModuleIndexerRuntime.indexBslModuleSource = originalIndexer;
+      workspace?.dispose();
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('indexes literal empty paired root modules and inserts BOM-prefixed first-line routines without internal BOMs', async () => {
+    const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+    const existingRoutine = secondBaseRoutine();
+    const firstAddedRoutine = 'Procedure AddedZeroByte()\n  Value = 1;\nEndProcedure';
+    const secondAddedRoutine = 'Procedure AddedSecondZeroByte()\n  Value = 2;\nEndProcedure';
+    const existingBody = `// target comment\n${existingRoutine}`;
+    const cases = [
+      {
+        name: 'empty target',
+        targetBytes: Buffer.alloc(0),
+        sourceBody: `${firstAddedRoutine}\n\n${secondAddedRoutine}`,
+        expectedBomCount: undefined,
+      },
+      {
+        name: 'target with BOM',
+        targetBytes: Buffer.concat([bom, Buffer.from(existingBody, 'utf8')]),
+        sourceBody: `${existingBody}\n\n${firstAddedRoutine}\n\n${secondAddedRoutine}`,
+        expectedBomCount: 1,
+      },
+      {
+        name: 'target without BOM',
+        targetBytes: Buffer.from(existingBody, 'utf8'),
+        sourceBody: `${existingBody}\n\n${firstAddedRoutine}\n\n${secondAddedRoutine}`,
+        expectedBomCount: 0,
+      },
+    ] as const;
+    const originalIndexer = bslModuleIndexerRuntime.indexBslModuleSource;
+    const indexedSides: string[] = [];
+
+    bslModuleIndexerRuntime.indexBslModuleSource = (input) => {
+      indexedSides.push(input.identity.side);
+      return originalIndexer(input);
+    };
+
+    try {
+      for (const [index, testCase] of cases.entries()) {
+        const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), `configuration-compare-root-zero-byte-${index}-`));
+        const leftRoot = path.join(tempRoot, 'target');
+        const rightRoot = path.join(tempRoot, 'incoming');
+        const leftConfiguration = Buffer.from(configurationXml('Target', '11111111-1111-4111-8111-111111111111', []), 'utf8');
+        const rightConfiguration = Buffer.from(configurationXml('Incoming', '22222222-2222-4222-8222-222222222222', []), 'utf8');
+        const leftConfigurationPath = path.join(leftRoot, 'Configuration.xml');
+        const rightConfigurationPath = path.join(rightRoot, 'Configuration.xml');
+        const leftModulePath = path.join(leftRoot, 'Ext', 'ManagedApplicationModule.bsl');
+        const rightModulePath = path.join(rightRoot, 'Ext', 'ManagedApplicationModule.bsl');
+        const sourceBytes = Buffer.concat([bom, Buffer.from(testCase.sourceBody, 'utf8')]);
+        let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
+
+        try {
+          indexedSides.length = 0;
+          await writeFileBytes(leftConfigurationPath, leftConfiguration);
+          await writeFileBytes(rightConfigurationPath, rightConfiguration);
+          await writeFileBytes(leftModulePath, testCase.targetBytes);
+          await writeFileBytes(rightModulePath, sourceBytes);
+          const result = await buildConfigurationCompare({
+            leftRootPath: leftRoot,
+            rightRootPath: rightRoot,
+            backupRootPath: path.join(tempRoot, 'backups'),
+            createdAt: new Date(`2026-12-05T13:10:0${index}.000Z`),
+          });
+          const currentWorkspace = result.workspace;
+          workspace = currentWorkspace;
+
+          assert.deepStrictEqual(indexedSides.sort(), ['left', 'right'], `${testCase.name}: empty source text still gets indexed as a present paired module`);
+          const routineIds = [
+            'bsl:routine:Configuration.ManagedApplicationModule:addedzerobyte',
+            'bsl:routine:Configuration.ManagedApplicationModule:addedsecondzerobyte',
+          ];
+          assert.ok(routineIds.every((nodeId) => currentWorkspace.listMergeableNodeIds().includes(nodeId)), testCase.name);
+          const preview = await currentWorkspace.createPreviewForNodeIds(routineIds);
+          assert.strictEqual(preview.ok, true, `${testCase.name}: ${JSON.stringify(preview)}`);
+          if (!preview.ok) {continue;}
+          assert.strictEqual(preview.preview.operationCount, 1);
+          assert.strictEqual(currentWorkspace.approvePreview(preview.preview.previewId).ok, true);
+          const execution = await currentWorkspace.executeApprovedPreview(preview.preview.previewId, { destructiveConfirmed: true });
+          assert.strictEqual(execution.ok, true, `${testCase.name}: ${JSON.stringify(execution)}`);
+
+          const merged = await fs.readFile(leftModulePath, 'utf8');
+          assert.match(merged, /Procedure AddedZeroByte\(\)/u);
+          assert.match(merged, /Procedure AddedSecondZeroByte\(\)/u);
+          const bomOffsets = [...merged.matchAll(/\uFEFF/gu)].map((match) => match.index);
+          assert.ok(bomOffsets.every((offset) => offset === 0), `${testCase.name}: BOM is only allowed at the beginning of the file`);
+          if (testCase.expectedBomCount !== undefined) {
+            assert.strictEqual(bomOffsets.length, testCase.expectedBomCount, `${testCase.name}: preserve target encoding without importing a second BOM`);
+          } else {
+            assert.ok(bomOffsets.length <= 1, 'a zero-byte target may keep no BOM or one leading BOM');
+          }
+          assert.deepStrictEqual(await fs.readFile(rightModulePath), sourceBytes, `${testCase.name}: source module remains byte-exact`);
+          assert.deepStrictEqual(await fs.readFile(leftConfigurationPath), leftConfiguration);
+          assert.deepStrictEqual(await fs.readFile(rightConfigurationPath), rightConfiguration);
+        } finally {
+          workspace?.dispose();
+          await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+        }
+      }
+    } finally {
+      bslModuleIndexerRuntime.indexBslModuleSource = originalIndexer;
+    }
+  });
+
+  test('releases original ordinary BSL collection containers before XML adapter comparison', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-compare-root-module-release-'));
+    const leftRoot = path.join(tempRoot, 'target');
+    const rightRoot = path.join(tempRoot, 'incoming');
+    const originalCollect = bslInventoryCollectionRuntime.collectBslInventorySources;
+    const collections: Array<{ side: string; sources: Map<string, string>; modules: unknown[] }> = [];
+    let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
+    bslInventoryCollectionRuntime.collectBslInventorySources = async (input) => {
+      const collection = await originalCollect(input);
+      const side = input.resolution.files[0]?.identity?.side ?? 'unknown';
+      collections.push({ side, sources: collection.sources, modules: collection.index.modules });
+      return collection;
+    };
+
+    try {
+      await writeFile(leftRoot + path.sep + 'Configuration.xml', configurationXml('Target', '11111111-1111-4111-8111-111111111111', []));
+      await writeFile(rightRoot + path.sep + 'Configuration.xml', configurationXml('Incoming', '22222222-2222-4222-8222-222222222222', []));
+      await writeCatalogDescriptor(leftRoot, 'Products', 'catalog-products', 'Products');
+      await writeCatalogDescriptor(rightRoot, 'Products', 'catalog-products', 'Products');
+      const ordinaryModule = logicalBaseRoutine();
+      await writeFile(path.join(leftRoot, 'Catalogs', 'Products', 'Ext', 'ObjectModule.bsl'), ordinaryModule);
+      await writeFile(path.join(rightRoot, 'Catalogs', 'Products', 'Ext', 'ObjectModule.bsl'), ordinaryModule);
+      await writeFile(path.join(leftRoot, 'Ext', 'ManagedApplicationModule.bsl'), ordinaryModule);
+      await writeFile(path.join(rightRoot, 'Ext', 'ManagedApplicationModule.bsl'), ordinaryModule);
+
+      const progressAtAdapterPhase: Array<{ side: string; sourceCount: number; moduleCount: number }> = [];
+      const result = await buildConfigurationCompare({
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: path.join(tempRoot, 'backups'),
+        createdAt: new Date('2026-12-05T11:00:00.000Z'),
+        onProgress: (progress) => {
+          if (progress.phase === 'comparing' && progressAtAdapterPhase.length === 0) {
+            for (const collection of collections) {
+              progressAtAdapterPhase.push({
+                side: collection.side,
+                sourceCount: collection.sources.size,
+                moduleCount: collection.modules.length,
+              });
+            }
+          }
+        },
+      });
+      workspace = result.workspace;
+
+      assert.deepStrictEqual(progressAtAdapterPhase.map((entry) => entry.side).sort(), ['left', 'right']);
+      assert.ok(progressAtAdapterPhase.every((entry) => entry.sourceCount === 0 && entry.moduleCount === 0),
+        'the existing service release point must empty the original BSL collection maps and index arrays');
+    } finally {
+      bslInventoryCollectionRuntime.collectBslInventorySources = originalCollect;
+      workspace?.dispose();
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('copies an unpaired Configuration root module byte-exact without parsing it', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-compare-root-module-copy-'));
+    const leftRoot = path.join(tempRoot, 'target');
+    const rightRoot = path.join(tempRoot, 'incoming');
+    const leftConfiguration = Buffer.from(configurationXml('Target', '11111111-1111-4111-8111-111111111111', []), 'utf8');
+    const rightConfiguration = Buffer.from(configurationXml('Incoming', '22222222-2222-4222-8222-222222222222', []), 'utf8');
+    const leftConfigurationPath = path.join(leftRoot, 'Configuration.xml');
+    const rightConfigurationPath = path.join(rightRoot, 'Configuration.xml');
+    const relativePath = path.join('Ext', 'ExternalConnectionModule.bsl');
+    const leftModulePath = path.join(leftRoot, relativePath);
+    const rightModulePath = path.join(rightRoot, relativePath);
+    const moduleBytes = Buffer.from([0xef, 0xbb, 0xbf, 0xff, 0x00, 0x0d, 0x0a, 0x41, 0x42]);
+    const originalIndexer = bslModuleIndexerRuntime.indexBslModuleSource;
+    const indexedPaths: string[] = [];
+    let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
+    bslModuleIndexerRuntime.indexBslModuleSource = (input) => {
+      indexedPaths.push(input.identity.filePath);
+      return originalIndexer(input);
+    };
+
+    try {
+      await writeFileBytes(leftConfigurationPath, leftConfiguration);
+      await writeFileBytes(rightConfigurationPath, rightConfiguration);
+      await writeFileBytes(rightModulePath, moduleBytes);
+      const result = await buildConfigurationCompare({
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: path.join(tempRoot, 'backups'),
+        createdAt: new Date('2026-12-05T12:00:00.000Z'),
+      });
+      workspace = result.workspace;
+
+      assert.deepStrictEqual(indexedPaths, [], 'an unpaired root module must remain a whole-file artifact');
+      const node = requireSingleNode(
+        workspace.payload.root,
+        (candidate) => candidate.kind === 'fileArtifact'
+          && candidate.label === 'ExternalConnectionModule.bsl'
+          && candidate.status === 'rightOnly'
+      );
+      assert.ok(workspace.listMergeableNodeIds().includes(node.id));
+      await writeFileBytes(rightConfigurationPath, Buffer.concat([rightConfiguration, Buffer.from('\n', 'utf8')]));
+      const driftedPreview = await workspace.createPreviewForNodeIds([node.id]);
+      assert.strictEqual(driftedPreview.ok, false, 'unpaired root file operations must be guarded by the incoming root descriptor witness');
+      if (!driftedPreview.ok) {
+        assert.ok(driftedPreview.diagnostics.some((diagnostic) => diagnostic.code === 'CONFIGURATION_ROOT_DESCRIPTOR_DRIFT'));
+      }
+      await writeFileBytes(rightConfigurationPath, rightConfiguration);
+      const preview = await workspace.createPreviewForNodeIds([node.id]);
+      assert.strictEqual(preview.ok, true, JSON.stringify(preview));
+      if (!preview.ok) {return;}
+      assert.strictEqual(preview.preview.items[0]?.kind, 'fileArtifact');
+      const approval = workspace.approvePreview(preview.preview.previewId);
+      assert.strictEqual(approval.ok, true, JSON.stringify(approval));
+      const execution = await workspace.executeApprovedPreview(preview.preview.previewId, { destructiveConfirmed: true });
+      assert.strictEqual(execution.ok, true, JSON.stringify(execution));
+      assert.deepStrictEqual(await fs.readFile(leftModulePath), moduleBytes);
+      assert.deepStrictEqual(await fs.readFile(rightModulePath), moduleBytes);
+      assert.deepStrictEqual(await fs.readFile(leftConfigurationPath), leftConfiguration);
+      assert.deepStrictEqual(await fs.readFile(rightConfigurationPath), rightConfiguration);
+    } finally {
+      bslModuleIndexerRuntime.indexBslModuleSource = originalIndexer;
+      workspace?.dispose();
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('blocks root modules with invalid Configuration descriptors while ordinary metadata still compares', async () => {
+    const validTarget = configurationXml('Target', '11111111-1111-4111-8111-111111111111', []);
+    const invalidCases = [
+      {
+        name: 'foreign-root-namespace',
+        xml: validTarget.replace('http://v8.1c.ru/8.3/MDClasses', 'urn:foreign'),
+      },
+      {
+        name: 'foreign-name-namespace',
+        xml: validTarget
+          .replace('version="2.17"', 'version="2.17" xmlns:foreign="urn:foreign"')
+          .replace('<Name>Target</Name>', '<foreign:Name>Target</foreign:Name>'),
+      },
+      {
+        name: 'missing-name',
+        xml: validTarget.replace('<Properties><Name>Target</Name></Properties>', '<Properties/>'),
+      },
+      {
+        name: 'invalid-uuid',
+        xml: validTarget.replace('11111111-1111-4111-8111-111111111111', 'not-a-uuid'),
+      },
+      {
+        name: 'malformed-xml',
+        xml: '<MetaDataObject><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties>',
+      },
+      {
+        name: 'missing-descriptor',
+        xml: undefined,
+      },
+    ] as const;
+
+    for (const invalidCase of invalidCases) {
+      const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), `configuration-compare-root-module-${invalidCase.name}-`));
+      const leftRoot = path.join(tempRoot, 'target');
+      const rightRoot = path.join(tempRoot, 'incoming');
+      let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
+
+      try {
+        if (invalidCase.xml !== undefined) {
+          await writeFile(path.join(leftRoot, 'Configuration.xml'), invalidCase.xml);
+        }
+        await writeFile(path.join(rightRoot, 'Configuration.xml'), configurationXml('Incoming', '22222222-2222-4222-8222-222222222222', []));
+        await writeCatalogDescriptor(leftRoot, 'Products', 'catalog-products', 'Target');
+        await writeCatalogDescriptor(rightRoot, 'Products', 'catalog-products', 'Incoming');
+        await writeFile(path.join(leftRoot, 'Ext', 'ManagedApplicationModule.bsl'), logicalBaseRoutine());
+        await writeFile(path.join(rightRoot, 'Ext', 'ManagedApplicationModule.bsl'), logicalIncomingRoutine());
+
+        const result = await buildConfigurationCompare({
+          leftRootPath: leftRoot,
+          rightRootPath: rightRoot,
+          backupRootPath: path.join(tempRoot, 'backups'),
+          createdAt: new Date('2026-12-05T13:00:00.000Z'),
+        });
+        workspace = result.workspace;
+        const diagnostic = result.session.state.messages.find((message) => message.code === 'CONFIGURATION_ROOT_OWNER_INVALID');
+        assert.ok(diagnostic, `${invalidCase.name}: root ownership proof should be rejected`);
+        assert.strictEqual(diagnostic!.blocking, false, `${invalidCase.name}: ordinary compare should remain nonblocking`);
+        assert.strictEqual(
+          collectNodes(workspace.payload.root, (node) => node.id.startsWith('bsl:routine:Configuration.')).length,
+          0,
+          `${invalidCase.name}: invalid root proof cannot admit root BSL modules`
+        );
+        const synonym = requireNodeByLabel(workspace.payload.root, 'Synonym', 'Target', 'Incoming');
+        assert.strictEqual(synonym.mergeable, true, `${invalidCase.name}: changed Catalog property remains mergeable`);
+        assert.ok(workspace.listMergeableNodeIds().includes(synonym.id), `${invalidCase.name}: Catalog property remains a normal candidate`);
+        if (invalidCase.name === 'foreign-root-namespace') {
+          const preview = await workspace.createPreviewForNodeIds([synonym.id]);
+          assert.strictEqual(preview.ok, true, `${invalidCase.name}: root proof warning must not block ordinary Catalog preview`);
+          if (preview.ok) {
+            assert.strictEqual(workspace.approvePreview(preview.preview.previewId).ok, true);
+            assert.strictEqual((await workspace.executeApprovedPreview(preview.preview.previewId, { destructiveConfirmed: true })).ok, true);
+          }
+        }
+      } finally {
+        workspace?.dispose();
+        await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    }
+  });
+
+  test('rejects a CFE descriptor as a Configuration root module owner proof', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-compare-root-module-cfe-proof-'));
+    const leftRoot = path.join(tempRoot, 'target');
+    const rightRoot = path.join(tempRoot, 'incoming');
+
+    try {
+      const leftCfeConfiguration = configurationXml('TargetExtension', '11111111-1111-4111-8111-111111111111', [])
+        .replace('<Properties>', '<Properties><ConfigurationExtensionPurpose>Patch</ConfigurationExtensionPurpose>');
+      await writeFile(path.join(leftRoot, 'Configuration.xml'), leftCfeConfiguration);
+      await writeFile(path.join(rightRoot, 'Configuration.xml'), configurationXml('Incoming', '22222222-2222-4222-8222-222222222222', []));
+      await writeFile(path.join(leftRoot, 'Ext', 'ManagedApplicationModule.bsl'), logicalBaseRoutine());
+
+      const rootConfiguration = await captureLinkedRootConfiguration(leftRoot, rightRoot);
+      const context = await captureConfigurationRootModules({ leftRootPath: leftRoot, rightRootPath: rightRoot, rootConfiguration });
+
+      assert.strictEqual(context.state, 'blocked');
+      assert.ok(context.diagnostics.some((diagnostic) => diagnostic.code === 'CONFIGURATION_ROOT_OWNER_INVALID'));
+      assert.deepStrictEqual(context.leftModules, []);
+      assert.deepStrictEqual(context.rightModules, []);
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('keeps ordinary comparisons quiet when Configuration.xml and exact root module files are absent', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-compare-root-modules-absent-'));
+    const leftRoot = path.join(tempRoot, 'target');
+    const rightRoot = path.join(tempRoot, 'incoming');
+    let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
+
+    try {
+      await writeCatalogDescriptor(leftRoot, 'Products', 'catalog-products', 'Target');
+      await writeCatalogDescriptor(rightRoot, 'Products', 'catalog-products', 'Incoming');
+      await writeFile(path.join(leftRoot, 'Ext', 'UnregisteredRootModule.bsl'), logicalBaseRoutine());
+      await writeFile(path.join(rightRoot, 'Ext', 'Nested', 'ManagedApplicationModule.bsl'), logicalIncomingRoutine());
+      const result = await buildConfigurationCompare({
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: path.join(tempRoot, 'backups'),
+        createdAt: new Date('2026-12-05T13:30:00.000Z'),
+      });
+      workspace = result.workspace;
+
+      assert.strictEqual(result.session.state.messages.some((message) => message.code.startsWith('CONFIGURATION_ROOT_')), false);
+      assert.strictEqual(collectNodes(workspace.payload.root, (node) => node.id.startsWith('bsl:routine:Configuration.')).length, 0);
+      const synonym = requireNodeByLabel(workspace.payload.root, 'Synonym', 'Target', 'Incoming');
+      assert.strictEqual(synonym.mergeable, true, 'ordinary Catalog property comparison remains active without root files');
+      const preview = await workspace.createPreviewForNodeIds([synonym.id]);
+      assert.strictEqual(preview.ok, true, JSON.stringify(preview));
+      if (preview.ok) {
+        assert.strictEqual(workspace.approvePreview(preview.preview.previewId).ok, true);
+        assert.strictEqual((await workspace.executeApprovedPreview(preview.preview.previewId, { destructiveConfirmed: true })).ok, true);
+      }
+      assert.match(await readText(path.join(leftRoot, 'Catalogs', 'Products', 'Products.xml')), /<Synonym>Incoming<\/Synonym>/u);
+    } finally {
+      workspace?.dispose();
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('keeps a completely missing target root quiet when no exact Configuration root module exists', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-compare-missing-target-root-'));
+    const leftRoot = path.join(tempRoot, 'missing-target');
+    const rightRoot = path.join(tempRoot, 'incoming');
+    let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
+
+    try {
+      await writeCatalogDescriptor(rightRoot, 'Products', 'catalog-products', 'Incoming');
+      const result = await buildConfigurationCompare({
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: path.join(tempRoot, 'backups'),
+        createdAt: new Date('2026-12-05T13:40:00.000Z'),
+      });
+      workspace = result.workspace;
+
+      assert.strictEqual(await pathExists(leftRoot), false, 'the target root must remain absent throughout compare');
+      assert.strictEqual(result.session.state.messages.some((message) => message.code.startsWith('CONFIGURATION_ROOT_')), false);
+      const rightOnly = requireSingleNode(
+        workspace.payload.root,
+        (node) => node.kind === 'metadataObject' && node.label === 'Catalog.Products' && node.status === 'rightOnly'
+      );
+      assert.strictEqual(rightOnly.mergeable, true);
+      assert.ok(workspace.listMergeableNodeIds().includes(rightOnly.id));
+    } finally {
+      workspace?.dispose();
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('fails closed on root Ext junctions and exact root module file links', async function (this: Mocha.Context) {
+    for (const linkCase of ['inside-junction', 'outside-junction', 'exact-file-link'] as const) {
+      const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), `configuration-compare-root-link-${linkCase}-`));
+      const leftRoot = path.join(tempRoot, 'target');
+      const rightRoot = path.join(tempRoot, 'incoming');
+      const linkedPath = path.join(rightRoot, 'Ext');
+      let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
+
+      try {
+        await writeFile(path.join(leftRoot, 'Configuration.xml'), configurationXml('Target', '11111111-1111-4111-8111-111111111111', []));
+        await writeFile(path.join(rightRoot, 'Configuration.xml'), configurationXml('Incoming', '22222222-2222-4222-8222-222222222222', []));
+        if (linkCase === 'exact-file-link') {
+          const otherFile = path.join(rightRoot, 'OtherModule.bsl');
+          await writeFile(otherFile, logicalIncomingRoutine());
+          await fs.mkdir(linkedPath, { recursive: true });
+          await fs.symlink(otherFile, path.join(linkedPath, 'ManagedApplicationModule.bsl'), 'file');
+        } else {
+          const targetDirectory = linkCase === 'inside-junction'
+            ? path.join(rightRoot, 'ExtStorage')
+            : path.join(tempRoot, 'outside-Ext');
+          await writeFile(path.join(targetDirectory, 'ManagedApplicationModule.bsl'), logicalIncomingRoutine());
+          await fs.symlink(targetDirectory, linkedPath, 'junction');
+        }
+
+        const result = await buildConfigurationCompare({
+          leftRootPath: leftRoot,
+          rightRootPath: rightRoot,
+          backupRootPath: path.join(tempRoot, 'backups'),
+          createdAt: new Date('2026-12-05T13:45:00.000Z'),
+        });
+        workspace = result.workspace;
+        assert.ok(result.session.state.messages.some((message) => message.code === 'CONFIGURATION_ROOT_MODULE_PATH_INVALID'));
+        assert.strictEqual(
+          collectNodes(workspace.payload.root, (node) => node.id.startsWith('bsl:routine:Configuration.')).length,
+          0,
+          `${linkCase}: root BSL bytes behind a link must not be parsed or projected`
+        );
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'EPERM' || code === 'EACCES' || code === 'ENOSYS' || code === 'ENOTSUP' || code === 'UNKNOWN') {
+          this.skip();
+          return;
+        }
+        throw error;
+      } finally {
+        workspace?.dispose();
+        await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    }
+  });
+
+  test('guards both root Configuration descriptors at preview and execute for root BSL candidates', async () => {
+    for (const side of ['left', 'right'] as const) {
+      for (const stage of ['before-preview', 'after-preview'] as const) {
+        const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), `configuration-compare-root-descriptor-${side}-${stage}-`));
+        const leftRoot = path.join(tempRoot, 'target');
+        const rightRoot = path.join(tempRoot, 'incoming');
+        const leftConfigurationPath = path.join(leftRoot, 'Configuration.xml');
+        const rightConfigurationPath = path.join(rightRoot, 'Configuration.xml');
+        const leftConfiguration = Buffer.from(configurationXml('Target', '11111111-1111-4111-8111-111111111111', []), 'utf8');
+        const rightConfiguration = Buffer.from(configurationXml('Incoming', '22222222-2222-4222-8222-222222222222', []), 'utf8');
+        const leftModulePath = path.join(leftRoot, 'Ext', 'ManagedApplicationModule.bsl');
+        const rightModulePath = path.join(rightRoot, 'Ext', 'ManagedApplicationModule.bsl');
+        const leftModule = Buffer.from(`\uFEFF${logicalBaseRoutine()}\n\n${secondBaseRoutine()}`, 'utf8');
+        const rightModule = Buffer.from(`\uFEFF${logicalIncomingRoutine()}\n\n${secondBaseRoutine()}\n\nProcedure AddedDuringDrift()\n  Value = 1;\nEndProcedure\n`, 'utf8');
+        let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
+
+        try {
+          await writeFileBytes(leftConfigurationPath, leftConfiguration);
+          await writeFileBytes(rightConfigurationPath, rightConfiguration);
+          await writeFileBytes(leftModulePath, leftModule);
+          await writeFileBytes(rightModulePath, rightModule);
+          const result = await buildConfigurationCompare({
+            leftRootPath: leftRoot,
+            rightRootPath: rightRoot,
+            backupRootPath: path.join(tempRoot, 'backups'),
+            createdAt: new Date('2026-12-05T14:00:00.000Z'),
+          });
+          workspace = result.workspace;
+          const nodeId = 'bsl:routine:Configuration.ManagedApplicationModule:run';
+          const addedNodeId = 'bsl:routine:Configuration.ManagedApplicationModule:addedduringdrift';
+          if (stage === 'before-preview') {
+            const descriptorPath = side === 'left' ? leftConfigurationPath : rightConfigurationPath;
+            const originalDescriptor = side === 'left' ? leftConfiguration : rightConfiguration;
+            await writeFileBytes(descriptorPath, Buffer.concat([originalDescriptor, Buffer.from('\n', 'utf8')]));
+            const preview = await workspace.createPreviewForNodeIds([nodeId, addedNodeId]);
+            assert.strictEqual(preview.ok, false, `${side} root descriptor drift must reject preview`);
+            if (!preview.ok) {
+              assert.ok(preview.diagnostics.some((diagnostic) => diagnostic.code === 'CONFIGURATION_ROOT_DESCRIPTOR_DRIFT'));
+            }
+          } else {
+            const preview = await workspace.createPreviewForNodeIds([nodeId, addedNodeId]);
+            assert.strictEqual(preview.ok, true, JSON.stringify(preview));
+            if (!preview.ok) {continue;}
+            const approval = workspace.approvePreview(preview.preview.previewId);
+            assert.strictEqual(approval.ok, true, JSON.stringify(approval));
+            const descriptorPath = side === 'left' ? leftConfigurationPath : rightConfigurationPath;
+            const originalDescriptor = side === 'left' ? leftConfiguration : rightConfiguration;
+            await writeFileBytes(descriptorPath, Buffer.concat([originalDescriptor, Buffer.from('\n', 'utf8')]));
+            const execution = await workspace.executeApprovedPreview(preview.preview.previewId, { destructiveConfirmed: true });
+            assert.strictEqual(execution.ok, false, `${side} root descriptor witness must reject execution`);
+          }
+          assert.deepStrictEqual(await fs.readFile(leftModulePath), leftModule, `${side}/${stage}: rejected mutation leaves target root module unchanged`);
+          assert.deepStrictEqual(await fs.readFile(rightModulePath), rightModule, `${side}/${stage}: source root module remains unchanged`);
+        } finally {
+          workspace?.dispose();
+          await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+        }
+      }
+    }
+  });
   });
 });
 

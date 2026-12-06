@@ -7,7 +7,17 @@ export type StandardModuleKind =
   | 'RecordSetModule'
   | 'ValueManagerModule'
   | 'CommonModule'
-  | 'ManagedApplicationModule';
+  | 'ManagedApplicationModule'
+  | 'OrdinaryApplicationModule'
+  | 'SessionModule'
+  | 'ExternalConnectionModule';
+
+/** Exact standard module kinds owned directly by the Configuration root object. */
+export type ConfigurationRootModuleKind =
+  | 'ManagedApplicationModule'
+  | 'OrdinaryApplicationModule'
+  | 'SessionModule'
+  | 'ExternalConnectionModule';
 
 /** Canonical relation between a metadata type, its standard module kind, and file. */
 export interface MetadataStandardModuleDescriptor {
@@ -227,6 +237,24 @@ export const METADATA_STANDARD_MODULE_DESCRIPTORS: readonly MetadataStandardModu
     fileName: 'ManagedApplicationModule.bsl',
     label: 'Модуль управляемого приложения',
   },
+  {
+    metadataType: MetadataType.Configuration,
+    kind: 'OrdinaryApplicationModule',
+    fileName: 'OrdinaryApplicationModule.bsl',
+    label: 'Модуль обычного приложения',
+  },
+  {
+    metadataType: MetadataType.Configuration,
+    kind: 'SessionModule',
+    fileName: 'SessionModule.bsl',
+    label: 'Модуль сеанса',
+  },
+  {
+    metadataType: MetadataType.Configuration,
+    kind: 'ExternalConnectionModule',
+    fileName: 'ExternalConnectionModule.bsl',
+    label: 'Модуль внешнего соединения',
+  },
 ];
 
 const descriptorsByType = new Map<MetadataType, MetadataStandardModuleDescriptor[]>();
@@ -262,4 +290,13 @@ export function getStandardModuleFileName(
   kind: StandardModuleKind
 ): string | undefined {
   return descriptorsByTypeAndKind.get(`${metadataType}\u0000${kind}`)?.fileName;
+}
+
+export function isConfigurationRootModuleKind(
+  kind: StandardModuleKind,
+): kind is ConfigurationRootModuleKind {
+  return kind === 'ManagedApplicationModule'
+    || kind === 'OrdinaryApplicationModule'
+    || kind === 'SessionModule'
+    || kind === 'ExternalConnectionModule';
 }

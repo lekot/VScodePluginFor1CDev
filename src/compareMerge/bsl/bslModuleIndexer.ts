@@ -8,6 +8,7 @@ import type { BslRoutineDiagnostic, BslRoutineInfo, BslTextRange } from '../../b
 import {
   getStandardModuleByFileName,
   getStandardModuleFileName,
+  type ConfigurationRootModuleKind,
   type StandardModuleKind,
 } from '../../constants/metadataModuleDescriptors';
 import type { CompareSide, CompareMessageSeverity } from '../domain/compareContracts';
@@ -33,7 +34,8 @@ export type SupportedBslModuleKind =
   | 'ValueManager'
   | 'CommonModule'
   | 'Form'
-  | 'Command';
+  | 'Command'
+  | ConfigurationRootModuleKind;
 
 export type BslModuleDiagnosticCode =
   | 'BSL_MODULE_IDENTITY_MISMATCH'

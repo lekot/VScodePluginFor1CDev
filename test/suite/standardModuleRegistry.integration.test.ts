@@ -58,6 +58,21 @@ const EXPECTED_MODULES: Partial<
           readonly fileName: 'ManagedApplicationModule.bsl';
           readonly label: 'Модуль управляемого приложения';
         }
+      | {
+          readonly kind: 'OrdinaryApplicationModule';
+          readonly fileName: 'OrdinaryApplicationModule.bsl';
+          readonly label: 'Модуль обычного приложения';
+        }
+      | {
+          readonly kind: 'SessionModule';
+          readonly fileName: 'SessionModule.bsl';
+          readonly label: 'Модуль сеанса';
+        }
+      | {
+          readonly kind: 'ExternalConnectionModule';
+          readonly fileName: 'ExternalConnectionModule.bsl';
+          readonly label: 'Модуль внешнего соединения';
+        }
     )[]
   >
 > = {
@@ -84,6 +99,21 @@ const EXPECTED_MODULES: Partial<
       kind: 'ManagedApplicationModule',
       fileName: 'ManagedApplicationModule.bsl',
       label: 'Модуль управляемого приложения',
+    },
+    {
+      kind: 'OrdinaryApplicationModule',
+      fileName: 'OrdinaryApplicationModule.bsl',
+      label: 'Модуль обычного приложения',
+    },
+    {
+      kind: 'SessionModule',
+      fileName: 'SessionModule.bsl',
+      label: 'Модуль сеанса',
+    },
+    {
+      kind: 'ExternalConnectionModule',
+      fileName: 'ExternalConnectionModule.bsl',
+      label: 'Модуль внешнего соединения',
     },
   ],
 };

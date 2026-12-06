@@ -17,16 +17,15 @@ import { selectBslSourceRetention } from './bsl/bslSourceRetention';
 import { createBslRoutineLogicalMergePlan } from './bsl/bslRoutineLogicalMerge';
 import {
   hashText,
-  scanBslRoutineLogicalOutline,
   splitSourceLines,
 } from './bsl/bslRoutineLogicalScanner';
+import { applyLogicalInsertBlocks } from './bsl/bslRoutineLogicalApply';
 import {
   diffBslModules,
   type BslRoutineDiffItem,
   type BslRoutineDiffResult,
 } from './bsl/bslRoutineDiff';
 import type {
-  BslRoutineLogicalAnchor,
   BslRoutineLogicalMergePlan,
   BslRoutineLogicalSnapshot,
 } from './bsl/bslRoutineMergePlanTypes';
@@ -82,6 +81,12 @@ import {
   type LinkedDesignerMaterializerContext,
 } from './linkedDesignerMaterializer';
 import { bindLinkedTemplateTypeTransitionNodes, captureLinkedTemplateTypeTransitions } from './linkedDesignerTemplateTransitions';
+import {
+  captureConfigurationRootModules,
+  compareConfigurationRootModuleArtifacts,
+  guardConfigurationRootBslCandidateFactories,
+} from './configurationRootModules';
+import { buildConfigurationRootComposerModuleSnapshots } from './configurationRootComposerSnapshots';
 
 const LEFT_SOURCE_ID = 'left-source';
 const RIGHT_SOURCE_ID = 'right-source';
@@ -239,6 +244,12 @@ async function buildConfigurationCompareState(
       }),
     ]);
     const rootConfigurationCapture = await captureLinkedRootConfiguration(leftRootPath, rightRootPath);
+    const rootModules = await captureConfigurationRootModules({
+      leftRootPath,
+      rightRootPath,
+      rootConfiguration: rootConfigurationCapture,
+    });
+    for (const diagnostic of rootModules.diagnostics) {session.addMessage(diagnostic);}
     const matchedLeftOwnerIds = new Set(metadata.matches.map((match) => metadataObjectId(match.left)));
     const matchedRightOwnerIds = new Set(metadata.matches.map((match) => metadataObjectId(match.right)));
     const [leftHydratedInventory, rightHydratedInventory] = await awaitAllSettled([
@@ -354,8 +365,18 @@ async function buildConfigurationCompareState(
     for (const diagnostic of linkedDesignerIndex.diagnostics) {session.addMessage(diagnostic);}
     leftSources = leftCollection.sources;
     rightSources = rightCollection.sources;
+    for (const [filePath, source] of rootModules.leftSources) {leftSources.set(filePath, source);}
+    for (const [filePath, source] of rootModules.rightSources) {rightSources.set(filePath, source);}
     const leftBsl = leftCollection.index;
     const rightBsl = rightCollection.index;
+    leftBsl.modules.push(...rootModules.leftModules);
+    rightBsl.modules.push(...rootModules.rightModules);
+    const rootModuleIds = new Set([...rootModules.leftModules, ...rootModules.rightModules]
+      .map((module) => module.identity.moduleId));
+    leftBsl.diagnostics.push(...rootModules.leftModules.flatMap((module) => module.diagnostics));
+    rightBsl.diagnostics.push(...rootModules.rightModules.flatMap((module) => module.diagnostics));
+    rootModules.leftSources.clear();
+    rootModules.rightSources.clear();
     throwIfCompareCancelled(input.cancellation);
     const indexedBslSourceCount = leftCollection.sourceCount + rightCollection.sourceCount;
     publishCompareBuildProgress(input, {
@@ -401,12 +422,26 @@ async function buildConfigurationCompareState(
       session,
       rightSnapshotId,
     });
+    guardConfigurationRootBslCandidateFactories({
+      candidateFactories: bsl.candidateFactories,
+      context: rootModules,
+      targetRootPath: leftRootPath,
+      sourceRootPath: rightRootPath,
+    });
+    const rootComposerModules = buildConfigurationRootComposerModuleSnapshots({
+      context: rootModules,
+      targetRootPath: leftRootPath,
+      sourceRootPath: rightRootPath,
+      targetSources: leftSources,
+      sourceSources: rightSources,
+      routineCandidateFactories: bsl.candidateFactories,
+    });
     const linkedBslContext = await prepareLinkedDesignerBslContext({
       metadata,
       leftInventory,
       rightInventory,
-      leftModules: leftBsl.modules,
-      rightModules: rightBsl.modules,
+      leftModules: leftBsl.modules.filter((module) => !rootModuleIds.has(module.identity.moduleId)),
+      rightModules: rightBsl.modules.filter((module) => !rootModuleIds.has(module.identity.moduleId)),
       leftSources,
       leftRootPath,
       rightRootPath,
@@ -429,7 +464,7 @@ async function buildConfigurationCompareState(
         })
       );
     }
-    const linkedModules = linkedBslContext.modules;
+    const linkedModules = [...linkedBslContext.modules, ...rootComposerModules];
     const { eventRoutineDependencies, defaultFormDependencies } = linkedBslContext;
     const bslModuleComparisons = createBslModuleComparisonReferences({
       leftModules: leftBsl.modules,
@@ -444,6 +479,8 @@ async function buildConfigurationCompareState(
     // Release the full workspace maps before XML adapter processing.
     leftSources.clear();
     rightSources.clear();
+    rootModules.leftModules.length = 0;
+    rootModules.rightModules.length = 0;
     leftSources = undefined;
     rightSources = undefined;
 
@@ -479,8 +516,18 @@ async function buildConfigurationCompareState(
           }
         : {}),
     });
+    const rootAdapterResult = await compareConfigurationRootModuleArtifacts({
+      context: rootModules,
+      strategy,
+      session,
+      leftSnapshotId,
+      rightSnapshotId,
+      targetRootPath: leftRootPath,
+      sourceRootPath: rightRootPath,
+    });
+    const allAdapterResults = rootAdapterResult ? [...adapterResults, rootAdapterResult] : adapterResults;
     const bound = bindLinkedDesignerPackageNodes({
-      results: adapterResults,
+      results: allAdapterResults,
       packages: linkedDesignerIndex.packageReferences,
       blockedPresenceNodeIds: linkedDesignerIndex.blockedPresenceNodeIds,
     });
@@ -1080,78 +1127,8 @@ function currentSnapshotFor(input: {
     : undefined;
 }
 
-function applyLogicalInsertBlocks(
-  current: BslRoutineLogicalSnapshot,
-  plan: BslRoutineLogicalMergePlan
-): string | undefined {
-  const scan = scanBslRoutineLogicalOutline(current);
-  const eol = scan.eol;
-  const insertions: { offset: number; text: string }[] = [];
-
-  for (const operation of plan.operations) {
-    if (operation.kind !== 'insertBlock') {
-      return undefined;
-    }
-
-    const afterLine = anchorEndLine(scan, operation.startAnchor);
-    if (afterLine === undefined) {
-      return undefined;
-    }
-
-    const offset = offsetAfterLine(current.source, afterLine);
-    if (offset === undefined) {
-      return undefined;
-    }
-
-    insertions.push({
-      offset,
-      text: ensureTrailingEol(normalizeEol(operation.sourceText, eol), eol),
-    });
-  }
-
-  let nextSource = current.source;
-  insertions.sort((left, right) => right.offset - left.offset);
-  for (const insertion of insertions) {
-    nextSource =
-      nextSource.slice(0, insertion.offset) + insertion.text + nextSource.slice(insertion.offset);
-  }
-
-  return nextSource;
-}
-
-function anchorEndLine(
-  scanResult: ReturnType<typeof scanBslRoutineLogicalOutline>,
-  anchor: BslRoutineLogicalAnchor
-): number | undefined {
-  if (anchor.kind === 'sentinel') {
-    const section = scanResult.outline.sections[anchor.sectionId];
-    return anchor.sentinel === 'section-start' ? section?.startLine - 1 : section?.endLine;
-  }
-
-  return scanResult.outline.nodesByPath[anchor.path]?.range.endLine;
-}
-
 function normalizeEol(text: string, eol: string): string {
   return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n/g, eol);
-}
-
-function ensureTrailingEol(text: string, eol: string): string {
-  return text.endsWith(eol) ? text : `${text}${eol}`;
-}
-
-function offsetAfterLine(source: string, lineNumber: number): number | undefined {
-  if (lineNumber === 0) {
-    return 0;
-  }
-
-  const lines = splitSourceLines(source);
-  if (lineNumber < 0 || lineNumber > lines.length) {
-    return undefined;
-  }
-
-  return lines
-    .slice(0, lineNumber)
-    .reduce((offset, line) => offset + line.text.length + line.eol.length, 0);
 }
 
 function applyRoutineInsertPreview(source: string, routineSourceText: string): string {

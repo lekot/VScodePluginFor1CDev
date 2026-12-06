@@ -11,6 +11,8 @@ import { METADATA_TYPE_DESCRIPTORS } from '../constants/metadataTypeDescriptors'
 import {
   getStandardModuleByFileName,
   getStandardModuleFileName,
+  isConfigurationRootModuleKind,
+  type ConfigurationRootModuleKind,
   type StandardModuleKind,
 } from '../constants/metadataModuleDescriptors';
 import { MetadataTypeMapper } from '../utils/metadataTypeMapper';
@@ -45,7 +47,7 @@ export const TOP_LEVEL_TYPE_FOLDERS: ReadonlySet<string> = new Set(
 // ---------------------------------------------------------------------------
 // Module type → propertyId (platform-constant UUID)
 // ---------------------------------------------------------------------------
-type ModuleKind = Exclude<StandardModuleKind, 'ManagedApplicationModule'> | 'FormModule' | 'CommandModule';
+type ModuleKind = Exclude<StandardModuleKind, ConfigurationRootModuleKind> | 'FormModule' | 'CommandModule';
 
 /**
  * Platform-constant UUIDs for module propertyId in the RDBG debug protocol.
@@ -177,7 +179,7 @@ function parseBslPath(
       MetadataTypeMapper.map(typeFolder),
       rest[1]
     );
-    if (standardModule && standardModule.kind !== 'ManagedApplicationModule') {
+    if (standardModule && !isConfigurationRootModuleKind(standardModule.kind)) {
       return {
         typeFolder,
         objectName,

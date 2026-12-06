@@ -6,7 +6,7 @@ import type { LinkedDesignerPackageRecipe, LinkedDesignerRootConfigurationSnapsh
 import { parseXmlDocument, elementChildren, textContent } from './xml/xmlDom';
 
 // This is the Designer XML namespace identifier, not a network endpoint.
-const MDCLASSES_NAMESPACE = 'http://v8.1c.ru/8.3/MDClasses';
+export const MDCLASSES_NAMESPACE = 'http://v8.1c.ru/8.3/MDClasses';
 
 type RootConfigurationFileState = 'file' | 'missing' | 'unavailable';
 

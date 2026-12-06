@@ -441,6 +441,9 @@ function standardModuleSubPathKind(
     case 'CommonModule':
       return 'commonModule';
     case 'ManagedApplicationModule':
+    case 'OrdinaryApplicationModule':
+    case 'SessionModule':
+    case 'ExternalConnectionModule':
       return undefined;
   }
 }

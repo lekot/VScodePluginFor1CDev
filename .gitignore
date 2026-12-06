@@ -34,6 +34,8 @@ docs/design/*
 !docs/design/bsl-complete-module-diff.md
 !docs/design/bsl-manifest-path-resolution.md
 !docs/design/metadata-header-discovery.md
+!docs/design/configuration-root-modules.md
+!docs/design/cfe-bsl-paired-modules.md
 !docs/third-party-notices.md
 # Публичная документация. Остальной docs/ — локальные планы, отчёты и черновики.
 !docs/analytics/
