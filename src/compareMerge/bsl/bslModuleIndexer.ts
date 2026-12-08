@@ -194,7 +194,7 @@ export function indexBslModuleSource(input: BslModuleSourceInput): BslModuleInde
 }
 
 function normalizedModuleLines(source: string): string[] {
-  return source.replace(/\r\n/gu, '\n').split('\n');
+  return source.replace(/\r\n|\r/gu, '\n').split('\n');
 }
 
 export function fingerprintBslRoutineConditionalContexts(

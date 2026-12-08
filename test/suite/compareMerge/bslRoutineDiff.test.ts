@@ -217,24 +217,26 @@ suite('BslRoutineDiff', () => {
 
   test('blocks only an added routine whose preprocessor context cannot be preserved by insertion', () => {
     const routine = ['Procedure Keep()', '  Value = 1;', 'EndProcedure'];
-    const left = moduleFromSource('left', 'left', ['ModuleValue = 1;', ...routine].join('\n'));
-    const right = moduleFromSource('right', 'right', [
-      'ModuleValue = 1;',
-      '#If Server Then',
-      'Procedure Guarded()',
-      '  Value = 2;',
-      'EndProcedure',
-      '#EndIf',
-      ...routine,
-    ].join('\n'));
+    for (const eol of ['\n', '\r']) {
+      const left = moduleFromSource('left', 'left', ['ModuleValue = 1;', ...routine].join(eol));
+      const right = moduleFromSource('right', 'right', [
+        'ModuleValue = 1;',
+        '#If Server Then',
+        'Procedure Guarded()',
+        '  Value = 2;',
+        'EndProcedure',
+        '#EndIf',
+        ...routine,
+      ].join(eol));
 
-    const result = diffBslModules({ left, right });
-    const guarded = result.routines.find((item) => item.normalizedName === 'guarded');
+      const result = diffBslModules({ left, right });
+      const guarded = result.routines.find((item) => item.normalizedName === 'guarded');
 
-    assert.strictEqual(result.canAutoMatch, true);
-    assert.strictEqual(result.routines.find((item) => item.normalizedName === 'keep')?.status, 'unchanged');
-    assert.ok(readNonRoutineChange(result));
-    assert.match(readRoutineMergeBlockReason(guarded) ?? '', /условн/i);
+      assert.strictEqual(result.canAutoMatch, true, `EOL ${JSON.stringify(eol)}`);
+      assert.strictEqual(result.routines.find((item) => item.normalizedName === 'keep')?.status, 'unchanged');
+      assert.ok(readNonRoutineChange(result));
+      assert.match(readRoutineMergeBlockReason(guarded) ?? '', /условн/i, `EOL ${JSON.stringify(eol)}`);
+    }
   });
 
   test('blocks changed routines when incoming conditional context is conditional or unknown', () => {
