@@ -51,6 +51,154 @@ suite('ConfigurationInventory', () => {
     }
   });
 
+  test('defers native manifest membership population until each property is first accessed', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-manifest-lazy-membership-'));
+    const descriptorPath = path.join(tempRoot, 'Catalogs', 'Products.xml');
+    const containerPath = path.join(tempRoot, 'Catalogs', 'Products');
+    const logoPath = path.join(containerPath, 'Ext', 'logo.bin');
+    const fixtureFileKeys = [
+      metadataManifestRelativePathKey(path.relative(tempRoot, descriptorPath)),
+      metadataManifestRelativePathKey(path.relative(tempRoot, logoPath)),
+    ];
+    const fixtureDirectoryKeys = [
+      metadataManifestRelativePathKey(path.relative(tempRoot, containerPath)),
+      metadataManifestRelativePathKey(path.relative(tempRoot, path.dirname(logoPath))),
+    ];
+    const filePopulationKeys: string[] = [];
+    const directoryPopulationKeys: string[] = [];
+    const mapSetDescriptor = Object.getOwnPropertyDescriptor(Map.prototype, 'set')!;
+    const setAddDescriptor = Object.getOwnPropertyDescriptor(Set.prototype, 'add')!;
+    const originalMapSet = Map.prototype.set;
+    const originalSetAdd = Set.prototype.add;
+
+    const isManifestEntryArray = (value: unknown): boolean => Array.isArray(value)
+      && value.length > 0
+      && value.every((entry) => entry !== null
+        && typeof entry === 'object'
+        && typeof (entry as { filePath?: unknown }).filePath === 'string'
+        && typeof (entry as { relativePath?: unknown }).relativePath === 'string'
+        && typeof (entry as { ownerObjectId?: unknown }).ownerObjectId === 'string'
+        && typeof (entry as { isDescriptor?: unknown }).isDescriptor === 'boolean');
+    const mapSetSpy = function(this: Map<unknown, unknown>, key: unknown, value: unknown): Map<unknown, unknown> {
+      if (typeof key === 'string' && fixtureFileKeys.includes(key) && isManifestEntryArray(value)) {
+        filePopulationKeys.push(key);
+      }
+      return Reflect.apply(originalMapSet, this, [key, value]) as Map<unknown, unknown>;
+    };
+    const setAddSpy = function(this: Set<unknown>, value: unknown): Set<unknown> {
+      if (typeof value === 'string' && fixtureDirectoryKeys.includes(value)) {
+        directoryPopulationKeys.push(value);
+      }
+      return Reflect.apply(originalSetAdd, this, [value]) as Set<unknown>;
+    };
+
+    try {
+      await writeFile(descriptorPath, '<MetaDataObject><Catalog uuid="products" /></MetaDataObject>');
+      await writeFile(logoPath, 'logo');
+      Object.defineProperty(Map.prototype, 'set', { ...mapSetDescriptor, value: mapSetSpy });
+      Object.defineProperty(Set.prototype, 'add', { ...setAddDescriptor, value: setAddSpy });
+
+      const manifest = await buildConfigurationFileManifest(tempRoot, {
+        identities: [inventoryIdentity(tempRoot, 'Catalog', 'Catalog.Products', descriptorPath, 'products')],
+      });
+
+      assert.deepStrictEqual(filePopulationKeys, [], 'manifest build must not populate the relative-path Map');
+      assert.deepStrictEqual(directoryPopulationKeys, [], 'manifest build must not populate the directory Set');
+
+      const fileMap = manifest.entriesByRelativePath;
+      assert.ok(fileMap instanceof Map, 'the file index remains a native Map');
+      assert.strictEqual(filePopulationKeys.length, fixtureFileKeys.length);
+      assert.deepStrictEqual(filePopulationKeys.slice().sort(), fixtureFileKeys.slice().sort());
+      assert.deepStrictEqual(directoryPopulationKeys, [], 'accessing only the file Map must leave the directory Set lazy');
+      const firstFilePopulationCount = filePopulationKeys.length;
+      assert.strictEqual(manifest.entriesByRelativePath, fileMap, 'repeated access returns the same Map instance');
+      assert.strictEqual(filePopulationKeys.length, firstFilePopulationCount, 'repeated access must not repopulate the Map');
+
+      const directorySet = manifest.directoryPathsByRelativePath;
+      assert.ok(directorySet instanceof Set, 'the directory index remains a native Set');
+      assert.strictEqual(directoryPopulationKeys.length, fixtureDirectoryKeys.length);
+      assert.deepStrictEqual(directoryPopulationKeys.slice().sort(), fixtureDirectoryKeys.slice().sort());
+      const firstDirectoryPopulationCount = directoryPopulationKeys.length;
+      assert.strictEqual(manifest.directoryPathsByRelativePath, directorySet, 'repeated access returns the same Set instance');
+      assert.strictEqual(directoryPopulationKeys.length, firstDirectoryPopulationCount, 'repeated access must not repopulate the Set');
+    } finally {
+      Object.defineProperty(Map.prototype, 'set', mapSetDescriptor);
+      Object.defineProperty(Set.prototype, 'add', setAddDescriptor);
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('lazy membership helper defers dependencies and preserves native Map/Set query behavior', () => {
+    type PathEntry = { readonly relativePath: string; readonly id: string };
+    type PathDirectory = { readonly relativePath: string; readonly id: string };
+    type LazyMembershipModule = {
+      createLazyManifestMembershipIndexes<Entry extends PathEntry, Directory extends PathDirectory>(
+        entries: readonly Entry[],
+        directoriesByOwnerObjectId: ReadonlyMap<string, readonly Directory[]>
+      ): {
+        readonly entriesByRelativePath: ReadonlyMap<string, readonly Entry[]>;
+        readonly directoryPathsByRelativePath: ReadonlySet<string>;
+      };
+    };
+    let lazyModule: LazyMembershipModule;
+    try {
+      lazyModule = require('../../../src/compareMerge/inventory/lazyManifestMembershipIndexes') as LazyMembershipModule;
+    } catch (error) {
+      assert.fail(`the lazy manifest membership helper must be implemented: ${String(error)}`);
+    }
+
+    const firstEntry = { relativePath: 'Catalogs\\Products\\Forms\\Main.xml', id: 'first' };
+    const duplicateEntry = { relativePath: 'catalogs/products/forms/main.xml/', id: 'duplicate' };
+    const otherEntry = { relativePath: 'Catalogs/Products.xml', id: 'catalog' };
+    const entries = [firstEntry, duplicateEntry, otherEntry];
+    let entryIterations = 0;
+    const countedEntries = {
+      [Symbol.iterator]: function* (): Iterator<PathEntry> {
+        entryIterations += 1;
+        yield* entries;
+      },
+    } as unknown as readonly PathEntry[];
+    const directories = [
+      { relativePath: 'Catalogs\\Products\\Forms/', id: 'form-dir' },
+      { relativePath: 'catalogs/products/forms', id: 'duplicate-form-dir' },
+      { relativePath: 'Catalogs/Products', id: 'catalog-dir' },
+    ];
+    let directoryValueReads = 0;
+    const countedDirectoryMap = {
+      values: function* (): IterableIterator<readonly PathDirectory[]> {
+        directoryValueReads += 1;
+        yield directories;
+      },
+    } as unknown as ReadonlyMap<string, readonly PathDirectory[]>;
+
+    const indexes = lazyModule!.createLazyManifestMembershipIndexes(countedEntries, countedDirectoryMap);
+    assert.strictEqual(entryIterations, 0, 'creating the lazy holder must not iterate the entry source');
+    assert.strictEqual(directoryValueReads, 0, 'creating the lazy holder must not read directory values');
+
+    const directorySet = indexes.directoryPathsByRelativePath;
+    assert.ok(directorySet instanceof Set);
+    assert.strictEqual(directoryValueReads, 1, 'the directory source is read once on first Set access');
+    assert.strictEqual(entryIterations, 0, 'the directory Set does not enumerate file dependencies');
+    assert.deepStrictEqual([...directorySet], ['catalogs/products/forms', 'catalogs/products']);
+    assert.strictEqual(directorySet.has('catalogs/products/forms'), true);
+    assert.strictEqual(directorySet.has('Catalogs/Products/Forms'), false, 'native Set lookup stays exact');
+    assert.strictEqual(indexes.directoryPathsByRelativePath, directorySet);
+    assert.strictEqual(directoryValueReads, 1, 'repeated Set access does not rebuild the index');
+
+    const fileMap = indexes.entriesByRelativePath;
+    assert.ok(fileMap instanceof Map);
+    assert.strictEqual(entryIterations, 1, 'the file source is read once on first Map access');
+    assert.strictEqual(directoryValueReads, 1, 'the file Map does not reread directory dependencies');
+    assert.deepStrictEqual([...fileMap.keys()], ['catalogs/products/forms/main.xml', 'catalogs/products.xml']);
+    const duplicateKey = metadataManifestRelativePathKey('CATALOGS\\PRODUCTS\\FORMS\\MAIN.XML///');
+    const duplicateValues = fileMap.get(duplicateKey)! as readonly PathEntry[];
+    assert.deepStrictEqual(duplicateValues.map((entry) => entry.id), ['first', 'duplicate']);
+    assert.strictEqual(fileMap.get(duplicateKey), duplicateValues, 'the ordered duplicate array is stable');
+    assert.strictEqual(fileMap.get('Catalogs/Products.xml'), undefined, 'native Map lookup stays exact');
+    assert.strictEqual(indexes.entriesByRelativePath, fileMap);
+    assert.strictEqual(entryIterations, 1, 'repeated Map access does not rebuild the index');
+  });
+
   test('preserves subtree count order and ReadonlyMap behavior over a shared path index', () => {
     const backslash = String.fromCharCode(92);
     const entries = [

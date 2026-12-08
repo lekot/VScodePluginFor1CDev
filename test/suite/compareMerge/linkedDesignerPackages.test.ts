@@ -352,15 +352,18 @@ suite('Linked Designer packages', () => {
     }
   });
 
-  test('rejects selected package preview when its source path set changes after compare', async () => {
+  test('rejects selected package preview when a same-count source file path changes after compare', async () => {
     const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'linked-designer-pathset-change-'));
     const leftRoot = path.join(tempRoot, 'left');
     const rightRoot = path.join(tempRoot, 'right');
-    const unexpectedPath = path.join(rightRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Unexpected.xml');
+    const originalSourceFile = path.join(rightRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form.xml');
+    const renamedSourceFile = path.join(rightRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'RenamedForm.xml');
+    const targetCatalogPath = path.join(leftRoot, 'Catalogs', 'Products.xml');
+    const targetCatalogBefore = catalogDescriptor('Products', false);
     let result: Awaited<ReturnType<typeof buildConfigurationCompare>> | undefined;
     try {
       await writeCatalogConfigurationPair(leftRoot, rightRoot);
-      await writeFile(path.join(leftRoot, 'Catalogs', 'Products.xml'), catalogDescriptor('Products', false));
+      await writeFile(targetCatalogPath, targetCatalogBefore);
       await writeFile(path.join(rightRoot, 'Catalogs', 'Products.xml'), catalogDescriptor('Products', true));
       await writeFile(path.join(rightRoot, 'Catalogs', 'Products', 'Forms', 'Main.xml'), formDescriptor('Main'));
       await writeFile(path.join(rightRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form.xml'), formXmlWithoutEvent());
@@ -375,10 +378,63 @@ suite('Linked Designer packages', () => {
       )[0];
       assert.ok(registration?.mergeable, registration?.mergeState?.reason);
 
-      await writeFile(unexpectedPath, '<Unexpected/>');
+      const originalBytes = await fs.readFile(originalSourceFile);
+      const fileCountBefore = (await fs.readdir(path.dirname(originalSourceFile))).length;
+      await fs.rename(originalSourceFile, renamedSourceFile);
+      assert.strictEqual((await fs.readdir(path.dirname(originalSourceFile))).length, fileCountBefore);
+
       const preview = await result.workspace.createPreviewForNodeIds([registration!.id]);
       assert.strictEqual(preview.ok, false, JSON.stringify(preview));
       assert.match(JSON.stringify(preview), /состав файлов или каталогов Designer-пакета изменился после сравнения/iu);
+      assert.deepStrictEqual(await fs.readFile(renamedSourceFile), originalBytes, 'failed preview must not mutate the renamed source file');
+      assert.strictEqual(await fs.readFile(targetCatalogPath, 'utf8'), targetCatalogBefore, 'failed preview must not mutate target bytes');
+      assert.strictEqual(await pathExists(path.join(leftRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form.xml')), false);
+    } finally {
+      result?.workspace.dispose();
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('rejects selected package preview when an empty source directory path changes with the same count', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'linked-designer-directory-pathset-change-'));
+    const leftRoot = path.join(tempRoot, 'left');
+    const rightRoot = path.join(tempRoot, 'right');
+    const sourceExtPath = path.join(rightRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext');
+    const originalEmptyDirectory = path.join(sourceExtPath, 'EmptyBefore');
+    const renamedEmptyDirectory = path.join(sourceExtPath, 'EmptyAfter');
+    const targetCatalogPath = path.join(leftRoot, 'Catalogs', 'Products.xml');
+    const targetCatalogBefore = catalogDescriptor('Products', false);
+    let result: Awaited<ReturnType<typeof buildConfigurationCompare>> | undefined;
+    try {
+      await writeCatalogConfigurationPair(leftRoot, rightRoot);
+      await writeFile(targetCatalogPath, targetCatalogBefore);
+      await writeFile(path.join(rightRoot, 'Catalogs', 'Products.xml'), catalogDescriptor('Products', true));
+      await writeFile(path.join(rightRoot, 'Catalogs', 'Products', 'Forms', 'Main.xml'), formDescriptor('Main'));
+      await writeFile(path.join(sourceExtPath, 'Form.xml'), formXmlWithoutEvent());
+      await fs.mkdir(originalEmptyDirectory);
+
+      result = await buildConfigurationCompare({
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: path.join(tempRoot, 'backups'),
+      });
+      const registration = collectNodes(result.workspace.payload.root, (node) =>
+        node.kind === 'xmlElement' && node.label === 'Форма: Main' && node.status === 'rightOnly'
+      )[0];
+      assert.ok(registration?.mergeable, registration?.mergeState?.reason);
+
+      const directoryNamesBefore = await fs.readdir(sourceExtPath);
+      const sourceBytesBefore = await fs.readFile(path.join(sourceExtPath, 'Form.xml'));
+      await fs.rename(originalEmptyDirectory, renamedEmptyDirectory);
+      assert.strictEqual((await fs.readdir(sourceExtPath)).length, directoryNamesBefore.length);
+      assert.deepStrictEqual(await fs.readFile(path.join(sourceExtPath, 'Form.xml')), sourceBytesBefore);
+
+      const preview = await result.workspace.createPreviewForNodeIds([registration!.id]);
+      assert.strictEqual(preview.ok, false, JSON.stringify(preview));
+      assert.match(JSON.stringify(preview), /состав файлов или каталогов Designer-пакета изменился после сравнения/iu);
+      assert.strictEqual(await fs.readFile(targetCatalogPath, 'utf8'), targetCatalogBefore, 'failed preview must not mutate target bytes');
+      assert.strictEqual(await pathExists(path.join(leftRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form.xml')), false);
+      assert.strictEqual(await pathExists(renamedEmptyDirectory), true, 'failed preview must leave the changed source directory intact');
     } finally {
       result?.workspace.dispose();
       await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

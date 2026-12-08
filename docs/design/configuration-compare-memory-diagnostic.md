@@ -113,3 +113,30 @@ Readonly views сохраняют `size`, `get`, `has`, `keys`, `values`, `entri
 | `compareCancellation.js` | `cd5e7ed59da56b7c2248fb203cbc171f6cb2608ee0ceeb076152926ac4fcf7e7` |
 
 Этот capture оценивает эффект нового subtree-count helper при baseline runtime; он не заменяет production QG на чистом снимке PR и не покрывает hydration или end-to-end время сравнения.
+
+## UH capture lazy manifest membership indexes 2026-12-06
+
+Отчёт: [`configuration-compare-memory-lazy-membership-20261206-225944.json`](../../suite-reports/configuration-compare-memory-lazy-membership-20261206-225944.json).
+
+- Снимок основан на runtime baseline `fd2d1bde`. Поверх него скопированы текущие emitted `configurationFileManifest.js`, `subtreePathCountViews.js` и `lazyManifestMembershipIndexes.js`; остальные runtime-файлы остались от baseline. Owner marker содержит baseline, три overlays, историю прежнего владельца и результат прогона.
+- В JSON записаны восемь compiled-file fingerprints. Node.js `v24.14.0`; `FormatSamples/uh` сравнивался сам с собой. Остановка настроена после обеих manifest-фаз.
+- Worker завершился со статусом `diagnostic-stopped`, exit code 0 за 153.4 секунды. Оба metadata-индекса обработали по 50,217 identities. Обе стороны manifest завершили по 50,217 объектов, 125,422 записей и 115,951 каталогу. Контрольная точка `both-manifests-complete` сработала через 152.6 секунды при heap 576,096,512 B. Heap в этот момент превысил мягкий порог 512 MiB, но остановку запустило завершение обеих manifest-фаз. Предел времени 180 секунд и RSS 1 GiB не достигнуты; OOM не было.
+- Heap на контрольной точке ниже на 120,595,816 B (115.0 MiB, 17.3%) относительно предыдущего countviews capture — 696,692,328 B. Оценка `sampledSelfBytes` составила 516,327,208 B против 600,783,888 B в предыдущем отчёте. Sampling оценивает выделения, а не retained size; это единичные прогоны с неконтролируемыми различиями GC, кэша файловой системы и порядка выполнения.
+- Максимальный heartbeat heap составил 505,424,840 B, максимум heartbeat RSS — 815,644,672 B. В предыдущем отчёте эти значения были 604,091,952 B и 860,295,168 B. Manifest-stage snapshots и heartbeat измеряют память в разные моменты.
+- В прежнем top stack списка был eager `indexEntriesByRelativePath` с оценкой 86,007,608 B; в новом top stack списке его нет. Новый замер по-прежнему выделяет directory Set: диагностическая метрика читает `directoryPathsByRelativePath.size`, а stack getter вместе с построением Set получил оценку 33,040,144 B. Этот observer effect был ожидаемым. Counts-only путь не обращается к `entriesByRelativePath`, поэтому файловая Map остаётся ленивой в этом захвате.
+- Worker отменил оба hydration-вызова до полезной работы; их heap delta составили 14,008 B и 8,408 B. Hydration, selected-package preflight и end-to-end время сравнения этим прогоном не измерены. Wall time 153.4 секунды против 135.5 секунд в предыдущем capture; один запуск не позволяет сделать вывод о влиянии на время.
+
+Fingerprints смешанного runtime snapshot:
+
+| Compiled file | SHA-256 |
+| --- | --- |
+| `metadataIndexer.js` | `349e7fc3f3d484815b74340683f0bb15a14afee1f5fcf54ce224f9b1abb1d577` |
+| `configurationFileManifest.js` | `966c565007e96fe7e45dbc613d5c09fa29ccfd5f0ea11f34c550159d9dbcc698` |
+| `lazyManifestMembershipIndexes.js` | `80ccc07c8bad714dbeae5586dd53a38e940fbe442c561842b3a6161f6eab587e` |
+| `canonicalPathAppend.js` | `c561cfca913e73433ed7849912d22764db0f6a71d9f304134e16c78bb55e08ed` |
+| `subtreePathCountViews.js` | `2ca36051bd53a1ecc92d45d34fe78343697cc82eae2ddedb27b23f513e0db088` |
+| `configurationInventory.js` | `3da2331adc9201fdcdde25d14ad7314840f96eced62e88888973f4f046f75db4` |
+| `configurationCompareService.js` | `0a4a90b9b7159f87085ec2a0820b43b02e3a69ab6a7fee74c0adec5a8cc87dfd` |
+| `compareCancellation.js` | `cd5e7ed59da56b7c2248fb203cbc171f6cb2608ee0ceeb076152926ac4fcf7e7` |
+
+Это подтверждает перенос выделения файловой Map за границу manifest construction в counts-only прогоне. Результат не характеризует память после первого selected-package preview и не заменяет quality gate для чистой сборки текущего HEAD.

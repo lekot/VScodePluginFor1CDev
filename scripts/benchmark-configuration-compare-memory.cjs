@@ -29,6 +29,7 @@ const REPORT_RENAME_RETRY_DELAY_MS = 20;
 const PROFILED_FILES = [
   'src/compareMerge/metadata/metadataIndexer.js',
   'src/compareMerge/inventory/configurationFileManifest.js',
+  'src/compareMerge/inventory/lazyManifestMembershipIndexes.js',
   'src/compareMerge/inventory/canonicalPathAppend.js',
   'src/compareMerge/inventory/subtreePathCountViews.js',
   'src/compareMerge/inventory/configurationInventory.js',

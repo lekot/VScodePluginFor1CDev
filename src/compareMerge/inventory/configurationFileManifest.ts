@@ -2,10 +2,11 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 
 import type { MetadataIdentity } from '../domain/compareContracts';
-import { metadataDescriptorPathKey, metadataManifestRelativePathKey } from '../metadataObjectLookup';
+import { metadataDescriptorPathKey } from '../metadataObjectLookup';
 import { throwIfCompareCancelled, type CompareCancellationToken } from '../compareCancellation';
 import { indexMetadataFolder } from '../metadata/metadataIndexer';
 import { appendCanonicalDirectoryEntryPath } from './canonicalPathAppend';
+import { createLazyManifestMembershipIndexes } from './lazyManifestMembershipIndexes';
 import { buildSubtreePathCountViews } from './subtreePathCountViews';
 
 export type ConfigurationArtifactKindHint =
@@ -96,6 +97,10 @@ export async function buildConfigurationFileManifest(
     options.cancellation
   );
   const treeIndexes = buildManifestTreeIndexes(ownedEntries.entries, directoriesByOwnerObjectId);
+  const lazyMembershipIndexes = createLazyManifestMembershipIndexes(
+    ownedEntries.entries,
+    directoriesByOwnerObjectId
+  );
   throwIfCompareCancelled(options.cancellation);
 
   return {
@@ -105,8 +110,12 @@ export async function buildConfigurationFileManifest(
     directoriesByOwnerObjectId,
     objectsByDescriptorPath,
     entriesByOwnerObjectId: ownedEntries.entriesByOwnerObjectId,
-    entriesByRelativePath: treeIndexes.entriesByRelativePath,
-    directoryPathsByRelativePath: treeIndexes.directoryPathsByRelativePath,
+    get entriesByRelativePath() {
+      return lazyMembershipIndexes.entriesByRelativePath;
+    },
+    get directoryPathsByRelativePath() {
+      return lazyMembershipIndexes.directoryPathsByRelativePath;
+    },
     subtreeFileCountsByDirectory: treeIndexes.subtreeFileCountsByDirectory,
     subtreeDirectoryCountsByDirectory: treeIndexes.subtreeDirectoryCountsByDirectory,
   };
@@ -118,8 +127,6 @@ interface OwnedFileEntries {
 }
 
 interface ManifestTreeIndexes {
-  readonly entriesByRelativePath: Map<string, ConfigurationFileManifestEntry[]>;
-  readonly directoryPathsByRelativePath: Set<string>;
   readonly subtreeFileCountsByDirectory: ReadonlyMap<string, number>;
   readonly subtreeDirectoryCountsByDirectory: ReadonlyMap<string, number>;
 }
@@ -209,29 +216,12 @@ function buildManifestTreeIndexes(
   entries: readonly ConfigurationFileManifestEntry[],
   directoriesByOwnerObjectId: ReadonlyMap<string, readonly ConfigurationFileManifestDirectory[]>
 ): ManifestTreeIndexes {
-  const entriesByRelativePath = indexEntriesByRelativePath(entries);
   const allDirectories = [...directoriesByOwnerObjectId.values()].flat();
-  const directoryPathsByRelativePath = new Set(allDirectories.map((directory) => normalizeRelativeKey(directory.relativePath)));
   const subtreePathCountViews = buildSubtreePathCountViews(entries, allDirectories);
   return {
-    entriesByRelativePath,
-    directoryPathsByRelativePath,
     subtreeFileCountsByDirectory: subtreePathCountViews.subtreeFileCountsByDirectory,
     subtreeDirectoryCountsByDirectory: subtreePathCountViews.subtreeDirectoryCountsByDirectory,
   };
-}
-
-function indexEntriesByRelativePath(
-  entries: readonly ConfigurationFileManifestEntry[]
-): Map<string, ConfigurationFileManifestEntry[]> {
-  const entriesByRelativePath = new Map<string, ConfigurationFileManifestEntry[]>();
-  for (const entry of entries) {
-    const key = normalizeRelativeKey(entry.relativePath);
-    const matches = entriesByRelativePath.get(key) ?? [];
-    matches.push(entry);
-    entriesByRelativePath.set(key, matches);
-  }
-  return entriesByRelativePath;
 }
 
 export function metadataObjectId(identity: Pick<MetadataIdentity, 'uuid' | 'qualifiedName'>): string {
@@ -420,10 +410,6 @@ function samePath(left: string, right: string): boolean {
 
 function normalizeKey(filePath: string): string {
   return path.normalize(filePath).toLowerCase();
-}
-
-function normalizeRelativeKey(relativePath: string): string {
-  return metadataManifestRelativePathKey(relativePath);
 }
 
 function normalizeDirectoryVisitKey(directoryPath: string): string {
