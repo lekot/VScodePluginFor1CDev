@@ -7,6 +7,7 @@ import { throwIfCompareCancelled, type CompareCancellationToken } from '../compa
 import { indexMetadataFolder } from '../metadata/metadataIndexer';
 import { appendCanonicalDirectoryEntryPath } from './canonicalPathAppend';
 import { createLazyManifestMembershipIndexes } from './lazyManifestMembershipIndexes';
+import { createManifestRelativePathProjector } from './manifestRelativePath';
 import { buildSubtreePathCountViews } from './subtreePathCountViews';
 
 export type ConfigurationArtifactKindHint =
@@ -85,14 +86,15 @@ export async function buildConfigurationFileManifest(
   const objects = createManifestObjects(identities);
 
   const ownerIndex = buildOwnerIndex(normalizedRootPath, objects);
+  const relativePathFromRoot = createManifestRelativePathProjector(normalizedRootPath);
   const candidatePaths = new Set(objects.map((object) => object.descriptorPath));
   const candidateDirectories = new Set<string>();
   await collectMetadataOwnedPaths(objects.map((object) => object.containerPath), candidatePaths, candidateDirectories, options.cancellation);
   const objectsByDescriptorPath = indexManifestObjects(objects);
-  const ownedEntries = collectOwnedFileEntries(candidatePaths, normalizedRootPath, ownerIndex, options.cancellation);
+  const ownedEntries = collectOwnedFileEntries(candidatePaths, relativePathFromRoot, ownerIndex, options.cancellation);
   const directoriesByOwnerObjectId = collectOwnedDirectoryEntries(
     candidateDirectories,
-    normalizedRootPath,
+    relativePathFromRoot,
     ownerIndex,
     options.cancellation
   );
@@ -157,7 +159,7 @@ function indexManifestObjects(objects: readonly ManifestObject[]): Map<string, C
 
 function collectOwnedFileEntries(
   candidatePaths: ReadonlySet<string>,
-  normalizedRootPath: string,
+  relativePathFromRoot: (normalizedTargetPath: string) => string,
   ownerIndex: OwnerIndex,
   cancellation?: CompareCancellationToken
 ): OwnedFileEntries {
@@ -170,7 +172,7 @@ function collectOwnedFileEntries(
     const isDescriptor = samePath(filePath, owner.descriptorPath);
     const entry: ConfigurationFileManifestEntry = {
       filePath,
-      relativePath: path.relative(normalizedRootPath, filePath),
+      relativePath: relativePathFromRoot(filePath),
       ownerObjectId: owner.objectId,
       isDescriptor,
       artifactKindHint: artifactKindHint(filePath, isDescriptor),
@@ -188,7 +190,7 @@ function collectOwnedFileEntries(
 
 function collectOwnedDirectoryEntries(
   candidateDirectories: ReadonlySet<string>,
-  normalizedRootPath: string,
+  relativePathFromRoot: (normalizedTargetPath: string) => string,
   ownerIndex: OwnerIndex,
   cancellation?: CompareCancellationToken
 ): Map<string, ConfigurationFileManifestDirectory[]> {
@@ -199,7 +201,7 @@ function collectOwnedDirectoryEntries(
     if (!owner) {continue;}
     const directory: ConfigurationFileManifestDirectory = {
       filePath,
-      relativePath: path.relative(normalizedRootPath, filePath),
+      relativePath: relativePathFromRoot(filePath),
       ownerObjectId: owner.objectId,
     };
     const ownedDirectories = directoriesByOwnerObjectId.get(owner.objectId) ?? [];

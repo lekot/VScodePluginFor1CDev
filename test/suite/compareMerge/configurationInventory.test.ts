@@ -13,6 +13,7 @@ import {
 import { createArtifactUnit } from '../../../src/compareMerge/inventory/configurationArtifacts';
 import { buildConfigurationFileManifest } from '../../../src/compareMerge/inventory/configurationFileManifest';
 import { appendCanonicalDirectoryEntryPath } from '../../../src/compareMerge/inventory/canonicalPathAppend';
+import { createManifestRelativePathProjector } from '../../../src/compareMerge/inventory/manifestRelativePath';
 import { buildSubtreePathCountViews } from '../../../src/compareMerge/inventory/subtreePathCountViews';
 import { hydrateConfigurationInventoryFromManifest } from '../../../src/compareMerge/inventory/configurationInventory';
 import {
@@ -40,6 +41,118 @@ suite('ConfigurationInventory', () => {
       assert.strictEqual(appendCanonicalDirectoryEntryPath(parent, name, api), api.join(parent, name));
     }
     assert.strictEqual(appendCanonicalDirectoryEntryPath('/tmp/MiXeD', 'File\\Segment.xml', path.posix), '/tmp/MiXeD/File\\Segment.xml');
+  });
+
+  test('projects manifest relative paths byte-for-byte with platform-compatible fast-path and fallback behavior', () => {
+    type RelativePathApi = Pick<typeof path, 'isAbsolute' | 'relative' | 'sep'>;
+    type ProjectionCase = { readonly name: string; readonly targetPath: string; readonly fastPath: boolean };
+    const verify = (
+      api: RelativePathApi,
+      normalizedRootPath: string,
+      cases: readonly ProjectionCase[],
+    ): void => {
+      let fallbackCalls = 0;
+      const projector = createManifestRelativePathProjector(normalizedRootPath, {
+        isAbsolute: (candidatePath) => api.isAbsolute(candidatePath),
+        relative: (from, to) => {
+          fallbackCalls += 1;
+          return api.relative(from, to);
+        },
+        sep: api.sep,
+      });
+
+      for (const projectionCase of cases) {
+        const fallbackCallsBefore = fallbackCalls;
+        const actual = projector(projectionCase.targetPath);
+        const expected = api.relative(normalizedRootPath, projectionCase.targetPath);
+        assert.deepStrictEqual(
+          Buffer.from(actual, 'utf8'),
+          Buffer.from(expected, 'utf8'),
+          `${projectionCase.name}: projected bytes must match the Node path flavor`,
+        );
+        assert.strictEqual(
+          fallbackCalls - fallbackCallsBefore,
+          projectionCase.fastPath ? 0 : 1,
+          `${projectionCase.name}: unexpected path.relative fallback count`,
+        );
+      }
+    };
+
+    verify(path.posix, '/', [
+      { name: 'POSIX root itself', targetPath: '/', fastPath: false },
+      { name: 'POSIX root child', targetPath: '/Папка/Файл.xml', fastPath: true },
+      { name: 'POSIX trailing-separator child', targetPath: '/Папка/Файл.xml/', fastPath: false },
+    ]);
+
+    const posixRoot = '/tmp/MiXeD/Мета/Root';
+    verify(path.posix, posixRoot, [
+      { name: 'POSIX nested root itself', targetPath: posixRoot, fastPath: false },
+      { name: 'POSIX root self with trailing separator', targetPath: `${posixRoot}/`, fastPath: false },
+      { name: 'POSIX exact descendant', targetPath: `${posixRoot}/Каталоги/Файл.xml`, fastPath: true },
+      { name: 'POSIX descendant with trailing separator', targetPath: `${posixRoot}/Каталоги/Файл.xml/`, fastPath: false },
+      { name: 'POSIX separator-boundary sibling', targetPath: `${posixRoot}-sibling/Файл.xml`, fastPath: false },
+      { name: 'POSIX normalized outside alias', targetPath: path.posix.normalize(`${posixRoot}/../Outside/Файл.xml`), fastPath: false },
+      { name: 'POSIX case mismatch', targetPath: path.posix.normalize('/tmp/mixed/мета/root/Каталоги/Файл.xml'), fastPath: false },
+      { name: 'POSIX relative target', targetPath: 'Каталоги/Файл.xml', fastPath: false },
+      { name: 'POSIX embedded backslash basename', targetPath: `${posixRoot}/Пакеты\\Файл.xml`, fastPath: true },
+    ]);
+
+    const posixTrailingRoot = path.posix.normalize(`${posixRoot}/`);
+    verify(path.posix, posixTrailingRoot, [
+      { name: 'POSIX root stored with trailing separator', targetPath: posixTrailingRoot, fastPath: false },
+      { name: 'POSIX descendant of trailing-separator root', targetPath: `${posixTrailingRoot}Child.xml`, fastPath: true },
+    ]);
+
+    const posixRelativeRoot = path.posix.normalize('../Мета/./Root');
+    verify(path.posix, posixRelativeRoot, [
+      { name: 'POSIX normalized relative root child', targetPath: path.posix.normalize(`${posixRelativeRoot}/Каталоги/Файл.xml`), fastPath: false },
+      { name: 'POSIX relative root with absolute target', targetPath: '/absolute/Файл.xml', fastPath: false },
+    ]);
+
+    verify(path.win32, 'C:\\', [
+      { name: 'Windows drive root itself', targetPath: 'C:\\', fastPath: false },
+      { name: 'Windows drive root child', targetPath: 'C:\\Папка\\Файл.xml', fastPath: true },
+      { name: 'Windows drive root child with trailing separator', targetPath: 'C:\\Папка\\Файл.xml\\', fastPath: false },
+    ]);
+
+    const winRoot = 'C:\\Work\\Мета\\Root';
+    verify(path.win32, winRoot, [
+      { name: 'Windows nested root itself', targetPath: winRoot, fastPath: false },
+      { name: 'Windows exact descendant', targetPath: `${winRoot}\\Каталоги\\Файл.xml`, fastPath: true },
+      { name: 'Windows descendant with trailing separator', targetPath: `${winRoot}\\Каталоги\\Файл.xml\\`, fastPath: false },
+      { name: 'Windows separator-boundary sibling', targetPath: 'C:\\Work\\Мета\\Rooted\\Файл.xml', fastPath: false },
+      { name: 'Windows normalized outside alias', targetPath: path.win32.normalize(`${winRoot}\\..\\Outside\\Файл.xml`), fastPath: false },
+      { name: 'Windows case mismatch', targetPath: path.win32.normalize('c:\\work\\мета\\root\\Каталоги\\Файл.xml'), fastPath: false },
+      { name: 'Windows other drive', targetPath: 'D:\\Outside\\Файл.xml', fastPath: false },
+      { name: 'Windows drive-current-relative target', targetPath: 'C:Work\\Мета\\Root\\Файл.xml', fastPath: false },
+    ]);
+
+    const winTrailingRoot = path.win32.normalize(`${winRoot}\\`);
+    verify(path.win32, winTrailingRoot, [
+      { name: 'Windows root stored with trailing separator', targetPath: winTrailingRoot, fastPath: false },
+      { name: 'Windows descendant of trailing-separator root', targetPath: `${winTrailingRoot}Child.xml`, fastPath: true },
+    ]);
+
+    const uncRoot = '\\\\server\\share\\';
+    verify(path.win32, uncRoot, [
+      { name: 'UNC share root itself', targetPath: uncRoot, fastPath: false },
+      { name: 'UNC share descendant', targetPath: `${uncRoot}Пакет\\Файл.xml`, fastPath: true },
+      { name: 'UNC share descendant with trailing separator', targetPath: `${uncRoot}Пакет\\Файл.xml\\`, fastPath: false },
+    ]);
+
+    const uncNestedRoot = '\\\\server\\share\\Root';
+    verify(path.win32, uncNestedRoot, [
+      { name: 'UNC nested descendant', targetPath: `${uncNestedRoot}\\Пакет\\Файл.xml`, fastPath: true },
+      { name: 'UNC same-share outside path', targetPath: '\\\\server\\share\\Other\\Файл.xml', fastPath: false },
+      { name: 'UNC other share', targetPath: '\\\\server\\other\\Root\\Файл.xml', fastPath: false },
+      { name: 'UNC case mismatch', targetPath: '\\\\SERVER\\SHARE\\root\\Пакет\\Файл.xml', fastPath: false },
+    ]);
+
+    const winDriveRelativeRoot = path.win32.normalize('C:Relative\\.\\Root');
+    verify(path.win32, winDriveRelativeRoot, [
+      { name: 'Windows drive-relative root child', targetPath: 'C:Relative\\Root\\Файл.xml', fastPath: false },
+      { name: 'Windows drive-relative root with absolute target', targetPath: 'C:\\Relative\\Root\\Файл.xml', fastPath: false },
+    ]);
   });
 
   test('rejects non-basename directory entries for the selected path flavor', () => {
@@ -438,6 +551,86 @@ suite('ConfigurationInventory', () => {
       );
     } finally {
       await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('preserves manifest paths and indexes for an owned descriptor outside the root', async () => {
+    const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-manifest-outside-'));
+    const tempRoot = path.join(fixtureRoot, 'root');
+    const insideDescriptor = path.join(tempRoot, 'Catalogs', 'Products.xml');
+    const sidecarPath = path.join(tempRoot, 'Catalogs', 'Products', 'Ext', 'Logo.bin');
+    const outsideDescriptor = path.join(fixtureRoot, 'outside', 'Catalogs', 'External.xml');
+    try {
+      await writeFile(insideDescriptor, '<MetaDataObject><Catalog uuid="products" /></MetaDataObject>');
+      await writeFile(sidecarPath, 'logo');
+      await writeFile(outsideDescriptor, '<MetaDataObject><Catalog uuid="external" /></MetaDataObject>');
+
+      const manifest = await buildConfigurationFileManifest(tempRoot, {
+        identities: [
+          inventoryIdentity(tempRoot, 'Catalog', 'Catalog.Products', insideDescriptor, 'products'),
+          inventoryIdentity(tempRoot, 'Catalog', 'Catalog.External', outsideDescriptor, 'external'),
+        ],
+      });
+      const insideObject = manifest.objects.find((object) => object.qualifiedName === 'Catalog.Products')!;
+      const outsideObject = manifest.objects.find((object) => object.qualifiedName === 'Catalog.External')!;
+      const outsideRelativePath = path.relative(tempRoot, outsideDescriptor);
+      assert.ok(outsideRelativePath.startsWith(`..${path.sep}`), 'the injected descriptor remains outside the configured root');
+
+      const expectedEntries = [
+        {
+          filePath: path.normalize(insideDescriptor),
+          relativePath: path.relative(tempRoot, insideDescriptor),
+          ownerObjectId: insideObject.objectId,
+          isDescriptor: true,
+          artifactKindHint: 'metadataXml',
+        },
+        {
+          filePath: path.normalize(sidecarPath),
+          relativePath: path.relative(tempRoot, sidecarPath),
+          ownerObjectId: insideObject.objectId,
+          isDescriptor: false,
+          artifactKindHint: 'binaryOrOpaqueFile',
+        },
+        {
+          filePath: path.normalize(outsideDescriptor),
+          relativePath: outsideRelativePath,
+          ownerObjectId: outsideObject.objectId,
+          isDescriptor: true,
+          artifactKindHint: 'metadataXml',
+        },
+      ].sort((left, right) => left.filePath.localeCompare(right.filePath));
+      assert.deepStrictEqual(manifest.entries, expectedEntries);
+
+      const expectedDirectories = [
+        path.join(tempRoot, 'Catalogs', 'Products'),
+        path.join(tempRoot, 'Catalogs', 'Products', 'Ext'),
+      ].map((filePath) => ({
+        filePath: path.normalize(filePath),
+        relativePath: path.relative(tempRoot, filePath),
+        ownerObjectId: insideObject.objectId,
+      })).sort((left, right) => left.relativePath.localeCompare(right.relativePath));
+      assert.deepStrictEqual(manifest.directoriesByOwnerObjectId.get(insideObject.objectId), expectedDirectories);
+      assert.strictEqual(manifest.directoriesByOwnerObjectId.get(outsideObject.objectId), undefined);
+
+      assert.strictEqual(
+        manifest.objectsByDescriptorPath.get(metadataDescriptorPathKey(outsideDescriptor))?.objectId,
+        outsideObject.objectId,
+      );
+      assert.deepStrictEqual(
+        manifest.entriesByOwnerObjectId.get(outsideObject.objectId),
+        [expectedEntries.find((entry) => entry.ownerObjectId === outsideObject.objectId)],
+      );
+      assert.deepStrictEqual(
+        manifest.entriesByRelativePath.get(metadataManifestRelativePathKey(outsideRelativePath)),
+        [expectedEntries.find((entry) => entry.ownerObjectId === outsideObject.objectId)],
+      );
+      assert.ok(manifest.directoryPathsByRelativePath.has(metadataManifestRelativePathKey(path.relative(tempRoot, expectedDirectories[0]!.filePath))));
+      assert.strictEqual(manifest.subtreeFileCountsByDirectory.get('catalogs'), 2);
+      assert.strictEqual(manifest.subtreeFileCountsByDirectory.get(metadataManifestRelativePathKey(path.dirname(outsideRelativePath))), 1);
+      assert.strictEqual(manifest.subtreeDirectoryCountsByDirectory.get('catalogs'), 2);
+      assert.strictEqual(manifest.subtreeDirectoryCountsByDirectory.get('catalogs/products'), 2);
+    } finally {
+      await fs.rm(fixtureRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
