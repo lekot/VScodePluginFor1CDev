@@ -140,3 +140,14 @@ Fingerprints смешанного runtime snapshot:
 | `compareCancellation.js` | `cd5e7ed59da56b7c2248fb203cbc171f6cb2608ee0ceeb076152926ac4fcf7e7` |
 
 Это подтверждает перенос выделения файловой Map за границу manifest construction в counts-only прогоне. Результат не характеризует память после первого selected-package preview и не заменяет quality gate для чистой сборки текущего HEAD.
+
+## UH capture до inventory hydration 2026-12-08
+
+Отчёт: [`configuration-compare-memory-lazy-membership-hydration-20261208-115902.json`](../../suite-reports/configuration-compare-memory-lazy-membership-hydration-20261208-115902.json).
+
+- Использован точный CLI-режим `--stop-after hydration`. Он запрашивает остановку после двух `inventory-hydration` результатов; исходники probe разрешают также более раннюю остановку по soft heap threshold.
+- Контролируемый runtime остался прежним: baseline `fd2d1bde` и три overlays из предыдущего lazy-membership capture. Все восемь compiled-file fingerprints совпали с утверждённым снимком; CFE source в workspace не включён в этот runtime, поэтому прогон не представляет сборку всего текущего HEAD.
+- Worker завершился со статусом `diagnostic-stopped`, exit code 0 за 139.8 секунды. Оба metadata-индекса завершились с 50,217 identities. Обе manifest-фазы завершились с 50,217 объектами, 125,422 записями и 115,951 каталогом на сторону. Затем сработал `heap-used-threshold` через 139.1 секунды при heap 557,420,560 B; это превысило soft threshold 512 MiB. Максимальный heartbeat heap был 508,885,232 B, heartbeat RSS — 811,642,880 B. Пределы old-space 768 MiB, RSS 1 GiB и wall time 180 секунд не достигнуты; OOM не было.
+- Обе `inventory-hydration` функции были вызваны после отмены и немедленно завершились `ConfigurationCompareCancelledError`: heap delta 14,008 B и 9,480 B. `hydrationCompleted` остался 0. Этот режим не дошёл до построения hydrated inventory и не измерил его удержание.
+- `sampledSelfBytes` составил 505,178,104 B; это sampling estimate, не retained size. Крупнейшие стеки: `path.relative` в `collectOwnedFileEntries` — 67,923,768 B; `path.relative` в `collectOwnedDirectoryEntries` — 49,826,128 B; `collectOwnedFileEntries` — 38,405,240 B; сортировка file entries — 37,504,688 B; getter и построение directory Set, вызванные telemetry `.size`, — 35,138,144 B. Eager `entriesByRelativePath` Map не появился среди верхних allocation stacks. Manifest collection и count views остаются видимыми источниками затрат.
+- Прогон показывает, что при этом входе мягкий heap-порог останавливает работу до hydration. Он даёт profile только manifest construction и не позволяет сделать вывод о полном сравнении, preview или длительности удержания hydrated inventory.
