@@ -3,6 +3,7 @@ import { pathToFileURL } from 'url';
 
 import { parseBslRoutines } from '../../bsl/routineRangeProvider';
 import type { BslRoutineInfo } from '../../bsl/bslRoutineTypes';
+import { trimTrailingBslLineBreaks } from '../bsl/bslLineEndings';
 import type { MetadataStandardModuleDescriptor } from '../../constants/metadataModuleDescriptors';
 import type { CompareMessage } from '../domain/compareContracts';
 import type { CompareTreeNode } from '../compareTreeTypes';
@@ -238,12 +239,11 @@ function createLogicalRoutineFactory(
 
 function appendRoutine(source: string, routineSource: string): string {
   const eol = detectEol(source) ?? detectEol(routineSource) ?? '\n';
-  const current = trimTrailingLineBreaks(source);
-  const routine = trimTrailingLineBreaks(routineSource).replace(/\r\n|\r|\n/gu, eol);
+  const current = trimTrailingBslLineBreaks(source);
+  const routine = trimTrailingBslLineBreaks(routineSource).replace(/\r\n|\r|\n/gu, eol);
   return current.length === 0 ? routine : `${current}${eol}${routine}`;
 }
 
-function trimTrailingLineBreaks(source: string): string {return source.replace(/(?:\r\n|\r|\n)+$/gu, '');}
 function detectEol(source: string): string | undefined {return /\r\n|\r|\n/u.exec(source)?.[0];}
 
 function manualLogicalReason(plan: BslRoutineLogicalMergePlan): string {

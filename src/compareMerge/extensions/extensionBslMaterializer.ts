@@ -3,6 +3,7 @@ import * as path from 'path';
 import { parseBslRoutines } from '../../bsl/routineRangeProvider';
 import { ensureCfeModulePropertyState } from '../../extensionSupport/cfeProject/interceptorService';
 import type { CompareMessage } from '../domain/compareContracts';
+import { trimTrailingBslLineBreaks } from '../bsl/bslLineEndings';
 import { applyLogicalInsertBlocks } from '../bsl/bslRoutineLogicalApply';
 import { validateBslRoutineLogicalMergePlan } from '../bsl/bslRoutineMergeExecutorGuard';
 import { hashText } from '../bsl/bslRoutineLogicalScanner';
@@ -313,8 +314,8 @@ function shiftExtensionRangeToEnvelope(
 
 function appendExtensionBslRoutine(source: string, routineSource: string): string {
   const eol = /\r\n|\r|\n/u.exec(source)?.[0] ?? /\r\n|\r|\n/u.exec(routineSource)?.[0] ?? '\n';
-  const current = source.replace(/(?:\r\n|\r|\n)+$/gu, '');
-  const routine = routineSource.replace(/(?:\r\n|\r|\n)+$/gu, '').replace(/\r\n|\r|\n/gu, eol);
+  const current = trimTrailingBslLineBreaks(source);
+  const routine = trimTrailingBslLineBreaks(routineSource).replace(/\r\n|\r|\n/gu, eol);
   return current.length === 0 ? routine : `${current}${eol}${routine}`;
 }
 

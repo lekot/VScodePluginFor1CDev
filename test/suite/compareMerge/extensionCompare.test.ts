@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -3632,6 +3633,79 @@ suite('Extension-aware configuration compare', () => {
       }
     });
   });
+
+  for (const kind of ['CF', 'CFE'] as const) {
+    test(`public ${kind} preview preserves bytes with a long CRLF blank run before EndProcedure`, async function () {
+      this.timeout(15_000);
+      await withTempRoot(async (tempRoot) => {
+        const target = path.join(tempRoot, 'target');
+        const source = path.join(tempRoot, 'source');
+        const isCfe = kind === 'CFE';
+        const object: ExtensionCompareObjectFixture = isCfe
+          ? { type: 'CommonModule', name: 'Ext_Shared', uuid: UUID.commonModule, belonging: 'Own' }
+          : { type: 'CommonForm', name: 'Chooser', uuid: UUID.commonModule };
+        await writeDesignerConfiguration(target, isCfe
+          ? { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] }
+          : { objects: [object] });
+        await writeDesignerConfiguration(source, isCfe
+          ? { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] }
+          : { objects: [object] });
+
+        const moduleRelativePath = isCfe
+          ? 'CommonModules/Ext_Shared/Ext/Module.bsl'
+          : 'CommonForms/Chooser/Ext/Form/Module.bsl';
+        const targetText = `Procedure Existing()\r\n  Value = 1;\r\n${'\r\n'.repeat(isCfe ? 2048 : 100_000)}EndProcedure`;
+        const routineLabel = isCfe ? 'AddedRoutine' : 'HealthyHandler';
+        const addedRoutine = `Procedure ${routineLabel}()\r\n  Value = 2;\r\nEndProcedure`;
+        const sourceText = `${targetText}\r\n${addedRoutine}`;
+        await writeCompareBytes(target, moduleRelativePath, targetText);
+        await writeCompareBytes(source, moduleRelativePath, sourceText);
+        if (!isCfe) {
+          const formRelativePath = 'CommonForms/Chooser/Ext/Form.xml';
+          const targetForm = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="Field" id="1"><Title>Target</Title></InputField></ChildItems></Form>';
+          const sourceForm = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="Field" id="1"><Title>Target</Title><Events><Event name="OnOpen">HealthyHandler</Event></Events></InputField></ChildItems></Form>';
+          await writeCompareBytes(target, formRelativePath, targetForm);
+          await writeCompareBytes(source, formRelativePath, sourceForm);
+        }
+
+        const requestPath = path.join(tempRoot, 'stress-request.json');
+        const progressPath = path.join(tempRoot, 'stress-progress.json');
+        await fs.writeFile(requestPath, JSON.stringify({
+          tempRoot,
+          leftRootPath: target,
+          rightRootPath: source,
+          routineLabel,
+          progressPath,
+          ...(isCfe ? {} : { eventHandlerName: routineLabel }),
+        }), 'utf8');
+        const workerPath = path.resolve(__dirname, '../../helpers/mergeNewlineStressWorker.js');
+        const vscodeStubPath = path.resolve(__dirname, '../../helpers/vscodeStubRegister.js');
+        const worker = spawnSync(process.execPath, ['--require', vscodeStubPath, workerPath, requestPath], {
+          encoding: 'utf8',
+          timeout: 8000,
+          maxBuffer: 1024 * 1024,
+          windowsHide: true,
+        });
+        let progress = '(worker did not write a checkpoint)';
+        try {progress = await fs.readFile(progressPath, 'utf8');} catch { /* no worker checkpoint yet */ }
+        assert.strictEqual(worker.error, undefined,
+          `public ${kind} child must finish within the bound: ${worker.error?.message ?? ''}\n${progress}\n${worker.stderr || worker.stdout}`);
+        assert.strictEqual(worker.status, 0,
+          `public ${kind} compare/preview/execute failed: ${progress}\n${worker.stderr || worker.stdout}`);
+        assert.deepStrictEqual(
+          await fs.readFile(path.join(target, moduleRelativePath)),
+          Buffer.from(`${targetText}\r\n${addedRoutine}`, 'utf8'),
+          `public ${kind} composition must preserve the exact CRLF bytes around the blank run`,
+        );
+        assert.deepStrictEqual(await fs.readFile(path.join(source, moduleRelativePath)), Buffer.from(sourceText, 'utf8'),
+          'source bytes must remain unchanged');
+        if (!isCfe) {
+          assert.match(await readUtf8(target, 'CommonForms/Chooser/Ext/Form.xml'), /HealthyHandler/u,
+            'the selected Form event pointer must be applied with the handler');
+        }
+      });
+    });
+  }
 
   test('uses the target CFE module as routine base when CF proves only the adopted owner', async () => {
     await withTempRoot(async (tempRoot) => {

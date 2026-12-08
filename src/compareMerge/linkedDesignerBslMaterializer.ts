@@ -2,6 +2,7 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 
 import { parseBslRoutines } from '../bsl/routineRangeProvider';
+import { trimTrailingBslLineBreaks } from './bsl/bslLineEndings';
 import type { BslTextRange } from '../bsl/bslRoutineTypes';
 import { applyLogicalInsertBlocks, findLogicalRoutineSnapshot } from './bsl/bslRoutineLogicalApply';
 import { validateBslRoutineLogicalMergePlan } from './bsl/bslRoutineMergeExecutorGuard';
@@ -130,8 +131,8 @@ export async function composeBslCandidates(
         return { diagnostics: [blocked('В целевом BSL module уже есть выбранный обработчик или процедура.', input.targetSourceId, group.find((candidate) => candidate.bslRoutine === payload)?.nodeId)] };
       }
       const eol = detectLineEnding(content) ?? detectLineEnding(payload.sourceText) ?? '\n';
-      const body = trimTrailingLineBreaks(payload.sourceText).replace(/\r\n|\r|\n/gu, eol);
-      content = trimTrailingLineBreaks(content);
+      const body = trimTrailingBslLineBreaks(payload.sourceText).replace(/\r\n|\r|\n/gu, eol);
+      content = trimTrailingBslLineBreaks(content);
       content = content.length === 0 ? body : `${content}${eol}${body}`;
     }
     const finalParse = parseBslRoutines(content);
@@ -285,8 +286,4 @@ function removePrecedingLineBreak(source: string, start: number): number {
 function detectLineEnding(source: string): string | undefined {
   const match = /\r\n|\r|\n/u.exec(source);
   return match?.[0];
-}
-
-function trimTrailingLineBreaks(source: string): string {
-  return source.replace(/[\r\n]+$/u, '');
 }

@@ -10,6 +10,7 @@ import { captureConfigurationRootModules } from '../../../src/compareMerge/confi
 import { captureLinkedRootConfiguration } from '../../../src/compareMerge/linkedDesignerRootConfiguration';
 import { logicalRoutineCompositionBlockReason } from '../../../src/compareMerge/linkedDesignerBslMaterializer';
 import { hashText } from '../../../src/compareMerge/bsl/bslRoutineLogicalScanner';
+import { trimTrailingBslLineBreaks } from '../../../src/compareMerge/bsl/bslLineEndings';
 import metadataIndexerRuntime = require('../../../src/compareMerge/metadata/metadataIndexer');
 import bslInventoryCollectionRuntime = require('../../../src/compareMerge/bsl/bslInventoryCollection');
 import bslRoutineLogicalMergeRuntime = require('../../../src/compareMerge/bsl/bslRoutineLogicalMerge');
@@ -36,6 +37,24 @@ type FutureConfigCompareWebviewPayloadDto = ReturnType<typeof toWebviewPayload> 
 suite('ConfigurationCompareService', () => {
   suiteTeardown(async () => {
     await Promise.all(mutationCoordinators.splice(0).map((coordinator) => coordinator.dispose()));
+  });
+
+  test('trims only trailing BSL CR/LF code units without normalizing bytes', () => {
+    const cases: ReadonlyArray<{ name: string; source: string; expected: string }> = [
+      { name: 'LF', source: 'module\n\n', expected: 'module' },
+      { name: 'CRLF', source: 'module\r\n\r\n', expected: 'module' },
+      { name: 'CR', source: 'module\r\r', expected: 'module' },
+      { name: 'mixed line endings', source: 'module\r\n\n\r', expected: 'module' },
+      { name: 'all line break source', source: '\r\n\r\n', expected: '' },
+      { name: 'no trailing EOL', source: 'module ☃ ', expected: 'module ☃ ' },
+      { name: 'BOM and trailing spaces', source: '\uFEFFmodule ☃ \r\n', expected: '\uFEFFmodule ☃ ' },
+      { name: 'blank lines before nonnewline suffix', source: 'module\r\n\r\nEndProcedure', expected: 'module\r\n\r\nEndProcedure' },
+      { name: 'Unicode line separators', source: 'module\u2028\u2029\r\n', expected: 'module\u2028\u2029' },
+      { name: 'empty source', source: '', expected: '' },
+    ];
+    for (const item of cases) {
+      assert.strictEqual(trimTrailingBslLineBreaks(item.source), item.expected, item.name);
+    }
   });
 
   test('cancellation before compare stops before filesystem work', async () => {
