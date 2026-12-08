@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted design for the initial field matrix; implementation pending. No implementation, tests, or native round-trip checks are claimed for this documentation task.
+Accepted design for the initial field matrix and its exact hooks, dataflow, and type contracts. Implementation remains pending. No implementation, tests, or native round-trip checks are claimed for this documentation task.
 
 ## Scope
 
@@ -25,6 +25,7 @@ The properties `DefaultLanguage`, `DefaultRoles`, `Content`, `UsePurposes`, and 
 - **New CFE root fields:** the local extension specification covers format `2.17` on platforms `8.3.17`–`8.3.24`. No later CFE window is claimed for the new field policy.
 - **Existing purpose lane:** this new-field window does not change the current CFE format admission or purpose behavior. The current extension index accepts formats `2.17`–`2.21`; `ConfigurationExtensionPurpose` remains governed by that existing path, including format `2.20`.
 - **Mixed CF↔CFE:** initially writable only for a field in the documented common schema at CF `2.17` ↔ CFE `2.17`. Other cross-version pairs remain read-only until the exact pair is proven by native import/check/re-export.
+- **CF cross-version pairs:** the local specification establishes the CF field schema window and says the root `Properties` set is identical across `2.17`–`2.21`; it does not establish every source/target format pair. The matrix does not silently treat the range as a Cartesian product. Each pair must be explicit in `writablePairs`; unreviewed cross-version pairs remain read-only pending pair-admission review and native proof.
 - An absent optional CFE element is preserved as absent. Creating or deleting an optional root property requires an explicit field policy and native proof for that presence transition.
 
 ### Existing purpose lane (unchanged)
@@ -87,6 +88,31 @@ Before CFE or mixed-root `NamePrefix` can become writable, validate the proposed
 
 The local specifications `C:\reps\cc-1c-skills\docs\1c-configuration-spec.md` and `C:\reps\cc-1c-skills\docs\1c-extension-spec.md` are authoritative for field names and shapes. If a field's applicability, optionality, collection identity, or target-version behavior is not explicit there, require a native import/check/re-export proof before adding it to the writable policy. Until then it remains read-only.
 
+## Runtime probe evidence and implementation gate
+
+A direct-node probe against the current `out` build used format `2.17`, CF↔CF, CFE↔CFE, and mixed pairs, with virtual source root `Name`/UUID alignment. It used no fixtures, made no repository changes, and did not run a native import. These are observations of the generic adapter, not accepted root-property behavior:
+
+| Probe | Generic result | Root-policy consequence |
+| --- | --- | --- |
+| `Comment` | Ready. | A host allowlist must decide whether a generic candidate is exposed. Its dependencies are the root descriptors only. |
+| `Synonym` with `ru` and `en` | Two ready `v8:content` leaves, both labeled `v8:content`. | A narrow root `LocalString` profile is required; user-facing leaf labels must identify `ru` and `en`, not show bare `v8:content`. |
+| `BriefInformation` with valid `LocalString` shape | Read-only as `unsupportedComplexShape`; zero candidate factories. | Add a narrow profile for the six documented root `LocalString` fields. Do not enable all complex XML by local element name. |
+| `DefaultLanguage = Language.Ghost` | Generic result is ready with no diagnostic. | A root reference catalog and result-state validation are mandatory before exposing a factory. |
+| Mixed-root `ObjectBelonging` | Generic result is ready and has a candidate factory. | The root policy must keep this identity field read-only at the host selection boundary. Hiding it in the UI is insufficient; a hostile node ID must not resolve to an executable factory. |
+
+`AdapterCompareInput` in `src/compareMerge/adapters/mergeAdapter.ts:117–154` exposes generic semantic reference and linked-designer contexts but no root-property profile. In `metadataXmlAdapter`, `knownComplexElement` special-cases `Content` only under `Subsystem/Properties` and `Item` only under `Content`; it does not establish a `Configuration/Properties` root schema boundary.
+
+Root Spec Review accepted the field matrix and the hook, dataflow, and type contracts below for the initial scope. Implementation remains pending.
+
+- Reuse the existing CF/CFE root capture and derive a small detached root-property snapshot/profile. Do not build or retain a new full `Configuration`/`Properties`/`ChildObjects` semantic diff to support scalar fields.
+- Give the host selection/factory map only allowlisted root property leaf IDs. Selection must reject an unlisted or hostile ID even when the webview does not render its node.
+- Scope the `LocalString` profile to the six documented root fields in the matrix. Project language leaves with `ru`/`en` labels; do not change generic behavior globally by local element name.
+- Validate `DefaultLanguage` and `DefaultRoles` against the resulting target metadata, proven base, selected additions, and selected removals before creating executable candidates. `Language.Ghost` must block. Attach descriptor witnesses only for references used by the selected root action.
+- Keep ordinary scalar `Comment`/`Vendor` candidates free of metadata inventory witnesses. Preserve root `Name`/UUID identity rules and the CFE/mixed `NamePrefix` constraint.
+- Reuse the existing XML DOM, semantic adapter, and `applySelectedXmlPatches`; do not introduce another XML engine.
+
+The direct-node probe did not run fixtures, test suites, compile checks, or native round-trip acceptance. Implementation remains pending.
+
 ## Design decision
 
 Use an explicit Configuration root-property policy with the existing semantic adapter and XML patch execution. Keep root properties in the root-specific compare and materialization path; do not broaden generic metadata XML rules by local name.
@@ -112,24 +138,220 @@ flowchart LR
   I --> J[Preview and execute with root and used-reference witnesses]
 ```
 
-## Contracts
+## Accepted hooks and data flow for the initial scope
 
-These are the proposed boundaries; implementation must preserve the existing adapter and materializer contracts.
+This section freezes the implementation boundary for review. It does not approve implementation. The accepted matrix remains unchanged.
 
-- `ConfigurationRootPropertyPolicy` identifies the exact property name, applicable root kinds and format versions, value shape (`scalar`, `LocalString`, `reference`, or `collection`), and the allowed merge operation. Every collection policy declares a stable item key. No positional pairing is permitted.
-- `ConfigurationRootPropertySelection` carries a compare-time node ID, target and source root hashes, the applicable root kinds and versions, and a host-created `ExecutableCandidateFactory`. A webview selection never supplies XML paths, patch payloads, reference inventories, or identity values.
-- `ConfigurationRootPropertiesProjection` returns root identity/property nodes, the host-owned selections keyed by node ID, and diagnostics. Unsupported or ambiguous fields appear read-only with a blocking reason when selected.
-- `ConfigurationRootPropertiesOutput` contains the resulting `Configuration.xml` bytes and the deduplicated `MergeFileWitness` set.
-- `projectConfigurationRootProperties(input: ConfigurationRootPropertiesInput): Promise<ConfigurationRootPropertiesProjection>` is the shared root-field projection boundary. It dispatches only fields admitted by the closed policy and delegates XML semantics to `metadataXmlAdapter`.
-- `buildConfigurationRootPropertiesOutput(input: ConfigurationRootPropertiesMaterializerInput): Promise<ConfigurationRootPropertiesOutput | { diagnostic: CompareMessage }>` is the root-file composition boundary. It receives the captured target bytes, selected root-property patches, any selected root registration mutations, the reference catalog, and the existing CFE purpose selection when applicable. It emits one root output or a diagnostic; it never emits a partial root file.
-- Existing `ExtensionRootPurposeSelection` behavior and tests remain supported. Purpose stays a distinct existing API selection and is composed with the new root-property patches in the same root output.
+| Path | Capture hook | Projection/materialization hook |
+| --- | --- | --- |
+| CF | `captureRootConfigurationSnapshot()` in `linkedDesignerRootConfiguration.ts` already captures both raw files and hashes and parses each target root for registrations. Extend that same DOM pass with raw identity extraction and a synthetic adapter view. Construct only a shallow `MetaDataObject/Configuration` shell and clone the direct `Properties` node with `cloneXmlElement()`; serialize the shell with `serializeXmlElement()`. | `configurationCompareService.ts` adds root property nodes and a separate root-property selection map. `linkedDesignerMaterializer.ts` / `linkedDesignerPackageWrites.ts` apply root registration mutations first, then call the shared root-property composer before the existing single `createCapturedOutputCandidate()` for `Configuration.xml`. |
+| CFE | `probeRoot()` in `extensions/extensionMetadataIndex.ts` already retains `configurationContent`, `configurationHash`, format version, root UUID/name, CFE markers, and direct root fields. From its existing `XmlParser.parseString()` object, copy only the `MetaDataObject` attributes, `Configuration` attributes, and direct `Properties` value into a synthetic wrapper, then serialize it with the existing `XmlParser.objectToXml()`. Do not retain `ChildObjects`. | `projectExtensionSemanticNodes()` in `extensionSemanticProjection.ts` adds root property nodes and a separate selection map. `extensionCompare.ts` passes the map into `materializeExtensionSelection()`. `extensionMaterializer.ts` builds registration bytes, invokes the existing `buildRootPurposeConfigurationOutput()` when selected, then invokes the shared root-property composer and creates one captured `Configuration.xml` write. |
+
+The CF capture already uses `xmlDom.parseXmlDocument()` in `readRootRegistrations()`. Its synthetic wrapper copies the raw `MetaDataObject` format/version and in-scope namespace declarations, the raw `Configuration` UUID and namespace declarations, and a clone of only the direct `Properties` node. The CFE root probe already uses `XmlParser.parseString()` and holds one transient parsed object; it builds the same wrapper from those existing parsed values with `XmlParser.objectToXml()`, copying all in-scope `xmlns` attributes onto the corresponding wrapper elements. This uses the current parser and builder, with no second full-document parser or retained AST. In both paths, reparse the small serialized wrapper with existing `parseXmlDocument()` and accept it only if the root names, `Configuration` attributes, direct `Properties` namespace, and every recorded expanded name match the original parsed root. If prefix/namespace preservation fails, mark root property actions read-only; do not fall back to a generic full-document diff. The retained field is `adapterViewXml`: synthetic `MetaDataObject/Configuration/Properties` XML, raw identity, raw descriptor hash/content reference, the direct property namespace bindings, and the stable local-name pointer base `/MetaDataObject[0]/Configuration[0]/Properties[0]`. It has no `ChildObjects` node.
+
+For source-side semantic comparison, clone only the detached projection and align its root `Configuration` UUID attribute and direct `Properties/Name` value to the target raw identity. Keep target and source raw identity values, content, and hashes unchanged in their side snapshots. Compare identity fields separately as read-only nodes. Resolve candidate pointers against the detached view's local-name path and require every candidate path to remain directly within the exact policy-approved root field. Each adapter factory's `expectedOldHash` must equal `target.adapterViewHash`, which is recorded as `targetAdapterViewHash` in the host selection. At materialization, validate the raw target/source hashes and adapter-view hash, rebase each approved patch's `expectedOldHash` to the current full `Configuration.xml` bytes (after root registration and, for CFE, the existing purpose output), run `applySelectedXmlPatches()`, and emit no candidate if any selected patch fails.
+
+### Adapter extension boundary
+
+Keep `metadataXmlAdapter` behavior global and unchanged. A root-specific wrapper calls the existing exported `buildXmlAdapterResult()` with `semanticKind: 'metadataXml'`, a synthetic one-object `ConfigurationInventory` per side, and a scoped `XmlAdapterProjectionOptions` profile. Do not pass either full metadata inventory to the root adapter: its generic source-witness builder must see only the root object and root descriptor. The typed root-reference catalog is built once outside the adapter; selected reference witnesses are added only by the root materializer. Extend that options boundary only with these optional callbacks, passing them to the existing child indexing and node-label code:
+
+```ts
+interface XmlAdapterProjectionOptions {
+  readonly adapterKind: string;
+  readonly rootLabel: string;
+  readonly rootKind: string;
+  readonly nodeIdPrefix: string;
+  readonly targetFilePath: string;
+  readonly sourceFilePath?: string;
+  readonly semanticKind?: SemanticXmlKind;
+  readonly elementKind?: (input: XmlElementKindInput) => string;
+  readonly knownComplexElement?: (input: XmlElementKindInput) => boolean;
+  elementIdentityKey?: (input: XmlElementKindInput) => string | undefined;
+  elementLabel?: (input: XmlElementKindInput) => string | undefined;
+}
+```
+
+The callbacks apply only when the element's ancestor chain is rooted at the exact direct `MetaDataObject/Configuration/Properties` boundary, including nested descendants such as `v8:item` and `v8:content`, and its namespace matches the closed field policy. A direct root field must also be allowlisted before any descendant callback can run. When provided, `elementIdentityKey` takes precedence over the generic key only for that root-scoped element; otherwise the existing key behavior applies. The root profile supplies `knownComplexElement` only for the six matrix `LocalString` fields and the explicitly supported collection rows. Its `elementIdentityKey` returns `lang=<language>` for `v8:item`, `Role.<Name>` for a `DefaultRoles` item, the enum literal for a `UsePurposes` item, and the functionality enum name for a `UsedMobileApplicationFunctionalities` item. Duplicate keys and malformed item shape are rejected before adapter projection because the generic adapter's index is map-based. `elementLabel` labels LocalString content leaves with their language (`ru`, `en`, and any other valid language code); it does not change the generic label policy. The existing XML address builder already uses local-name paths, so the detached and raw target pointers map without depending on a namespace prefix spelling.
+
+Do not send root adapter factories into the shared metadata candidate map. The root host map contains only selections created from the writable matrix. `ObjectBelonging`, `Name`, UUID, CFE/mixed `NamePrefix`, `ConfigurationExtensionPurpose`, unlisted fields, and hostile IDs never resolve through the root map. A node whose reserved root-property ID is absent from that map is rejected before ordinary metadata selection fallback.
+
+Reserve the node prefix `configurationRootProperties` for this host map. Pair collection nodes by the policy key before building candidate addresses. A positional selector may appear only as an address into the captured target XML after pairing; it is never an item identity or a source/target pairing key.
+
+The compare result adds `selectionsByNodeId.keys()` to `mergeableNodeIds` but keeps root-property factories out of the shared `candidateFactories` map. Both CF and CFE materializers route reserved-prefix IDs through `rootProperties.selectionsByNodeId` before ordinary row/semantic selection handling.
+
+### Type contracts
+
+The following are the exact proposed types and signatures. Their names are implementation contracts for the next review; no implementation is implied.
+
+```ts
+type ConfigurationRootKind = 'cf' | 'cfe';
+type ConfigurationRootWritableField =
+  | 'Comment' | 'Vendor' | 'Version' | 'NamePrefix'
+  | 'UpdateCatalogAddress' | 'AdditionalFullTextSearchDictionaries'
+  | 'Synonym' | 'BriefInformation' | 'DetailedInformation' | 'Copyright'
+  | 'VendorInformationAddress' | 'ConfigurationInformationAddress'
+  | 'IncludeHelpInContents' | 'UseManagedFormInOrdinaryApplication'
+  | 'UseOrdinaryFormInManagedApplication' | 'ScriptVariant'
+  | 'DataLockControlMode' | 'ObjectAutonumerationMode' | 'ModalityUseMode'
+  | 'SynchronousPlatformExtensionAndAddInCallUseMode' | 'DatabaseTablespacesUseMode'
+  | 'MainClientApplicationWindowMode' | 'DefaultLanguage' | 'DefaultRoles'
+  | 'UsePurposes' | 'UsedMobileApplicationFunctionalities';
+
+interface ConfigurationRootPropertiesSideSnapshot {
+  readonly sourceId: string;
+  readonly side: 'target' | 'source' | 'base';
+  readonly filePath: string;
+  readonly rootKind: ConfigurationRootKind;
+  readonly formatVersion: string;
+  readonly rawHash: string;
+  readonly rawContent: Buffer;
+  readonly rawIdentity: {
+    readonly name?: string;
+    readonly uuid?: string;
+    readonly objectBelonging?: string;
+  };
+  readonly adapterViewXml: string;
+  readonly adapterViewHash: string;
+  readonly namespaceBindings: readonly { readonly prefix: string; readonly uri: string }[];
+}
+
+interface ConfigurationRootWritablePair {
+  readonly targetKind: ConfigurationRootKind;
+  readonly targetFormat: string;
+  readonly sourceKind: ConfigurationRootKind;
+  readonly sourceFormat: string;
+}
+
+interface ConfigurationRootPropertyPolicy {
+  readonly name: ConfigurationRootWritableField;
+  readonly shape: 'scalar' | 'LocalString' | 'reference' | 'referenceCollection' | 'enum' | 'enumCollection' | 'keyedCollection';
+  readonly writablePairs: readonly ConfigurationRootWritablePair[];
+  readonly operations: readonly ('replace' | 'add' | 'update' | 'remove')[];
+  readonly stableItemKey?: 'languageCode' | 'qualifiedMetadataName' | 'enumValue' | 'functionalityName';
+  readonly referenceTargetType?: 'Language' | 'Role';
+  readonly enumValuesByRootKind?: Partial<Readonly<Record<ConfigurationRootKind, readonly string[]>>>;
+}
+
+interface ConfigurationRootReferenceDescriptor {
+  readonly qualifiedName: string;
+  readonly metadataType: 'Language' | 'Role';
+  readonly sourceId: string;
+  readonly relativePath: string;
+  readonly expectedHash: string;
+}
+
+interface ConfigurationRootReferenceCatalog {
+  readonly target: ReadonlyMap<string, readonly ConfigurationRootReferenceDescriptor[]>;
+  readonly provenBase: ReadonlyMap<string, readonly ConfigurationRootReferenceDescriptor[]>;
+  readonly incoming: ReadonlyMap<string, readonly ConfigurationRootReferenceDescriptor[]>;
+}
+
+type ConfigurationRootReferenceResolution =
+  | { readonly status: 'resolved'; readonly descriptor: ConfigurationRootReferenceDescriptor; readonly witnesses: readonly MergeFileWitness[] }
+  | { readonly status: 'missing' | 'removed' | 'wrongType' | 'ambiguous'; readonly reason: string };
+
+interface ConfigurationRootMetadataSelectionDelta {
+  readonly additions: readonly ConfigurationRootReferenceDescriptor[];
+  readonly removals: readonly ConfigurationRootReferenceDescriptor[];
+}
+
+interface ConfigurationRootMetadataSelectionAction {
+  readonly nodeId: string;
+  readonly operation: 'add' | 'remove';
+  readonly descriptor: ConfigurationRootReferenceDescriptor;
+}
+
+interface ConfigurationRootPropertySelection {
+  readonly nodeId: string;
+  readonly property: ConfigurationRootWritableField;
+  readonly operation: 'replace' | 'add' | 'update' | 'remove';
+  readonly itemKey?: string;
+  readonly targetRawHash: string;
+  readonly sourceRawHash: string;
+  readonly targetAdapterViewHash: string;
+  readonly candidateFactory: ExecutableCandidateFactory;
+}
+
+interface ConfigurationRootPropertiesProjection {
+  readonly nodes: readonly CompareTreeNode[];
+  readonly selectionsByNodeId: ReadonlyMap<string, ConfigurationRootPropertySelection>;
+  readonly target: ConfigurationRootPropertiesSideSnapshot;
+  readonly source: ConfigurationRootPropertiesSideSnapshot;
+  readonly references: ConfigurationRootReferenceCatalog;
+  readonly diagnostics: readonly CompareMessage[];
+}
+
+interface ConfigurationRootPropertiesHostContext {
+  readonly target: ConfigurationRootPropertiesSideSnapshot;
+  readonly source: ConfigurationRootPropertiesSideSnapshot;
+  readonly references: ConfigurationRootReferenceCatalog;
+  readonly selectionsByNodeId: ReadonlyMap<string, ConfigurationRootPropertySelection>;
+  readonly metadataActionsByNodeId: ReadonlyMap<string, ConfigurationRootMetadataSelectionAction>;
+}
+
+interface ConfigurationRootPropertiesOutput {
+  readonly content: Buffer;
+  readonly sourceWitnesses: readonly MergeFileWitness[];
+}
+
+interface ConfigurationRootPropertiesInput {
+  readonly target: ConfigurationRootPropertiesSideSnapshot;
+  readonly source: ConfigurationRootPropertiesSideSnapshot;
+  readonly references: ConfigurationRootReferenceCatalog;
+  readonly policies: readonly ConfigurationRootPropertyPolicy[];
+  readonly session: CompareSession;
+  readonly strategy: CompareJoinStrategy;
+}
+
+interface ConfigurationRootPropertiesMaterializerInput {
+  readonly target: ConfigurationRootPropertiesSideSnapshot;
+  readonly source: ConfigurationRootPropertiesSideSnapshot;
+  readonly contentAfterRootMutations: Buffer;
+  readonly selections: readonly ConfigurationRootPropertySelection[];
+  readonly references: ConfigurationRootReferenceCatalog;
+  readonly selectedMetadataDelta: ConfigurationRootMetadataSelectionDelta;
+}
+
+function projectConfigurationRootProperties(
+  input: ConfigurationRootPropertiesInput
+): Promise<ConfigurationRootPropertiesProjection>;
+
+function buildConfigurationRootPropertiesOutput(
+  input: ConfigurationRootPropertiesMaterializerInput
+): Promise<ConfigurationRootPropertiesOutput | { readonly diagnostic: CompareMessage }>;
+
+function resolveConfigurationRootReference(input: {
+  readonly qualifiedName: string;
+  readonly targetType: 'Language' | 'Role';
+  readonly catalog: ConfigurationRootReferenceCatalog;
+  readonly selectedMetadataDelta: ConfigurationRootMetadataSelectionDelta;
+}): ConfigurationRootReferenceResolution;
+
+function selectedConfigurationRootMetadataDelta(input: {
+  readonly selectedNodeIds: readonly string[];
+  readonly metadataActionsByNodeId: ReadonlyMap<string, ConfigurationRootMetadataSelectionAction>;
+}): ConfigurationRootMetadataSelectionDelta;
+```
+
+Add `readonly rootProperties?: ConfigurationRootPropertiesHostContext` to both the existing `LinkedDesignerMaterializerContext` and `ExtensionMaterializerInput`. The top-level compare builds `metadataActionsByNodeId` only for concrete Language/Role add/remove actions whose descriptor path and hash are already captured. The materializer derives the delta from the selected IDs; an action with no captured descriptor proof is rejected.
+
+`ConfigurationRootPropertyPolicy.writablePairs` lists exact ordered kind/version tuples, never a Cartesian format expansion. Initial CF admission is the same-version tuple for each format in the field's documented range (`2.17→2.17` through `2.21→2.21`, omitting versions outside that field's range). Initial CFE new-field admission is `2.17→2.17`. Initial mixed admission is only for common fields at CF `2.17` ↔ CFE `2.17` in either target/source orientation. Cross-version CF tuples remain read-only in this initial scope until separate pair-admission proof and review; this is an explicit initial policy, not a conclusion drawn from `validateSemanticXmlMerge()` and not a permanent platform restriction. The current validator's format check compares a document under validation with its `baselineSource`; that output-version guard does not establish root-property pair admission. There is no generated fallback policy. Root `Name`, UUID, kind, and `ObjectBelonging` do not appear in `ConfigurationRootWritableField`. `ConfigurationExtensionPurpose` continues to use the existing `ExtensionRootPurposeSelection` type and version admission.
+
+`ConfigurationRootMetadataSelectionDelta` is built by `selectedConfigurationRootMetadataDelta()` from the same selected node IDs being materialized and a host-created node-ID-to-metadata-action map. Its `additions` and `removals` both contain selected metadata actions; the resolver excludes selected removals from the resulting target set, then admits additions only when their metadata output is selected in this preview. It canonicalizes `qualifiedName` with the existing semantic reference normalization, checks exact target type, rejects duplicate/ambiguous matches and add+remove of the same identity, then resolves in order from surviving target objects, a separately proven base, and selected additions. It returns the exact descriptor witnesses used by that selected root action. If the existing selection plan cannot prove the delta, that root reference action is blocked; it is never inferred from a scalar property or by rescanning the inventory. The generic adapter validation context receives only the root reference names needed to compare/validate the detached root projection; it never receives a per-property copy of the full metadata inventory. The root reference resolver remains the validity gate.
+
+### Root file composition
+
+- **CF:** the existing root writer verifies the captured target hash, applies `RootObjectConfigurationMutation[]` to the captured raw target bytes, then calls `buildConfigurationRootPropertiesOutput()` with those intermediate bytes. The shared composer validates each selected factory's node ID, file URI, `metadataXml` patch kind, direct root-property pointer, policy row, raw root hashes, and reference delta. It rebases only approved root patches to the intermediate full-file hash and applies them with `applySelectedXmlPatches()`. The existing captured output candidate is created once.
+- **CFE:** the existing extension materializer validates/serializes selected registration mutations. If selected, it next calls the existing `buildRootPurposeConfigurationOutput()` with the unchanged `ExtensionRootPurposeSelection` contract; that function retains current purpose admission and witness behavior. The resulting bytes go to `buildConfigurationRootPropertiesOutput()`. The root-property composer then validates and applies only the new allowlisted patches. `extensionMaterializer.ts` creates one final captured `Configuration.xml` write after both phases succeed. The purpose patch is never routed through the new field policy.
+- A BSL selection remains a separate file candidate. Root-property or registration failure returns diagnostics for the complete selection and creates no partial `Configuration.xml` candidate.
 
 ### Reference and collection rules
 
-- Build a reference catalog once per comparison side. Resolve each selected reference in the resulting target state using target metadata, a separately proven base, and additions selected in the same preview. Exclude metadata removed by the selected operation. Missing, removed, and ambiguous target references block the affected root action.
-- Attach both compare-time `Configuration.xml` hashes to root candidates; these hashes also guard the root registrations. Add metadata descriptor witnesses only for references actually used by a selected root-property action. Ordinary scalar properties such as `Comment` and `Vendor` do not acquire witnesses for the full metadata inventory. A future writable CFE `NamePrefix` action has its own exact own-name descriptor dependency.
-- Pair collection items only by the stable key declared for that property. Additive union preserves target-only members. Deletion and reorder actions are independently selectable and use the existing destructive confirmation behavior. Whole-list replacement is not the safe default.
-- Apply all selected non-overlapping root property patches and root registration changes against the captured target descriptor, then produce exactly one captured `Configuration.xml` write. If the same batch contains BSL changes, BSL files remain their own artifacts; they do not create extra root descriptor writes.
+- Build the typed reference catalog once per compare from the existing CF `ConfigurationInventory` descriptor artifacts or CFE `ExtensionMetadataIndex.objects`, plus only proven base inventories. Keep all descriptor indexes in the catalog for lookup; attach witnesses only for exact references used by a selected root action.
+- `DefaultLanguage` resolves exactly one `Language.<Name>` in the resulting target state. `DefaultRoles` resolves each selected `Role.<Name>` in that same state. A missing, selected-removed, wrong-type, or ambiguous reference blocks the affected action. Selected additions in the same preview are valid only with their descriptor/hash proof.
+- Scalar `Comment` and `Vendor` candidates carry the target and source root `Configuration.xml` hashes only. Do not attach any metadata inventory witnesses to ordinary scalar fields. CFE/mixed `NamePrefix` stays read-only; the future own-name dependency remains limited to exact retained/add/remove own-object descriptors.
+- `LocalString` key is language code. Preserve target-only languages during union; expose no delete candidate for a target-only language. `DefaultRoles` and CF `UsePurposes` additions use their declared keys and preserve target-only members by default. Any permitted removals remain individual destructive selections. `UsedMobileApplicationFunctionalities` matches by functionality enum name; updating its `use` value is separate from removing that key. No collection uses ordinal/index pairing or implicit whole-list replacement.
+- Compare/preview/execute verify raw target/source root hashes and the selected reference descriptor witnesses. The generic preview/executor continues to verify the captured write's target precondition. Drift blocks the complete approved selection.
 
 ## Safety and compatibility
 
@@ -138,56 +360,58 @@ These are the proposed boundaries; implementation must preserve the existing ada
 - Respect the existing BOM and line-ending policy. Do not alter the source descriptor.
 - A wrong root kind or unsupported format version makes the affected property read-only. A property present only on the source can be selected only when its field policy proves support for the target kind and version.
 - An unexpected namespace, duplicate root property, duplicate or ambiguous collection item, unsupported shape, or overlapping patch blocks affected root selections. Root-file composition is atomic: emit no partial `Configuration.xml` candidate.
-- Parse each root descriptor once per side. Build the reference inventory once per compare, with no whole-inventory scan per scalar property.
+- Capture root identity, registrations, and the new detached root-property view in one root capture parse per side. The semantic adapter parses only the detached projection for this feature; existing purpose behavior stays on its current path. Build the reference inventory once per compare, with no whole-inventory scan per scalar property.
 
 ## Implementation plan
 
-### Commit 1 — Add the closed root-property projection
+### Commit 1 — Capture and project closed root properties
 
 **Files**
 
-- `src/compareMerge/configurationRootProperties.ts` — define the root field policy, identity projection, virtual source alignment, and shared projection contract.
-- `src/compareMerge/configurationCompareService.ts` — add CF root property nodes and host-owned candidates to the existing compare projection.
-- `src/compareMerge/extensions/extensionSemanticProjection.ts` — expose CFE and permitted mixed-root property nodes while retaining the existing purpose node.
-- `src/compareMerge/extensions/extensionTransfer.ts` and `src/compareMerge/linkedDesignerTypes.ts` — carry the host-owned selection contracts to each existing materializer.
-- `test/suite/compareMerge/configurationCompareService.test.ts`, `test/suite/compareMerge/extensionCompare.test.ts`, `test/suite/compareMerge/extensionRootPurposeMerge.test.ts`, and `test/suite/compareMerge/semanticXmlDeepMerge.test.ts` — extend the existing registered suites for policy, projection, purpose compatibility, and patch composition. Do not add a new suite or change suite registration.
+- `src/compareMerge/configurationRootProperties.ts` — define the approved field policy, detached projection types, root identity nodes, reference catalog shape, and `projectConfigurationRootProperties()` contract.
+- `src/compareMerge/linkedDesignerRootConfiguration.ts` and `src/compareMerge/linkedDesignerTypes.ts` — extend the captured CF root snapshot with the detached `Properties` view and raw identity while preserving the single root parse; carry `ConfigurationRootPropertiesHostContext` separately from generic candidate factories.
+- `src/compareMerge/extensions/extensionMetadataIndex.ts` — retain the same detached view and namespace bindings from the existing CFE root probe.
+- `src/compareMerge/adapters/semanticXml/semanticXmlAdapter.ts`, `src/compareMerge/adapters/semanticXml/semanticXmlAdapterUtils.ts`, and `src/compareMerge/adapters/semanticXml/semanticXmlAdapterNodes.ts` — add optional scoped element-key and display-label callbacks; leave generic adapter defaults unchanged.
+- `src/compareMerge/configurationCompareService.ts`, `src/compareMerge/extensions/extensionSemanticProjection.ts`, and `src/compareMerge/extensions/extensionCompare.ts` — attach CF/CFE root property nodes and keep root selections in a separate host-owned map.
+- `src/compareMerge/extensions/extensionTransfer.ts` — add `ConfigurationRootPropertiesHostContext` to `ExtensionMaterializerInput`, separate from `semanticSelections` and `rootPurposeSelection`.
+- `test/suite/compareMerge/configurationCompareService.test.ts`, `test/suite/compareMerge/extensionCompare.test.ts`, and `test/suite/compareMerge/semanticXmlDeepMerge.test.ts` — extend existing registered suites for matrix projection, identity display, exact language/item keys, labels, hostile IDs, and unchanged generic adapter behavior. Do not add a suite or edit suite registration.
 
 **Changes**
 
-Implement exactly the writable rows and read-only rows in the new-field matrix. Its CFE `2.17` window does not apply to the existing purpose lane. Do not add property names, enum values, item serializers, target types, root-kind pairs, or format pairs beyond the matrix. Keep CFE and mixed-root `NamePrefix` read-only until its separate future contract is proven and reviewed. Change the matrix only when the local specification or native import/check/re-export provides evidence; any such expansion requires a new Root Spec Review. Verify scalar comparison, per-language `LocalString` comparison and union, source-only field handling, root identity display, CF↔CF and CFE↔CFE behavior, and mixed-root schema intersection.
+Implement exactly the writable and read-only rows in the field matrix. Build only the detached direct `Properties` projection, align source identity only in its virtual copy, and host only allowlisted property factories. Keep CFE/mixed `NamePrefix` read-only and keep the existing purpose path separate. No new field, enum value, item key, target type, root pair, or version pair may be inferred during implementation.
 
 **Contracts**
 
-`ConfigurationRootPropertyPolicy`, `ConfigurationRootPropertySelection`, `ConfigurationRootPropertiesProjection`, and `projectConfigurationRootProperties(input)` as defined above. Existing `ExtensionRootPurposeSelection` remains unchanged.
+Use the exact `ConfigurationRootPropertyPolicy`, `ConfigurationRootPropertySelection`, `ConfigurationRootPropertiesProjection`, and `projectConfigurationRootProperties(input)` definitions above. Keep `ExtensionRootPurposeSelection` unchanged.
 
-### Commit 2 — Compose root properties with registrations and references
+### Commit 2 — Validate selections and compose one root write
 
 **Files**
 
-- `src/compareMerge/configurationRootPropertiesMaterializer.ts` — validate selected root properties and compose their XML patches into one root output.
-- `src/compareMerge/linkedDesignerMaterializer.ts` and `src/compareMerge/linkedDesignerPackageWrites.ts` — compose CF root-property changes with selected root registrations.
-- `src/compareMerge/extensions/extensionMaterializer.ts` and `src/compareMerge/extensions/extensionRootPurposeMaterializer.ts` — compose CFE root-property changes, registrations, and the existing purpose selection into one root output.
-- `src/compareMerge/adapters/metadataReferenceContext.ts` — extend or expose only the root-specific reference catalog needed by this policy; do not make local-name rules global.
+- `src/compareMerge/configurationRootPropertiesMaterializer.ts` — validate root selections, resolve reference actions from the captured catalog/delta, add only selected-reference witnesses, and apply approved root patches.
+- `src/compareMerge/linkedDesignerMaterializer.ts` and `src/compareMerge/linkedDesignerPackageWrites.ts` — pass selected root properties and metadata delta through CF registration composition and create one captured root write.
+- `src/compareMerge/extensions/extensionMaterializer.ts` — pass selected root properties and metadata delta through the existing registration and purpose composition, then create one captured root write.
+- `src/compareMerge/configurationCompareService.ts` and `src/compareMerge/extensions/extensionTransfer.ts` — provide the selected metadata additions/removals from the same host selection request; reject unresolved delta mapping.
 - `test/suite/compareMerge/configurationCompareService.test.ts`, `test/suite/compareMerge/extensionCompare.test.ts`, `test/suite/compareMerge/extensionRootPurposeMerge.test.ts`, and `test/suite/compareMerge/semanticXmlDeepMerge.test.ts` — cover public compare/materialization behavior in existing registered suites.
 
 **Changes**
 
-Validate resulting target references against target metadata, proven base metadata, and same-preview additions. Reject missing, removed, or ambiguous targets. Preserve target-only collection members during additive union; expose deletions and reorders as separate selectable actions. Rebase selected patches on the captured target content and emit one captured root write with only required witnesses.
+Validate `DefaultLanguage` and `DefaultRoles` against surviving target metadata, a separately proven base, selected additions, and selected removals. Reject missing, wrong-type, removed, or ambiguous references. Preserve target-only collection members unless an individual destructive action is selected. Rebase selected root-property patches after root registrations and the existing CFE purpose output, then emit one captured `Configuration.xml` write with the root hashes and only witnesses used by selected reference actions. Keep purpose admission/version behavior unchanged.
 
 **Contracts**
 
-`ConfigurationRootPropertiesMaterializerInput` and `ConfigurationRootPropertiesOutput`; `buildConfigurationRootPropertiesOutput(input)` returns either the complete root output or one blocking diagnostic. Existing `applySelectedXmlPatches(sourceText, patches)` remains the patch executor.
+Use the exact `ConfigurationRootPropertiesMaterializerInput`, `ConfigurationRootPropertiesOutput`, and `buildConfigurationRootPropertiesOutput(input)` contracts above. `applySelectedXmlPatches(sourceText, patches)` remains the patch executor. The root composer returns one complete buffer or one blocking diagnostic, never a partial file.
 
-### Commit 3 — Close drift and native acceptance coverage
+### Commit 3 — Complete drift and native acceptance checks
 
 **Files**
 
-- `test/suite/compareMerge/configurationCompareService.test.ts`, `test/suite/compareMerge/extensionCompare.test.ts`, `test/suite/compareMerge/extensionRootPurposeMerge.test.ts`, and `test/suite/compareMerge/semanticXmlDeepMerge.test.ts` — cover malformed namespace, duplicate property/item, target-only preservation, overlap, witness drift, and patch composition in the existing registered suites.
+- `test/suite/compareMerge/configurationCompareService.test.ts`, `test/suite/compareMerge/extensionCompare.test.ts`, `test/suite/compareMerge/extensionRootPurposeMerge.test.ts`, and `test/suite/compareMerge/semanticXmlDeepMerge.test.ts` — finish malformed namespace/duplicate handling, target-only preservation, root/reference witness drift, and one-write composition in the existing registered suites.
 - `docs/design/configuration-root-properties.md` — record the verified field matrix and actual acceptance results after implementation.
 
 **Changes**
 
-Cover scalar values and per-language `LocalString` comparison/union; CF `NamePrefix` scalar replacement and read-only CFE/mixed `NamePrefix`; `DefaultRoles` metadata-reference union; `UsePurposes` enum-collection handling (never metadata-reference handling); supported source-only fields and wrong-kind/version rejection; `DefaultLanguage` and `DefaultRoles` references backed by target, proven base, and same-preview additions; missing, removed, and ambiguous references; read-only identity fields and source preservation; target-only collection preservation; CF↔CF, CFE↔CFE, and mixed schema intersection; malformed XML; and root and used-reference witness drift before preview and before execute/after approval. Verify that fields in the read-only matrix never create candidates. Verify that multiple selected root patches plus root registration, in a batch that also selects BSL changes, produce exactly one captured `Configuration.xml` write. Run native import, check, and re-export for representative CF and CFE cases on the existing infobase, with owner-scoped cleanup in `finally`.
+Cover the documented scalar/localized/collection/reference policy; `Language.Ghost`; target, proven-base, selected-addition, selected-removal, wrong-type, and ambiguous reference cases; read-only identity and hostile `ObjectBelonging` IDs; scalar root-only witnesses; mixed schema intersection; malformed namespace and duplicate fields/items; source preservation; root/reference drift before preview and execution; and registration + purpose + property composition into one root write alongside separate BSL output. Run native import, check, and re-export for representative CF and CFE cases on the existing infobase, with owner-scoped cleanup in `finally`.
 
 **Contracts**
 
@@ -195,11 +419,11 @@ No new public contract. Acceptance requires one complete captured `Configuration
 
 ## Review status
 
-Accepted by Root Spec Review for the remaining initial matrix. CFE and mixed-root `NamePrefix` are explicitly read-only pending the separate naming-dependency contract. Implementation remains pending. The acceptance does not change the existing root purpose API or its version behavior.
+Accepted by Root Spec Review for same-version CF pairs `2.17→2.17` through `2.21→2.21` within each field's range, CFE new-field pair `2.17→2.17`, and mixed common-field pairs CF `2.17` ↔ CFE `2.17`. The exact hooks, dataflow, and type contracts above are accepted for that initial scope. Cross-version CF tuple admission remains pending separate proof and review and does not block initial implementation. Implementation remains pending. This acceptance does not change the existing root purpose API or its version behavior.
 
 - One approach is selected and the two rejected approaches have explicit trade-offs.
 - The plan describes changes in words and contains no implementation code.
 - Planned tests use only existing registered suites; no new test suite or registry edit is planned.
-- The field matrix, selection/output contracts, and inspected CF/CFE materializer paths agree.
+- The field matrix and proposed selection/output contracts are explicit; their integration points were checked against the current CF/CFE capture and materializer paths.
 - Root identity, source preservation, reference targets, enum domains, collection keys, atomic output, and native proof requirements are explicit.
 - No implementation, tests, compile, runtime suite, or native round-trip was run for this documentation task.
