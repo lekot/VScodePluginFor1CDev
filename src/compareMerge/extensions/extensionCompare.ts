@@ -265,7 +265,7 @@ export async function tryBuildExtensionCompareState(
     candidateFactories: new Map(),
     mergeableNodeIds: [...analysis.mergeableNodeIds, ...semanticProjection.mergeableNodeIds.filter((id) => !analysis.mergeableNodeIds.includes(id))],
     comparisonInfo,
-    bslModuleComparisons: linkedBsl.references,
+    bslModuleComparisons: new Map([...linkedBsl.references, ...semanticProjection.extensionBslComparisons]),
     materializeSelection: (nodeIds) => materializeExtensionSelection({
       target: left,
       incoming: right,
@@ -275,6 +275,9 @@ export async function tryBuildExtensionCompareState(
       linkedDesignerPackages: semanticProjection.linkedDesignerPackages,
       linkedRoutineSelections: semanticProjection.linkedRoutineSelections,
       linkedFormModules: semanticProjection.linkedFormModules,
+      extensionBslRoutineSelections: semanticProjection.extensionBslRoutineSelections,
+      extensionBslModuleSelections: semanticProjection.extensionBslModuleSelections,
+      extensionBslModuleSnapshots: semanticProjection.extensionBslModuleSnapshots,
       linkedEventDependencies: semanticProjection.linkedEventDependencies,
       rootPurposeSelection: semanticProjection.rootPurposeSelection,
       leftSnapshotId,

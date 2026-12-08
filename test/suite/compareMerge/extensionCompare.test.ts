@@ -11,7 +11,9 @@ import {
 import { toWebviewPayload } from '../../../src/compareMerge/configCompareProvider';
 import { pairedXmlSidecars } from '../../../src/compareMerge/extensions/extensionSemanticProjection';
 import { indexExtensionMetadataRoot, type ExtensionIndexedObject, type ExtensionMetadataIndex } from '../../../src/compareMerge/extensions/extensionMetadataIndex';
-import { analyzeExtensionTransfers } from '../../../src/compareMerge/extensions/extensionTransfer';
+import { createExtensionBslBaseOwnerLookupContext } from '../../../src/compareMerge/extensions/extensionBslBaseOwnerLookup';
+import { analyzeExtensionTransfers, type ExtensionTransferRow } from '../../../src/compareMerge/extensions/extensionTransfer';
+import { projectExtensionStandardBslModules } from '../../../src/compareMerge/extensions/extensionBslModules';
 import type { CompareTreeNode } from '../../../src/compareMerge/compareTreeTypes';
 import type { CompareDisplayNode } from '../../../src/compareMerge/projection/compareDisplayTree';
 import { elementChildren, parseXmlDocument, textContent, type XmlElement } from '../../../src/compareMerge/xml/xmlDom';
@@ -57,6 +59,47 @@ const TARGET_LOCAL_UUID = 'b1020304-5060-4708-90ab-cdef01234567';
 const OTHER_LOCAL_UUID = 'c1020304-5060-4708-90ab-cdef01234567';
 
 suite('Extension-aware configuration compare', () => {
+  test('indexes adopted base owners once per compare, preserves ambiguity, and does not reuse stale indexes', () => {
+    const countedRoot = (objects: ExtensionIndexedObject[]) => {
+      const root = semanticIndex('same-base-path', 'left', 'cf', objects);
+      let iterations = 0;
+      Object.defineProperty(root, 'objects', { value: new Proxy(objects, {
+        get(target, property, receiver) {
+          if (property === Symbol.iterator || property === 'filter') {iterations += 1;}
+          return Reflect.get(target, property, receiver) as unknown;
+        },
+      }) });
+      return { root, iterations: () => iterations };
+    };
+    const ownerUuid = (index: number): string => `${String(index).padStart(8, '0')}-1111-4111-8111-111111111111`;
+    const owners = Array.from({ length: 12 }, (_, index) => semanticIndexedObject({
+      sourceId: 'same-base-source', side: 'left', ownership: 'own', uuid: ownerUuid(index + 1),
+      descriptorRelativePath: `Catalogs/Owner${index + 1}.xml`,
+    }));
+    owners.push(semanticIndexedObject({
+      sourceId: 'same-base-source', side: 'left', ownership: 'own', uuid: ownerUuid(1),
+      descriptorRelativePath: 'Catalogs/Duplicate.xml',
+    }));
+    const initial = countedRoot(owners);
+    const initialLookup = createExtensionBslBaseOwnerLookupContext();
+    for (let index = 2; index <= 12; index += 1) {
+      const uuid = index === 2 ? ownerUuid(index).toUpperCase() : ownerUuid(index);
+      assert.strictEqual(initialLookup.lookup(initial.root, 'Catalog', uuid).state, 'found');
+    }
+    assert.strictEqual(initialLookup.lookup(initial.root, 'Catalog', ownerUuid(1)).state, 'ambiguous');
+    assert.strictEqual(initialLookup.lookup(initial.root, 'catalog', ownerUuid(2)).state, 'missing', 'metadata type equality remains exact');
+    assert.strictEqual(initial.iterations(), 1, 'many adopted owner lookups share one root traversal');
+
+    const fresh = countedRoot([semanticIndexedObject({
+      sourceId: 'same-base-source', side: 'left', ownership: 'own', uuid: ownerUuid(99),
+      descriptorRelativePath: 'Catalogs/Owner99.xml',
+    })]);
+    const nextCompareLookup = createExtensionBslBaseOwnerLookupContext();
+    assert.strictEqual(nextCompareLookup.lookup(fresh.root, 'Catalog', ownerUuid(99)).state, 'found');
+    assert.strictEqual(nextCompareLookup.lookup(fresh.root, 'Catalog', ownerUuid(1)).state, 'missing');
+    assert.strictEqual(fresh.iterations(), 1, 'a later compare indexes the fresh base snapshot');
+  });
+
   test('pairs normalized owner-relative Form and Predefined sidecars without collapsing Linux case-distinct forms', async () => {
     const sidecarFiles = [
       'Forms/Main/Ext/Form.xml',
@@ -3412,6 +3455,909 @@ suite('Extension-aware configuration compare', () => {
     });
   });
 
+  test('deep-parses equal paired standard CFE modules and exposes equal routine children', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const object: ExtensionCompareObjectFixture = {
+        type: 'CommonModule', name: 'Ext_Shared', uuid: UUID.commonModule, belonging: 'Own',
+      };
+      const moduleText = 'Процедура Same()\n    Value = 1;\nКонецПроцедуры\n';
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeCompareBytes(target, 'CommonModules/Ext_Shared/Ext/Module.bsl', moduleText);
+      await writeCompareBytes(source, 'CommonModules/Ext_Shared/Ext/Module.bsl', moduleText);
+
+      const compare = await openCompare(tempRoot, target, source);
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('CommonModule'),
+        );
+        assert.ok(module, 'a paired CommonModule must be parsed even when owner and file snapshots are equal');
+        assert.strictEqual(module!.status, 'equal');
+        const routine = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Same');
+        assert.ok(routine, 'the equal routine must remain visible in the deep projection');
+        assert.strictEqual(routine!.status, 'equal');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('keeps common CF owners out of the base proof for own/own CFE modules', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const base = path.join(tempRoot, 'base-cf');
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'CommonModule', name: 'Ext_Shared', uuid: UUID.commonModule, belonging: 'Own',
+      };
+      await writeDesignerConfiguration(base, { name: 'Shared configuration', objects: [owner] });
+      await writeDesignerConfiguration(target, { name: 'Shared configuration', purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeDesignerConfiguration(source, { name: 'Shared configuration', purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      const relativePath = 'CommonModules/Ext_Shared/Ext/Module.bsl';
+      await writeCompareBytes(base, relativePath, 'Procedure Existing()\n  BaseImplementation = 1;\nEndProcedure\n');
+      await writeCompareBytes(target, relativePath, 'Procedure Existing()\n  If A Then\n    A = 1;\n  EndIf;\nEndProcedure\n');
+      await writeCompareBytes(source, relativePath, 'Procedure Existing()\n  If A Then\n    A = 1;\n  EndIf;\n  Try\n    SourceValue = 2;\n  Except\n    SourceValue = 0;\n  EndTry;\nEndProcedure\nProcedure SourceOnly()\nEndProcedure\n');
+      const [targetRoot, incomingRoot, baseRoot] = await Promise.all([
+        indexExtensionMetadataRoot({ rootPath: target, sourceId: 'left-cfe', side: 'left' }),
+        indexExtensionMetadataRoot({ rootPath: source, sourceId: 'right-cfe', side: 'right' }),
+        indexExtensionMetadataRoot({ rootPath: base, sourceId: 'base-cf', side: 'left' }),
+      ]);
+      const targetOwner = targetRoot.objects[0];
+      const sourceOwner = incomingRoot.objects[0];
+      assert.ok(targetOwner && sourceOwner, 'both own CommonModule descriptors must be indexed');
+      let traversals = 0;
+      Object.defineProperty(baseRoot, 'objects', { value: new Proxy(baseRoot.objects, {
+        get(objects, property, receiver) {
+          if (property === Symbol.iterator || property === 'filter') {traversals += 1;}
+          return Reflect.get(objects, property, receiver) as unknown;
+        },
+      }) });
+      const row: ExtensionTransferRow = {
+        id: 'own-common-module', qualifiedName: 'CommonModule.Ext_Shared', status: 'changed',
+        target: targetOwner, incoming: sourceOwner, targetRoot, incomingRoot,
+        targetBase: baseRoot, incomingBase: baseRoot, action: 'full-copy', mergeable: true,
+      };
+      const projection = await projectExtensionStandardBslModules({
+        row, targetRoot, incomingRoot, rightSnapshotId: 'right-snapshot',
+        baseOwnerLookup: createExtensionBslBaseOwnerLookupContext(),
+      });
+      assert.strictEqual(traversals, 0, 'own/own CFE comparison never indexes matching CF owner UUIDs');
+      const module = projection.nodes[0];
+      const existing = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Existing');
+      assert.ok(existing?.mergeable, 'the target CFE module remains the logical merge baseline');
+      const witnesses = projection.moduleSnapshots[0]?.sourceWitnesses ?? [];
+      assert.ok(witnesses.some((witness) => witness.sourceId === 'left-cfe' && witness.relativePath === 'Configuration.xml'));
+      assert.ok(witnesses.some((witness) => witness.sourceId === 'right-cfe' && witness.relativePath === 'Configuration.xml'));
+      assert.ok(witnesses.every((witness) => witness.sourceId !== 'base-cf'),
+        'own/own module candidates carry CFE roots and owner/module witnesses, without unrelated CF base witnesses');
+    });
+  });
+  test('deep-parses paired identity conflicts for read-only diff without creating candidates', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const cases = [
+        {
+          name: 'same qualified name with different own UUIDs',
+          target: { type: 'Catalog', name: 'Products', uuid: UUID.catalog, belonging: 'Own' } as ExtensionCompareObjectFixture,
+          source: { type: 'Catalog', name: 'Products', uuid: UUID.secondCatalog, belonging: 'Own' } as ExtensionCompareObjectFixture,
+        },
+        {
+          name: 'own target and adopted source',
+          target: { type: 'Catalog', name: 'Products', uuid: UUID.catalog, belonging: 'Own' } as ExtensionCompareObjectFixture,
+          source: { type: 'Catalog', name: 'Products', uuid: UUID.secondCatalog, belonging: 'Adopted', anchorUuid: UUID.catalogOther } as ExtensionCompareObjectFixture,
+        },
+        {
+          name: 'adopted target and own source',
+          target: { type: 'Catalog', name: 'Products', uuid: UUID.catalogLocal, belonging: 'Adopted', anchorUuid: UUID.catalog } as ExtensionCompareObjectFixture,
+          source: { type: 'Catalog', name: 'Products', uuid: UUID.secondCatalog, belonging: 'Own' } as ExtensionCompareObjectFixture,
+        },
+      ] as const;
+      for (const item of cases) {
+        const caseRoot = path.join(tempRoot, item.name.replace(/ /gu, '-'));
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        await writeDesignerConfiguration(target, { purpose: 'Customization', objects: [item.target] });
+        await writeDesignerConfiguration(source, { purpose: 'Customization', objects: [item.source] });
+        const moduleText = 'Procedure SharedRoutine()\n  Value = 1;\nEndProcedure\n';
+        await writeCompareBytes(target, 'Catalogs/Products/Ext/ObjectModule.bsl', moduleText);
+        await writeCompareBytes(source, 'Catalogs/Products/Ext/ObjectModule.bsl', moduleText);
+
+        const compare = await openCompare(tempRoot, target, source);
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) =>
+            node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+          );
+          const routine = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'SharedRoutine');
+          assert.ok(module && routine, `${item.name}: paired BSL files must still be deeply compared`);
+          assert.strictEqual(routine!.status, 'equal');
+          assert.strictEqual(routine!.mergeable, false, `${item.name}: identity proof is required for writes`);
+          assert.strictEqual(module!.mergeable, false);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('merges a safe logical routine insertion with an independent source routine while retaining target-only routines', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const object: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own',
+      };
+      const targetText = [
+        'Procedure Existing()', '  If A Then', '    A = 1;', '  EndIf;',
+        '  If B Then', '    B = 1;', '  EndIf;', 'EndProcedure',
+        'Procedure Unsafe()', '  UnsafeValue = 1;', 'EndProcedure',
+        'Procedure TargetOnly()', '  TargetValue = 1;', 'EndProcedure', '',
+      ].join('\n');
+      const sourceText = [
+        'Procedure Existing()', '  If A Then', '    A = 1;', '  EndIf;',
+        '  Try', '    IncomingValue = 2;', '  Except', '    IncomingValue = 0;',
+        '  EndTry;', '  If B Then', '    B = 1;', '  EndIf;', 'EndProcedure',
+        'Procedure Unsafe()', '  UnsafeValue = 2;', 'EndProcedure',
+        'Procedure SourceOnly()', '  SourceValue = 1;', 'EndProcedure', '',
+      ].join('\n');
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeCompareBytes(target, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', targetText);
+      await writeCompareBytes(source, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', sourceText);
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Ext_Products'),
+        );
+        assert.ok(module, 'a paired ObjectModule must expose parsed routine-level choices');
+        const selections = ['Existing', 'SourceOnly'].map((name) => {
+          const node = module!.children.find((item) => item.kind === 'bslRoutine' && item.label === name);
+          assert.ok(node?.mergeable, `${name} should have a safe routine candidate: ${JSON.stringify(node)}`);
+          return node!.id;
+        });
+        const unsafe = module!.children.find((item) => item.kind === 'bslRoutine' && item.label === 'Unsafe');
+        assert.ok(unsafe, 'the changed existing routine should remain visible');
+        assert.strictEqual(unsafe!.mergeable, false, 'changing an existing literal remains manual');
+        assert.match(unsafe!.conflict?.message ?? '', /Изменена существующая логика/u);
+        const preview = await createPreview(compare.result, selections);
+        await execute(compare.result, preview.previewId);
+        const materialized = await readUtf8(target, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl');
+        assert.match(materialized, /IncomingValue = 2;/u);
+        assert.match(materialized, /Procedure SourceOnly\(\)/u);
+        assert.match(materialized, /Procedure TargetOnly\(\)/u,
+          'independent target routine must survive both selected source edits');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('uses the target CFE module as routine base when CF proves only the adopted owner', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const base = path.join(tempRoot, 'base-cf');
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const baseOwner: ExtensionCompareObjectFixture = { type: 'CommonModule', name: 'Shared', uuid: UUID.commonModule };
+      const adopted = (uuid: string): ExtensionCompareObjectFixture => {
+        const fixture: ExtensionCompareObjectFixture = {
+          type: 'CommonModule', name: 'Shared', uuid, belonging: 'Adopted', anchorUuid: UUID.commonModule,
+        };
+        return {
+          ...fixture,
+          descriptorXml: metadataObjectXml(fixture, '2.20').replace('</InternalInfo>',
+            '<xr:PropertyState><xr:Property>Module</xr:Property><xr:State>Extended</xr:State></xr:PropertyState></InternalInfo>'),
+        };
+      };
+      const targetModule = [
+        'Function LocalFeature() Export', '  If A Then', '    A = 1;', '  EndIf;',
+        '  If B Then', '    B = 1;', '  EndIf;', '  Return 336;', 'EndFunction', '',
+        'Procedure TargetOnly()', '  TargetValue = 1;', 'EndProcedure', '',
+      ].join('\n');
+      const sourceModule = [
+        'Function LocalFeature() Export', '  If A Then', '    A = 1;', '  EndIf;',
+        '  Try', '    LocalValue = 336;', '  Except', '    LocalValue = 0;', '  EndTry;',
+        '  If B Then', '    B = 1;', '  EndIf;', '  Return 336;', 'EndFunction', '',
+        '&После("BaseHook")', 'Procedure AddedAfter()', '  LocalValue = 1;', 'EndProcedure', '',
+      ].join('\n');
+      const baseScenarios = [
+        {
+          name: 'base method absent by CFE routine name',
+          baseModule: [
+            'Procedure Before()', '  BaseValue = -1;', 'EndProcedure',
+            'Procedure BaseHook()', '  BaseValue = 1;', 'EndProcedure',
+            'Procedure After()', '  BaseValue = 2;', 'EndProcedure', '',
+          ].join('\n'),
+        },
+        {
+          name: 'same-named CF routine is unrelated',
+          baseModule: [
+            'Procedure Before()', '  BaseValue = -1;', 'EndProcedure',
+            'Function LocalFeature() Export', '  Return -1;', 'EndFunction',
+            'Procedure BaseHook()', '  BaseValue = 1;', 'EndProcedure',
+            'Procedure After()', '  BaseValue = 2;', 'EndProcedure', '',
+          ].join('\n'),
+        },
+      ] as const;
+
+      for (const scenario of baseScenarios) {
+        const caseRoot = path.join(tempRoot, scenario.name.replace(/ /gu, '-'));
+        const baseRoot = path.join(caseRoot, 'base-cf');
+        const targetRoot = path.join(caseRoot, 'target-cfe');
+        const sourceRoot = path.join(caseRoot, 'source-cfe');
+        await writeDesignerConfiguration(baseRoot, { name: 'Shared', objects: [baseOwner] });
+        await writeDesignerConfiguration(targetRoot, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.commonModuleLocal)] });
+        await writeDesignerConfiguration(sourceRoot, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.catalogOther)] });
+        const modulePath = 'CommonModules/Shared/Ext/Module.bsl';
+        await writeCompareBytes(baseRoot, modulePath, scenario.baseModule);
+        await writeCompareBytes(targetRoot, modulePath, targetModule);
+        await writeCompareBytes(sourceRoot, modulePath, sourceModule);
+
+        const compare = await openCompare(tempRoot, targetRoot, sourceRoot, {
+          withRuntime: true,
+          extensionBaseRoots: { left: baseRoot, right: baseRoot },
+        });
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) =>
+            node.kind === 'bslModule' && node.id.includes('CommonModule.Shared'),
+          );
+          assert.ok(module, `${scenario.name}: paired adopted module must be projected`);
+          const localFeature = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'LocalFeature');
+          const targetOnly = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'TargetOnly');
+          const addedAfter = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'AddedAfter');
+          assert.ok(localFeature?.mergeable,
+            `${scenario.name}: a safe insertion in a CFE-local routine must use the target CFE routine as its base: ${JSON.stringify(localFeature)}`);
+          assert.strictEqual(targetOnly?.mergeable, false, 'an unselected target-only routine remains manual and retained');
+          assert.ok(addedAfter?.mergeable, 'the independent interceptor still proves its real inherited CF method');
+
+          const targetDescriptorBefore = await fs.readFile(path.join(targetRoot, 'CommonModules/Shared.xml'));
+          const preview = await createPreview(compare.result, [localFeature!.id, addedAfter!.id]);
+          await execute(compare.result, preview.previewId);
+          const output = await readUtf8(targetRoot, modulePath);
+          assert.match(output, /Try[\s\S]*LocalValue = 336;[\s\S]*Return 336;/u);
+          assert.match(output, /Procedure TargetOnly\(\)/u, 'the target-only procedure is preserved');
+          assert.match(output, /&После\("BaseHook"\)\s*Procedure AddedAfter\(\)/u);
+          assert.deepStrictEqual(await fs.readFile(path.join(targetRoot, 'CommonModules/Shared.xml')), targetDescriptorBefore,
+            'the adopted target UUID, anchor, and Extended state remain byte-identical');
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  for (const lineEnding of [
+    { name: 'LF', value: '\n' },
+    { name: 'CRLF', value: '\r\n' },
+    { name: 'CR', value: '\r' },
+  ]) {
+    for (const withBom of [false, true]) {
+      test(`keeps paired CFE routine candidates valid with ${lineEnding.name}${withBom ? ' and BOM' : ''}`, async () => {
+        await withTempRoot((tempRoot) => runCfePairedRoutineEolScenario(tempRoot, lineEnding.value, withBom));
+      });
+    }
+  }
+
+  test('blocks a real target byte change after CFE routine comparison', async () => {
+    await withTempRoot((tempRoot) => runCfePairedRoutineEolScenario(tempRoot, '\n', false, true));
+  });
+
+  test('copies an unpaired standard module as exact bytes without requiring routine parsing', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const object: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own',
+      };
+      const rawBytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('Процедура Broken(\n', 'utf8')]);
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeCompareBytes(source, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', rawBytes);
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Ext_Products'),
+        );
+        assert.ok(module?.mergeable, 'the source-only module should be selectable as a whole-file copy');
+        assert.strictEqual(module!.children.length, 0, 'an unpaired file must not be passed to the routine parser');
+        const preview = await createPreview(compare.result, [module!.id]);
+        await execute(compare.result, preview.previewId);
+        const written = await fs.readFile(path.join(target, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl'));
+        assert.deepStrictEqual(written, rawBytes, 'whole-file module copy must preserve BOM and invalid source bytes exactly');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('copies an unpaired adopted module with an atomic Extended PropertyState update', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const base = path.join(tempRoot, 'base-cf');
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const baseObject: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Products', uuid: UUID.catalog };
+      const targetObject: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Products', uuid: UUID.catalogLocal, belonging: 'Adopted', anchorUuid: UUID.catalog,
+      };
+      const sourceObject: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Products', uuid: UUID.secondCatalog, belonging: 'Adopted', anchorUuid: UUID.catalog,
+      };
+      const moduleBytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('Procedure NewRoutine()\r\n  Value = 7;\r\nEndProcedure\r\n', 'utf8')]);
+      await writeDesignerConfiguration(base, { name: 'Shared', objects: [baseObject] });
+      await writeDesignerConfiguration(target, { name: 'Shared', purpose: 'Customization', objects: [targetObject] });
+      await writeDesignerConfiguration(source, { name: 'Shared', purpose: 'Customization', objects: [sourceObject] });
+      await writeCompareBytes(source, 'Catalogs/Products/Ext/ObjectModule.bsl', moduleBytes);
+      const sourceDescriptorBefore = await fs.readFile(path.join(source, 'Catalogs/Products.xml'));
+
+      const compare = await openCompare(tempRoot, target, source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: base, right: base },
+      });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+        );
+        assert.ok(module?.mergeable, 'a source-only adopted module is active when its file exists even without an Extended marker');
+        assert.strictEqual(module!.children.length, 0, 'unpaired adopted modules stay module-only');
+        const preview = await createPreview(compare.result, [module!.id]);
+        assert.strictEqual(preview.items.length, 2, 'module and target PropertyState are one preview transaction');
+        await execute(compare.result, preview.previewId);
+
+        const copied = await fs.readFile(path.join(target, 'Catalogs/Products/Ext/ObjectModule.bsl'));
+        assert.deepStrictEqual(copied, moduleBytes, 'module bytes, including BOM and CRLF, are copied exactly');
+        assert.deepStrictEqual(await fs.readFile(path.join(source, 'Catalogs/Products.xml')), sourceDescriptorBefore,
+          'the source owner descriptor is never rewritten');
+        const descriptor = await readUtf8(target, 'Catalogs/Products.xml');
+        assert.match(descriptor, new RegExp(`<Catalog uuid="${UUID.catalogLocal}"`, 'u'));
+        assert.match(descriptor, new RegExp(`<ExtendedConfigurationObject>${UUID.catalog}</ExtendedConfigurationObject>`, 'u'));
+        const descriptorRoot = parseXmlDocument(descriptor).root;
+        const descriptorObject = elementChildren(descriptorRoot).find((element) => element.localName === 'Catalog');
+        const internalInfo = descriptorObject && elementChildren(descriptorObject).find((element) => element.localName === 'InternalInfo');
+        const propertyState = internalInfo && elementChildren(internalInfo).find((element) => element.localName === 'PropertyState');
+        assert.ok(propertyState, 'target owner gains one module PropertyState');
+        const property = elementChildren(propertyState).find((element) => element.localName === 'Property');
+        const state = elementChildren(propertyState).find((element) => element.localName === 'State');
+        assert.strictEqual(property && textContent(property), 'ObjectModule');
+        assert.strictEqual(state && textContent(state), 'Extended');
+        assert.doesNotMatch(descriptor, new RegExp(UUID.secondCatalog, 'u'), 'source local UUID never replaces target identity');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('keeps ChangeAndValidate proof-gated for routine and whole-owner selection', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const object: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own',
+      };
+      const targetText = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n';
+      const sourceText = [
+        'Procedure Existing()', '  Value = 1;', 'EndProcedure', '',
+        '&ИзменениеИКонтроль("Commit")', 'Procedure CheckCommit()', '  Value = 2;', 'EndProcedure', '',
+      ].join('\n');
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeCompareBytes(target, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', targetText);
+      await writeCompareBytes(source, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', sourceText);
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Ext_Products'),
+        );
+        const check = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'CheckCommit');
+        assert.ok(check, 'ChangeAndValidate must still be represented for review');
+        assert.strictEqual(check!.mergeable, false);
+        assert.match(check!.mergeState?.reason ?? '', /доказательства базового BSL-модуля/u);
+        const ownerId = mergeableTransferRowIds(compare.result)[0];
+        assert.ok(ownerId, 'ordinary whole-owner route remains visible');
+        const wholeOwner = await compare.result.workspace.createPreviewForNodeIds([ownerId]);
+        assert.strictEqual(wholeOwner.ok, false, 'whole-owner transfer retains the global C&V preflight');
+        if (!wholeOwner.ok) {
+          assert.ok(wholeOwner.diagnostics.some((item) => item.suggestedAction?.includes('доказательства базового BSL-модуля')));
+        }
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('detects unpaired C&V in LF, CRLF and CR files while ignoring string and comment lookalikes', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const lineEndings = [
+        { name: 'lf', value: '\n' },
+        { name: 'crlf', value: '\r\n' },
+        { name: 'cr', value: '\r' },
+      ] as const;
+      for (const lineEnding of lineEndings) {
+        for (const hasRealDecorator of [true, false]) {
+          const caseRoot = path.join(tempRoot, `${lineEnding.name}-${hasRealDecorator ? 'real' : 'fake'}`);
+          const target = path.join(caseRoot, 'target-cfe');
+          const source = path.join(caseRoot, 'source-cfe');
+          const owner = (comment: string): ExtensionCompareObjectFixture => ({
+            type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own',
+            propertiesXml: `<Comment>${comment}</Comment>`,
+          });
+          await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner('target')] });
+          await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner('source')] });
+          const eol = lineEnding.value;
+          const sourceText = hasRealDecorator
+            ? [
+              'Procedure Existing()', '  Value = 1;', 'EndProcedure',
+              '// C&V follows an ordinary routine and line comment',
+              '&ИзменениеИКонтроль("Commit")', 'Procedure CheckCommit()', '  Value = 2;', 'EndProcedure', '',
+            ].join(eol)
+            : [
+              'Procedure Existing()', '  Value = "&ИзменениеИКонтроль(""Fake"")";', 'EndProcedure',
+              '// &ИзменениеИКонтроль("Comment")', '',
+            ].join(eol);
+          await writeCompareBytes(source, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', Buffer.from(sourceText, 'utf8'));
+
+          const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+          try {
+            const module = collectNodes(compare.result.projection.root).find((node) =>
+              node.kind === 'bslModule' && node.id.includes('Catalog.Ext_Products'),
+            );
+            assert.ok(module, `${lineEnding.name}: unpaired module remains visible`);
+            assert.strictEqual(module!.children.length, 0, `${lineEnding.name}: unpaired bytes must not invoke the routine parser`);
+            assert.strictEqual(module!.mergeable, !hasRealDecorator,
+              `${lineEnding.name}/${hasRealDecorator ? 'real C&V' : 'fake text'} must have the expected module-only gate`);
+            const ownerId = mergeableTransferRowIds(compare.result).find((id) => id.includes('Catalog.Ext_Products'));
+            assert.ok(ownerId, `${lineEnding.name}: the full-owner route remains available for preflight`);
+            const wholeOwner = await compare.result.workspace.createPreviewForNodeIds([ownerId!]);
+            assert.strictEqual(wholeOwner.ok, !hasRealDecorator,
+              `${lineEnding.name}/${hasRealDecorator ? 'real C&V' : 'fake text'} must have the expected whole-owner gate`);
+            if (hasRealDecorator && !wholeOwner.ok) {
+              assert.ok(wholeOwner.diagnostics.some((item) => item.suggestedAction?.includes('доказательства базового BSL-модуля')));
+            }
+          } finally {
+            await compare.dispose();
+          }
+        }
+      }
+    });
+  });
+
+  test('blocks malformed, duplicate, and foreign explicit PropertyState for an adopted module', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const states = [
+        {
+          name: 'source-foreign', side: 'source' as const,
+          xml: '<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>Notify</xr:State></xr:PropertyState>',
+          reason: /состояние, отличное от Extended|PropertyState/u,
+        },
+        {
+          name: 'source-duplicate', side: 'source' as const,
+          xml: '<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>Extended</xr:State></xr:PropertyState>'
+            + '<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>Extended</xr:State></xr:PropertyState>',
+          reason: /PropertyState/u,
+        },
+        {
+          name: 'target-malformed', side: 'target' as const,
+          xml: '<xr:PropertyState><xr:Property>ObjectModule</xr:Property></xr:PropertyState>',
+          reason: /PropertyState/u,
+        },
+      ];
+      const baseObject: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Products', uuid: UUID.catalog };
+      const adopted = (uuid: string, stateXml?: string): ExtensionCompareObjectFixture => {
+        const fixture: ExtensionCompareObjectFixture = {
+          type: 'Catalog', name: 'Products', uuid, belonging: 'Adopted', anchorUuid: UUID.catalog,
+        };
+        return stateXml ? {
+          ...fixture,
+          descriptorXml: metadataObjectXml(fixture, '2.20').replace('</InternalInfo>', `${stateXml}</InternalInfo>`),
+        } : fixture;
+      };
+
+      for (const testCase of states) {
+        const caseRoot = path.join(tempRoot, testCase.name);
+        const base = path.join(caseRoot, 'base-cf');
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        const targetObject = adopted(UUID.catalogLocal, testCase.side === 'target' ? testCase.xml : undefined);
+        const sourceObject = adopted(UUID.secondCatalog, testCase.side === 'source' ? testCase.xml : undefined);
+        await writeDesignerConfiguration(base, { name: 'Shared', objects: [baseObject] });
+        await writeDesignerConfiguration(target, { name: 'Shared', purpose: 'Customization', objects: [targetObject] });
+        await writeDesignerConfiguration(source, { name: 'Shared', purpose: 'Customization', objects: [sourceObject] });
+        await writeCompareBytes(source, 'Catalogs/Products/Ext/ObjectModule.bsl', 'Procedure NewRoutine()\nEndProcedure\n');
+
+        const compare = await openCompare(tempRoot, target, source, {
+          extensionBaseRoots: { left: base, right: base },
+        });
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) =>
+            node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+          );
+          assert.ok(module, `${testCase.name}: unpaired module remains visible for diagnosis`);
+          assert.strictEqual(module!.mergeable, false, `${testCase.name}: invalid explicit state must block transfer`);
+          assert.match(module!.mergeState?.reason ?? '', testCase.reason, testCase.name);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('does not auto-add a second adopted interceptor for the same kind and base method', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const base = path.join(tempRoot, 'base-cf');
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const baseObject: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Products', uuid: UUID.catalog };
+      const adopted = (uuid: string): ExtensionCompareObjectFixture => ({
+        type: 'Catalog', name: 'Products', uuid, belonging: 'Adopted', anchorUuid: UUID.catalog,
+      });
+      await writeDesignerConfiguration(base, { name: 'Shared', objects: [baseObject] });
+      await writeDesignerConfiguration(target, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.catalogLocal)] });
+      await writeDesignerConfiguration(source, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.secondCatalog)] });
+      await writeCompareBytes(target, 'Catalogs/Products/Ext/ObjectModule.bsl',
+        '&Перед("Open")\nProcedure ExtA_Before()\n  Value = 1;\nEndProcedure\n');
+      await writeCompareBytes(source, 'Catalogs/Products/Ext/ObjectModule.bsl',
+        '&Перед("Open")\nProcedure ExtB_Before()\n  Value = 1;\nEndProcedure\n');
+
+      const compare = await openCompare(tempRoot, target, source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: base, right: base },
+      });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+        );
+        const incoming = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'ExtB_Before');
+        assert.ok(incoming, 'incoming adopted interceptor remains visible for manual review');
+        assert.strictEqual(incoming!.mergeable, false, 'same target method and decorator kind cannot create a second automatic interceptor');
+        assert.match(incoming!.conflict?.message ?? '', /того же типа для этого базового метода/u);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('blocks ambiguous source, target and bilateral interceptor identities independently', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'CommonModule', name: 'Ext_Shared', uuid: UUID.commonModule, belonging: 'Own',
+      };
+      const eol = '\n';
+      const safeTargetRoutine = [
+        '&Перед("Open")', 'Procedure ExtA_Before()', '  If A Then', '    A = 1;', '  EndIf;', 'EndProcedure',
+      ].join(eol);
+      const ambiguousTargetRoutine = [
+        '&Перед("Open")', 'Procedure ExtB_Before()', '  B = 1;', 'EndProcedure',
+      ].join(eol);
+      const safeIncomingInsertion = [
+        '&Перед("Open")', 'Procedure ExtA_Before()', '  If A Then', '    A = 1;', '  EndIf;',
+        '  Try', '    SourceValue = 2;', '  Except', '    SourceValue = 0;', '  EndTry;', 'EndProcedure',
+      ].join(eol);
+      const duplicateIncomingRoutine = [
+        '&Перед("Open")', 'Procedure ExtB_Before()', '  IncomingValue = 2;', 'EndProcedure',
+      ].join(eol);
+      const independentIncomingRoutine = [
+        '&После("Close")', 'Procedure ExtC_After()', '  IndependentValue = 3;', 'EndProcedure',
+      ].join(eol);
+      const cases = [
+        {
+          name: 'source', targetText: '',
+          sourceText: [
+            '&Перед("Open")', 'Procedure ExtA_Before()', '  A = 1;', 'EndProcedure',
+            duplicateIncomingRoutine, independentIncomingRoutine, '',
+          ].join(eol),
+          blockedRoutines: ['ExtA_Before', 'ExtB_Before'],
+        },
+        {
+          name: 'target', targetText: [safeTargetRoutine, ambiguousTargetRoutine, ''].join(eol),
+          sourceText: [safeIncomingInsertion, independentIncomingRoutine, ''].join(eol),
+          blockedRoutines: ['ExtA_Before'],
+          matchedRoutineMustBeChanged: true,
+        },
+        {
+          name: 'both', targetText: [safeTargetRoutine, ambiguousTargetRoutine, ''].join(eol),
+          sourceText: [safeIncomingInsertion, duplicateIncomingRoutine, independentIncomingRoutine, ''].join(eol),
+          blockedRoutines: ['ExtA_Before', 'ExtB_Before'],
+        },
+        {
+          name: 'target conditional retained handler',
+          targetText: [
+            '#If Client Then', '&Перед("Open")', 'Procedure ExistingConditional()', '  ExistingValue = 1;',
+            'EndProcedure', '#EndIf', '',
+          ].join(eol),
+          sourceText: [duplicateIncomingRoutine, independentIncomingRoutine, ''].join(eol),
+          blockedRoutines: ['ExtB_Before'],
+        },
+      ] as const;
+
+      for (const scenario of cases) {
+        const caseRoot = path.join(tempRoot, scenario.name);
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        await writeCompareBytes(target, 'CommonModules/Ext_Shared/Ext/Module.bsl', scenario.targetText);
+        await writeCompareBytes(source, 'CommonModules/Ext_Shared/Ext/Module.bsl', scenario.sourceText);
+
+        const compare = await openCompare(tempRoot, target, source);
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) =>
+            node.kind === 'bslModule' && node.id.includes('CommonModule'),
+          );
+          assert.ok(module, `${scenario.name}: paired CommonModule remains deeply compared`);
+          for (const name of scenario.blockedRoutines) {
+            const node: CompareTreeNode | undefined = module!.children.find((item) => item.kind === 'bslRoutine' && item.label === name);
+            assert.ok(node, `${scenario.name}/${name} remains visible for manual resolution`);
+            if ('matchedRoutineMustBeChanged' in scenario && scenario.matchedRoutineMustBeChanged && name === 'ExtA_Before') {
+              assert.strictEqual(node!.status, 'changed', 'the target-side ambiguity covers a matched changed routine with a safe source insertion');
+            }
+            assert.strictEqual(node!.mergeable, false, `${scenario.name}/${name} must not auto-select an ambiguous semantic key`);
+            assert.match(node!.conflict?.message ?? '', /перехватчик/u);
+          }
+          const independent = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'ExtC_After');
+          assert.ok(independent?.mergeable, `${scenario.name}: an interceptor for another method stays independently selectable`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('does not logically merge changed interceptor routines from conditional contexts', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'CommonModule', name: 'Ext_Shared', uuid: UUID.commonModule, belonging: 'Own',
+      };
+      const ordinaryRoutine = [
+        '&Перед("Open")', 'Procedure ExtA_Before()', '  If A Then', '    A = 1;', '  EndIf;', 'EndProcedure',
+      ];
+      const incomingRoutine = [
+        '&Перед("Open")', 'Procedure ExtA_Before()', '  If A Then', '    A = 1;', '  EndIf;',
+        '  Try', '    SourceValue = 2;', '  Except', '    SourceValue = 0;', '  EndTry;', 'EndProcedure',
+      ];
+      const cases = [
+        { name: 'same context', targetContext: 'Client', sourceContext: 'Client' },
+        { name: 'changed context', targetContext: 'Server', sourceContext: 'Client' },
+      ] as const;
+
+      for (const scenario of cases) {
+        const caseRoot = path.join(tempRoot, scenario.name.replace(/ /gu, '-'));
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        const targetText = [
+          `#If ${scenario.targetContext} Then`, ...ordinaryRoutine, '#EndIf', '',
+        ].join('\n');
+        const sourceText = [
+          `#If ${scenario.sourceContext} Then`, ...incomingRoutine, '#EndIf', '',
+          'Procedure PlainAdded()', '  Value = 2;', 'EndProcedure', '',
+        ].join('\n');
+        await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        await writeCompareBytes(target, 'CommonModules/Ext_Shared/Ext/Module.bsl', targetText);
+        await writeCompareBytes(source, 'CommonModules/Ext_Shared/Ext/Module.bsl', sourceText);
+
+        const compare = await openCompare(tempRoot, target, source);
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) =>
+            node.kind === 'bslModule' && node.id.includes('CommonModule'),
+          );
+          assert.ok(module, `${scenario.name}: paired module remains compared`);
+          const changed = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'ExtA_Before');
+          const independent = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'PlainAdded');
+          assert.strictEqual(changed?.status, 'changed', `${scenario.name}: logical insertion is a changed matched routine`);
+          assert.strictEqual(changed?.mergeable, false,
+            `${scenario.name}: a changed interceptor inside conditional directives remains manual`);
+          assert.ok(independent?.mergeable, `${scenario.name}: an ordinary routine outside directives remains selectable`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('adds an adopted ordinary routine with symmetric missing base modules and preserves target UUID', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const base = path.join(tempRoot, 'base-cf');
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const baseObject: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Products', uuid: UUID.catalog };
+      const adopted = (uuid: string): ExtensionCompareObjectFixture => {
+        const fixture: ExtensionCompareObjectFixture = {
+          type: 'Catalog', name: 'Products', uuid, belonging: 'Adopted', anchorUuid: UUID.catalog,
+        };
+        return {
+          ...fixture,
+          descriptorXml: metadataObjectXml(fixture, '2.20').replace('</InternalInfo>',
+            '<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>Extended</xr:State></xr:PropertyState></InternalInfo>'),
+        };
+      };
+      await writeDesignerConfiguration(base, { name: 'Shared', objects: [baseObject] });
+      await writeDesignerConfiguration(target, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.catalogLocal)] });
+      await writeDesignerConfiguration(source, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.secondCatalog)] });
+      await writeCompareBytes(target, 'Catalogs/Products/Ext/ObjectModule.bsl',
+        'Procedure TargetOnly()\n  Value = 1;\nEndProcedure\n');
+      await writeCompareBytes(source, 'Catalogs/Products/Ext/ObjectModule.bsl',
+        'Procedure SourceAdded()\n  Value = 2;\nEndProcedure\n');
+
+      const compare = await openCompare(tempRoot, target, source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: base, right: base },
+      });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+        );
+        const targetDescriptorBefore = await fs.readFile(path.join(target, 'Catalogs/Products.xml'));
+        const sourceRoutine = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'SourceAdded');
+        assert.ok(sourceRoutine?.mergeable,
+          `ordinary source routine is allowed when both common-base module files are missing: ${JSON.stringify({ moduleConflict: module?.conflict, moduleState: module?.mergeState, routineConflict: sourceRoutine?.conflict, routineState: sourceRoutine?.mergeState })}`);
+
+        const oneSidedBase = path.join(tempRoot, 'base-with-module');
+        await fs.cp(base, oneSidedBase, { recursive: true, errorOnExist: true, force: false });
+        await writeCompareBytes(oneSidedBase, 'Catalogs/Products/Ext/ObjectModule.bsl', 'Procedure BaseOnly()\nEndProcedure\n');
+        const asymmetric = await openCompare(tempRoot, target, source, {
+          extensionBaseRoots: { left: oneSidedBase, right: base },
+        });
+        try {
+          const asymmetricModule = collectNodes(asymmetric.result.projection.root).find((node) =>
+            node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+          );
+          const asymmetricRoutine = asymmetricModule?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'SourceAdded');
+          assert.strictEqual(asymmetricRoutine?.mergeable, false,
+            'one base module present and the other missing is not a symmetric missing-file proof');
+          assert.match(asymmetricRoutine?.mergeState?.reason ?? '', /только в одной версии общей base/u);
+        } finally {
+          await asymmetric.dispose();
+        }
+
+        const preview = await createPreview(compare.result, [sourceRoutine!.id]);
+        await execute(compare.result, preview.previewId);
+
+        const output = await readUtf8(target, 'Catalogs/Products/Ext/ObjectModule.bsl');
+        assert.match(output, /Procedure SourceAdded\(\)/u);
+        assert.match(output, /Procedure TargetOnly\(\)/u);
+        const descriptor = await readUtf8(target, 'Catalogs/Products.xml');
+        assert.match(descriptor, new RegExp(`<Catalog uuid="${UUID.catalogLocal}"`, 'u'));
+        assert.deepStrictEqual(await fs.readFile(path.join(target, 'Catalogs/Products.xml')), targetDescriptorBefore,
+          'a paired module with existing Extended state leaves target owner XML byte-identical');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('rejects stale CFE BSL root, owner, base-module, source-module and target-module witnesses at both stages', async function (this: Mocha.Context) {
+    this.timeout(180000);
+    await withTempRoot(async (tempRoot) => {
+      const driftKinds = ['root', 'owner', 'baseModule', 'sourceModule', 'targetModule'] as const;
+      for (const stage of ['beforePreview', 'afterApproval'] as const) {
+        for (const drift of driftKinds) {
+          const caseRoot = path.join(tempRoot, `${stage}-${drift}`);
+          const base = path.join(caseRoot, 'base-cf');
+          const target = path.join(caseRoot, 'target-cfe');
+          const source = path.join(caseRoot, 'source-cfe');
+          const baseObject: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Products', uuid: UUID.catalog };
+          const adopted = (uuid: string): ExtensionCompareObjectFixture => {
+            const fixture: ExtensionCompareObjectFixture = {
+              type: 'Catalog', name: 'Products', uuid, belonging: 'Adopted', anchorUuid: UUID.catalog,
+            };
+            return {
+              ...fixture,
+              descriptorXml: metadataObjectXml(fixture, '2.20').replace('</InternalInfo>',
+                '<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>Extended</xr:State></xr:PropertyState></InternalInfo>'),
+            };
+          };
+          await writeDesignerConfiguration(base, { name: 'Shared', objects: [baseObject] });
+          await writeDesignerConfiguration(target, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.catalogLocal)] });
+          await writeDesignerConfiguration(source, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.secondCatalog)] });
+          await writeCompareBytes(base, 'Catalogs/Products/Ext/ObjectModule.bsl', 'Procedure BaseRoutine()\nEndProcedure\n');
+          await writeCompareBytes(target, 'Catalogs/Products/Ext/ObjectModule.bsl', 'Procedure TargetOnly()\nEndProcedure\n');
+          await writeCompareBytes(source, 'Catalogs/Products/Ext/ObjectModule.bsl', 'Procedure SourceAdded()\nEndProcedure\n');
+
+          const compare = await openCompare(tempRoot, target, source, {
+            withRuntime: true,
+            extensionBaseRoots: { left: base, right: base },
+          });
+          try {
+            const module = collectNodes(compare.result.projection.root).find((node) =>
+              node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+            );
+            const routine = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'SourceAdded');
+            assert.ok(routine?.mergeable, `${drift}/${stage} fixture must produce a routine candidate`);
+
+            let previewId: string | undefined;
+            if (stage === 'afterApproval') {
+              const preview = await createPreview(compare.result, [routine!.id]);
+              previewId = preview.previewId;
+              const approved = compare.result.workspace.approvePreview(previewId);
+              assert.strictEqual(approved.ok, true, `${drift} preview should approve before the induced drift`);
+            }
+            const relativePath = drift === 'root' ? 'Configuration.xml'
+              : drift === 'owner' ? 'Catalogs/Products.xml'
+                : 'Catalogs/Products/Ext/ObjectModule.bsl';
+            const rootPath = drift === 'baseModule' ? base
+              : drift === 'sourceModule' ? source
+                : target;
+            const previous = await readUtf8(rootPath, relativePath);
+            await writeCompareBytes(rootPath, relativePath, `${previous}\n`);
+
+            if (stage === 'beforePreview') {
+              const created = await compare.result.workspace.createPreviewForNodeIds([routine!.id]);
+              assert.strictEqual(created.ok, false, `${drift} drift before preview must invalidate the candidate`);
+            } else {
+              const executed = await compare.result.workspace.executeApprovedPreview(previewId!);
+              assert.strictEqual(executed.ok, false, `${drift} drift after approval must invalidate execution`);
+            }
+          } finally {
+            await compare.dispose();
+          }
+        }
+      }
+    });
+  });
+
+  test('keeps decorator and procedure atomic, blocks conditional additions, and ignores fake decorator text', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const object: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own',
+      };
+      const targetText = ['Procedure Existing()', '  Value = 1;', 'EndProcedure', ''].join('\n');
+      const sourceText = [
+        '// &Перед("FakeComment")',
+        'Procedure Existing()', '  Value = 1;', 'EndProcedure', '',
+        'Procedure PlainAdded()', '  Value = "&После(""FakeString"")";', 'EndProcedure', '',
+        '&Перед("Commit")', '// &После("FakeBetween")',
+        'Procedure DecoratedAdded()', '  Value = 2;', 'EndProcedure', '',
+        '&После("Commit")', 'Procedure AfterAdded()', '  Value = 4;', 'EndProcedure', '',
+        '&Вместо("Commit")', 'Procedure InsteadAdded()', '  Value = 5;', 'EndProcedure', '',
+        '#If Client Then', '&После("Commit")',
+        'Procedure ConditionalAdded()', '  Value = 3;', 'EndProcedure', '#EndIf', '',
+      ].join('\n');
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeCompareBytes(target, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', targetText);
+      await writeCompareBytes(source, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', sourceText);
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Ext_Products'),
+        );
+        assert.ok(module, 'paired ObjectModule should expose all routine choices');
+        const plain = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'PlainAdded');
+        const decorated = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'DecoratedAdded');
+        const after = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'AfterAdded');
+        const instead = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'InsteadAdded');
+        const conditional = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'ConditionalAdded');
+        assert.ok(plain?.mergeable, 'ordinary independent procedure remains selectable');
+        assert.ok(decorated?.mergeable && after?.mergeable && instead?.mergeable,
+          `Before, After, and Instead decorators are selected with their procedures as atomic ranges: ${JSON.stringify({
+            decorated: { mergeable: decorated?.mergeable, conflict: decorated?.conflict },
+            after: { mergeable: after?.mergeable, conflict: after?.conflict },
+            instead: { mergeable: instead?.mergeable, conflict: instead?.conflict },
+          })}`);
+        assert.strictEqual(conditional?.mergeable, false, 'conditional routine cannot be copied without its wrapper');
+
+        const preview = await createPreview(compare.result, [plain!.id, decorated!.id, after!.id, instead!.id]);
+        await execute(compare.result, preview.previewId);
+        const materialized = await readUtf8(target, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl');
+        assert.match(materialized, /&Перед\("Commit"\)\s*\/\/ &После\("FakeBetween"\)\s*Procedure DecoratedAdded\(\)/u);
+        assert.match(materialized, /&После\("Commit"\)\s*Procedure AfterAdded\(\)/u);
+        assert.match(materialized, /&Вместо\("Commit"\)\s*Procedure InsteadAdded\(\)/u);
+        assert.match(materialized, /Value = "&После\(""FakeString""\)";/u,
+          'string text remains part of the selected routine body');
+        assert.match(materialized, /\/\/ &После\("FakeBetween"\)/u,
+          'the intervening comment remains inside the copied decorator/procedure envelope');
+        assert.doesNotMatch(materialized, /FakeComment/u,
+          'a comment before an existing procedure is not treated as a new decorator range');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
   test('unsupported CFE markers, markerless manifest-known roots and unknown formats never fall back to CF merge', async () => {
     await withTempRoot(async (tempRoot) => {
       const cases: Array<{
@@ -3507,6 +4453,106 @@ interface OpenCompareOptions extends Pick<ConfigurationCompareInput, 'extensionB
 interface OpenCompareHandle {
   result: ConfigurationCompareResult;
   dispose(): Promise<void>;
+}
+
+async function runCfePairedRoutineEolScenario(
+  tempRoot: string,
+  eol: string,
+  withBom: boolean,
+  mutateTargetAfterCompare = false,
+): Promise<void> {
+  const baseRoot = path.join(tempRoot, 'base-cf');
+  const targetRoot = path.join(tempRoot, 'target-cfe');
+  const sourceRoot = path.join(tempRoot, 'source-cfe');
+  const baseOwner: ExtensionCompareObjectFixture = { type: 'CommonModule', name: 'Shared', uuid: UUID.commonModule };
+  const adopted = (uuid: string): ExtensionCompareObjectFixture => {
+    const fixture: ExtensionCompareObjectFixture = {
+      type: 'CommonModule', name: 'Shared', uuid, belonging: 'Adopted', anchorUuid: UUID.commonModule,
+    };
+    return {
+      ...fixture,
+      descriptorXml: metadataObjectXml(fixture, '2.20').replace('</InternalInfo>',
+        '<xr:PropertyState><xr:Property>Module</xr:Property><xr:State>Extended</xr:State></xr:PropertyState></InternalInfo>'),
+    };
+  };
+  const targetText = [
+    'Function LocalFeature() Export', '  If A Then', '    A = 1;', '  EndIf;',
+    '  If B Then', '    B = 1;', '  EndIf;', '  Return 336;', 'EndFunction', '',
+    'Procedure TargetOnly()', '  TargetValue = 1;', 'EndProcedure', '',
+  ].join('\n');
+  const sourceText = [
+    'Function LocalFeature() Export', '  If A Then', '    A = 1;', '  EndIf;',
+    '  Try', '    LocalValue = 336;', '  Except', '    LocalValue = 0;', '  EndTry;',
+    '  If B Then', '    B = 1;', '  EndIf;', '  Return 336;', 'EndFunction', '',
+    '&После("BaseHook")', '// attached interceptor comment', 'Procedure AddedAfter()', '  LocalValue = 1;', 'EndProcedure', '',
+  ].join('\n');
+  const baseText = [
+    'Procedure BaseHook() Export', '  BaseValue = 1;', 'EndProcedure', '',
+  ].join('\n');
+  const toBytes = (source: string): Buffer => {
+    const encoded = Buffer.from(source.replace(/\n/gu, eol), 'utf8');
+    return withBom ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), encoded]) : encoded;
+  };
+  const modulePath = 'CommonModules/Shared/Ext/Module.bsl';
+  await writeDesignerConfiguration(baseRoot, { name: 'Shared', objects: [baseOwner] });
+  await writeDesignerConfiguration(targetRoot, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.commonModuleLocal)] });
+  await writeDesignerConfiguration(sourceRoot, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.catalogOther)] });
+  await writeCompareBytes(baseRoot, modulePath, toBytes(baseText));
+  await writeCompareBytes(targetRoot, modulePath, toBytes(targetText));
+  await writeCompareBytes(sourceRoot, modulePath, toBytes(sourceText));
+
+  const compare = await openCompare(tempRoot, targetRoot, sourceRoot, {
+    withRuntime: true,
+    extensionBaseRoots: { left: baseRoot, right: baseRoot },
+  });
+  try {
+    const module = collectNodes(compare.result.projection.root).find((node) =>
+      node.kind === 'bslModule' && node.id.includes('CommonModule.Shared'),
+    );
+    assert.ok(module, 'paired adopted module must be projected');
+    const localFeature = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'LocalFeature');
+    const targetOnly = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'TargetOnly');
+    const addedAfter = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'AddedAfter');
+    assert.ok(localFeature?.mergeable,
+      `${eol === '\r' ? 'CR' : eol === '\r\n' ? 'CRLF' : 'LF'}${withBom ? '+BOM' : ''}: CFE logical insertion must remain selectable: ${JSON.stringify(localFeature)}`);
+    assert.strictEqual(targetOnly?.mergeable, false, 'target-only routine remains a manual, retained row');
+    assert.ok(addedAfter?.mergeable, 'independent interceptor to the proven inherited method is selectable');
+
+    if (mutateTargetAfterCompare) {
+      await writeCompareBytes(targetRoot, modulePath, toBytes(targetText.replace('A = 1;', 'A = 9;')));
+      const preview = await compare.result.workspace.createPreviewForNodeIds([localFeature!.id, addedAfter!.id]);
+      assert.strictEqual(preview.ok, false, 'a real target byte change after compare must block preview');
+      if (!preview.ok) {
+        assert.ok(preview.diagnostics.some((item) => item.code === 'EXTENSION_BSL_PREVIEW_BLOCKED'
+          && item.suggestedAction?.includes('Целевой BSL-модуль изменился после сравнения')),
+        JSON.stringify(preview.diagnostics));
+      }
+      return;
+    }
+
+    const targetDescriptorBefore = await fs.readFile(path.join(targetRoot, 'CommonModules/Shared.xml'));
+    const preview = await createPreview(compare.result, [localFeature!.id, addedAfter!.id]);
+    await execute(compare.result, preview.previewId);
+    const outputBytes = await fs.readFile(path.join(targetRoot, modulePath));
+    const output = outputBytes.toString('utf8');
+    assert.strictEqual(outputBytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])), withBom, 'BOM state must be preserved.');
+    const withoutCrlf = output.replace(/\r\n/gu, '');
+    if (eol === '\r') {
+      assert.ok(output.includes('\r') && !output.includes('\n'), 'CR-only target line endings must be preserved.');
+    } else if (eol === '\n') {
+      assert.ok(output.includes('\n') && !output.includes('\r'), 'LF target line endings must be preserved.');
+    } else {
+      assert.ok(output.includes('\r\n') && !withoutCrlf.includes('\r') && !withoutCrlf.includes('\n'), 'CRLF target line endings must be preserved.');
+    }
+    assert.match(output, /Try[\s\S]*LocalValue = 336;[\s\S]*Return 336;/u, 'safe logical insertion survives composition');
+    assert.match(output, /Procedure TargetOnly\(\)/u, 'target-only routine is preserved');
+    assert.match(output, /&После\("BaseHook"\)[\s\S]*Procedure AddedAfter\(\)/u, 'independent interceptor is added');
+    assert.match(output, /&После\("BaseHook"\)[\s\S]*\/\/ attached interceptor comment/u, 'comment inside the interceptor envelope is retained atomically');
+    assert.deepStrictEqual(await fs.readFile(path.join(targetRoot, 'CommonModules/Shared.xml')), targetDescriptorBefore,
+      'adopted target UUID, anchor, and Extended state remain unchanged');
+  } finally {
+    await compare.dispose();
+  }
 }
 
 async function openCompare(

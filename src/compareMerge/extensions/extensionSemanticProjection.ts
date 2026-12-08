@@ -52,6 +52,10 @@ import {
 } from './extensionAdoptedTemplateProjectionBinder';
 import { toExtensionSemanticInventory } from './extensionSemanticInventory';
 import { extensionSemanticRowNode } from './extensionSemanticRowProjection';
+import { projectExtensionStandardBslModules } from './extensionBslModules';
+import { createExtensionBslBaseOwnerLookupContext } from './extensionBslBaseOwnerLookup';
+import { appendExtensionBslProjection, createExtensionBslProjectionCollection } from './extensionBslProjectionCollector';
+import type { ExtensionBslModuleSnapshot, ExtensionBslProjection, ExtensionBslWholeModuleSelection } from './extensionBslModuleTypes';
 
 export { pairedXmlSidecars };
 
@@ -76,6 +80,10 @@ export interface ExtensionSemanticProjection {
   readonly linkedDesignerPackages: ReadonlyMap<string, ExtensionLinkedDesignerPackage>;
   readonly linkedRoutineSelections: ReadonlyMap<string, ExtensionLinkedRoutineSelection>;
   readonly linkedFormModules: readonly LinkedFormModuleSnapshot[];
+  readonly extensionBslRoutineSelections: ReadonlyMap<string, ExtensionLinkedRoutineSelection>;
+  readonly extensionBslModuleSelections: ReadonlyMap<string, ExtensionBslWholeModuleSelection>;
+  readonly extensionBslModuleSnapshots: readonly ExtensionBslModuleSnapshot[];
+  readonly extensionBslComparisons: ReadonlyMap<string, import('../bsl/bslModuleComparison').BslModuleComparisonReference>;
   readonly linkedEventDependencies: ReadonlyMap<string, LinkedEventDependency>;
 }
 
@@ -99,6 +107,8 @@ export async function projectExtensionSemanticNodes(
   const linkedRoutineSelections = new Map<string, ExtensionLinkedRoutineSelection>();
   const linkedFormModules: LinkedFormModuleSnapshot[] = [];
   const linkedEventDependencies = new Map<string, LinkedEventDependency>();
+  const extensionBslProjection = createExtensionBslProjectionCollection();
+  const extensionBslBaseOwnerLookup = createExtensionBslBaseOwnerLookupContext();
   const adoptedUuidSnapshot = await createExtensionAdoptedUuidSnapshot({ targetRoot: input.target, incomingRoot: input.incoming });
 
   for (const row of input.rows) {
@@ -166,6 +176,11 @@ export async function projectExtensionSemanticNodes(
       : ordinaryReadonlyReason === undefined;
     const readonlyReason = hasAdoptedProjection ? adoptedReadonlyReason : ordinaryReadonlyReason;
     const childNodes: CompareTreeNode[] = [];
+    const standardBsl: ExtensionBslProjection = await projectExtensionStandardBslModules({
+      row, targetRoot: input.target, incomingRoot: input.incoming, rightSnapshotId: input.rightSnapshotId,
+      baseOwnerLookup: extensionBslBaseOwnerLookup,
+    });
+    childNodes.push(...appendExtensionBslProjection(extensionBslProjection, standardBsl, diagnostics));
     diagnostics.push(...linkedIndex.diagnostics.filter((diagnostic) =>
       !hasAdoptedProjection || !isUnscopedAdoptedTemplatePackageDiagnostic(diagnostic, row.id),
     ));
@@ -463,6 +478,9 @@ export async function projectExtensionSemanticNodes(
         mergeableNodeIds.push(...collectMergeableIds(child));
       }
     }
+    for (const id of standardBsl.mergeableNodeIds) {
+      if (!mergeableNodeIds.includes(id)) {mergeableNodeIds.push(id);}
+    }
   }
 
   const rootPurpose = await projectExtensionRootPurpose({
@@ -485,6 +503,10 @@ export async function projectExtensionSemanticNodes(
     linkedDesignerPackages,
     linkedRoutineSelections,
     linkedFormModules,
+    extensionBslRoutineSelections: extensionBslProjection.routineSelections,
+    extensionBslModuleSelections: extensionBslProjection.moduleSelections,
+    extensionBslModuleSnapshots: extensionBslProjection.moduleSnapshots,
+    extensionBslComparisons: extensionBslProjection.comparisons,
     linkedEventDependencies,
   };
 }

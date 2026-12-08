@@ -63,6 +63,9 @@ export interface ExtensionMaterializerInput {
   readonly linkedDesignerPackages?: ReadonlyMap<string, import('./extensionLinkedDesignerPackages').ExtensionLinkedDesignerPackage>;
   readonly linkedRoutineSelections?: ReadonlyMap<string, import('./extensionLinkedDesignerBsl').ExtensionLinkedRoutineSelection>;
   readonly linkedFormModules?: readonly import('../linkedDesignerTypes').LinkedFormModuleSnapshot[];
+  readonly extensionBslRoutineSelections?: ReadonlyMap<string, import('./extensionLinkedDesignerBsl').ExtensionLinkedRoutineSelection>;
+  readonly extensionBslModuleSelections?: ReadonlyMap<string, import('./extensionBslModuleTypes').ExtensionBslWholeModuleSelection>;
+  readonly extensionBslModuleSnapshots?: readonly import('./extensionBslModuleTypes').ExtensionBslModuleSnapshot[];
   readonly linkedEventDependencies?: ReadonlyMap<string, import('../linkedDesignerTypes').LinkedEventDependency>;
   readonly rootPurposeSelection?: ExtensionRootPurposeSelection;
   readonly cancellation?: import('../compareCancellation').CompareCancellationToken;
