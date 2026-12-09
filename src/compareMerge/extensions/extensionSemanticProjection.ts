@@ -15,7 +15,6 @@ import { captureMergePath } from '../merge/mergeSnapshot';
 import { replaceRootUuid } from './extensionXmlOverlay';
 import type { ExtensionIndexedObject, ExtensionMetadataIndex } from './extensionMetadataIndex';
 import type { ExtensionSemanticSelection, ExtensionTransferRow } from './extensionTransfer';
-import { projectExtensionRootPurpose } from './extensionRootPurpose';
 import { indexExtensionLinkedDesignerPackages, linkedPackageForRegistrationNode, type ExtensionLinkedDesignerPackage } from './extensionLinkedDesignerPackages';
 import { collectExtensionEventDependencies, projectExtensionFormEventHandlers, type ExtensionLinkedRoutineSelection } from './extensionLinkedDesignerBsl';
 import { appendExtensionFormProjectionNodes } from './extensionAdoptedFormProjection';
@@ -57,12 +56,15 @@ import { createExtensionBslBaseOwnerLookupContext } from './extensionBslBaseOwne
 import { appendExtensionBslProjection, createExtensionBslProjectionCollection } from './extensionBslProjectionCollector';
 import type { ExtensionBslModuleSnapshot, ExtensionBslProjection, ExtensionBslWholeModuleSelection } from './extensionBslModuleTypes';
 
-export { pairedXmlSidecars };
+import type { ConfigurationRootPropertiesHostContext } from '../configurationRootPropertiesTypes';
+import { projectExtensionRootContexts } from './extensionRootProjectionContext';
 
+export { pairedXmlSidecars };
 export interface ExtensionSemanticProjectionInput {
   readonly target: ExtensionMetadataIndex;
   readonly incoming: ExtensionMetadataIndex;
   readonly rows: readonly ExtensionTransferRow[];
+  readonly targetBase?: ExtensionMetadataIndex;
   readonly session: CompareSession;
   readonly leftSnapshotId: string;
   readonly rightSnapshotId: string;
@@ -76,6 +78,8 @@ export interface ExtensionSemanticProjection {
   readonly mergeableNodeIds: readonly string[];
   readonly selections: ReadonlyMap<string, ExtensionSemanticSelection>;
   readonly rootPurposeSelection?: import('./extensionTransfer').ExtensionRootPurposeSelection;
+  readonly rootPropertiesNode?: CompareTreeNode;
+  readonly rootProperties?: ConfigurationRootPropertiesHostContext;
   readonly diagnostics: readonly CompareMessage[];
   readonly linkedDesignerPackages: ReadonlyMap<string, ExtensionLinkedDesignerPackage>;
   readonly linkedRoutineSelections: ReadonlyMap<string, ExtensionLinkedRoutineSelection>;
@@ -86,7 +90,6 @@ export interface ExtensionSemanticProjection {
   readonly extensionBslComparisons: ReadonlyMap<string, import('../bsl/bslModuleComparison').BslModuleComparisonReference>;
   readonly linkedEventDependencies: ReadonlyMap<string, LinkedEventDependency>;
 }
-
 const XML_FILES = [
   { kind: 'formXml' as const, fileName: 'form.xml', adapter: formXmlAdapter, label: 'Форма' },
   { kind: 'predefinedXml' as const, fileName: 'predefined.xml', adapter: predefinedXmlAdapter, label: 'Предопределённые данные' },
@@ -483,22 +486,22 @@ export async function projectExtensionSemanticNodes(
     }
   }
 
-  const rootPurpose = await projectExtensionRootPurpose({
-    target: input.target,
-    incoming: input.incoming,
-    session: input.session,
-    globalBlockReason: input.globalBlockReason,
-    cancellation: input.cancellation,
-  });
+  const { rootPurpose, rootProperties: rootPropertiesProjection } = await projectExtensionRootContexts(input);
   throwIfCompareCancelled(input.cancellation);
   diagnostics.push(...rootPurpose.diagnostics);
   if (rootPurpose.node?.mergeable) {mergeableNodeIds.push(rootPurpose.node.id);}
+  diagnostics.push(...rootPropertiesProjection.diagnostics);
+  const rootProperties = rootPropertiesProjection.host;
+  const rootPropertiesNode = rootPropertiesProjection.node;
+  if (rootProperties) {mergeableNodeIds.push(...rootProperties.selectionsByNodeId.keys());}
   return {
     nodes,
     ...(rootPurpose.node ? { rootPurposeNode: rootPurpose.node } : {}),
     mergeableNodeIds,
     selections,
     ...(rootPurpose.selection ? { rootPurposeSelection: rootPurpose.selection } : {}),
+    ...(rootPropertiesNode ? { rootPropertiesNode } : {}),
+    ...(rootProperties ? { rootProperties } : {}),
     diagnostics,
     linkedDesignerPackages,
     linkedRoutineSelections,
@@ -510,7 +513,6 @@ export async function projectExtensionSemanticNodes(
     linkedEventDependencies,
   };
 }
-
 async function capturedSidecar(
   root: ExtensionMetadataIndex,
   file: ExtensionIndexedObject['sidecarFiles'][number],

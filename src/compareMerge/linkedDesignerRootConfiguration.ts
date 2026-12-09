@@ -4,6 +4,8 @@ import { namespaceUriForName } from './adapters/semanticXml/semanticXmlIdentity'
 import { captureMergePath } from './merge/mergeSnapshot';
 import type { LinkedDesignerPackageRecipe, LinkedDesignerRootConfigurationSnapshot } from './linkedDesignerTypes';
 import { parseXmlDocument, elementChildren, textContent } from './xml/xmlDom';
+import { captureConfigurationRootPropertiesFromDom } from './configurationRootPropertiesCapture';
+import type { ConfigurationRootPropertiesSideSnapshot } from './configurationRootPropertiesTypes';
 
 // This is the Designer XML namespace identifier, not a network endpoint.
 export const MDCLASSES_NAMESPACE = 'http://v8.1c.ru/8.3/MDClasses';
@@ -31,8 +33,12 @@ export async function captureRootConfigurationSnapshot(
   }
   const targetContent = Buffer.from(target.contentBase64, 'base64');
   const sourceContent = Buffer.from(source.contentBase64, 'base64');
-  const targetRegistrations = readRootRegistrations(targetContent);
-  const sourceRegistrations = readRootRegistrations(sourceContent);
+  const targetCapture = readRootConfigurationContent(targetContent, {
+    rawHash: target.hash, rootPath: leftRootPath, filePath: path.join(leftRootPath, 'Configuration.xml'), sourceId: 'left-source', side: 'target',
+  });
+  const sourceCapture = readRootConfigurationContent(sourceContent, {
+    rawHash: source.hash, rootPath: rightRootPath, filePath: path.join(rightRootPath, 'Configuration.xml'), sourceId: 'right-source', side: 'source',
+  });
   return {
     targetState,
     sourceState,
@@ -41,10 +47,12 @@ export async function captureRootConfigurationSnapshot(
       targetContent,
       sourceHash: source.hash,
       sourceContent,
-      targetHasRegistrations: targetRegistrations.registrations,
-      sourceHasRegistrations: sourceRegistrations.registrations,
-      targetValid: targetRegistrations.valid,
-      sourceValid: sourceRegistrations.valid,
+      targetHasRegistrations: targetCapture.registrations.registrations,
+      sourceHasRegistrations: sourceCapture.registrations.registrations,
+      targetValid: targetCapture.registrations.valid,
+      sourceValid: sourceCapture.registrations.valid,
+      ...(targetCapture.rootProperties ? { targetRootProperties: targetCapture.rootProperties } : {}),
+      ...(sourceCapture.rootProperties ? { sourceRootProperties: sourceCapture.rootProperties } : {}),
     },
   };
 }
@@ -60,15 +68,22 @@ function rootConfigurationFileState(state: 'file' | 'directory' | 'missing'): Ro
   return state === 'file' ? 'file' : state === 'missing' ? 'missing' : 'unavailable';
 }
 
-function readRootRegistrations(content: Buffer): { valid: boolean; registrations: Set<string> } {
+function readRootConfigurationContent(
+  content: Buffer,
+  identity: { readonly rawHash: string; readonly rootPath: string; readonly filePath: string; readonly sourceId: string; readonly side: 'target' | 'source' },
+): { registrations: { valid: boolean; registrations: Set<string> }; rootProperties?: ConfigurationRootPropertiesSideSnapshot } {
   try {
     const root = parseXmlDocument(content.toString('utf8')).root;
     const childContainer = rootChildObjectsContainer(root);
-    return childContainer.valid
-      ? { valid: true, registrations: collectRootRegistrations(childContainer.element) }
-      : invalidRootRegistrations();
+    const rootProperties = captureConfigurationRootPropertiesFromDom({ ...identity, root, rawContent: content, rootKind: 'cf' });
+    return {
+      registrations: childContainer.valid
+        ? { valid: true, registrations: collectRootRegistrations(childContainer.element) }
+        : invalidRootRegistrations(),
+      rootProperties,
+    };
   } catch {
-    return invalidRootRegistrations();
+    return { registrations: invalidRootRegistrations() };
   }
 }
 

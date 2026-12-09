@@ -192,6 +192,8 @@ export interface LinkedDesignerRootConfigurationSnapshot {
   readonly targetHasRegistrations: ReadonlySet<string>;
   readonly sourceValid: boolean;
   readonly targetValid: boolean;
+  readonly targetRootProperties?: import('./configurationRootPropertiesTypes').ConfigurationRootPropertiesSideSnapshot;
+  readonly sourceRootProperties?: import('./configurationRootPropertiesTypes').ConfigurationRootPropertiesSideSnapshot;
 }
 
 export interface LinkedDesignerCompareIndex {
@@ -242,6 +244,7 @@ export interface LinkedDesignerMaterializerContext {
   readonly wholeObjectCopiesByNodeId?: ReadonlyMap<string, LinkedRootObjectCopyRecipe>;
   readonly fileWritesByNodeId?: ReadonlyMap<string, LinkedDesignerFileWriteMember>;
   readonly rootConfiguration?: LinkedDesignerRootConfigurationSnapshot;
+  readonly rootProperties?: import('./configurationRootPropertiesTypes').ConfigurationRootPropertiesHostContext;
   readonly formModules?: readonly LinkedFormModuleSnapshot[];
   readonly modulesByTargetPath?: ReadonlyMap<string, LinkedFormModuleSnapshot>;
   readonly formXmlSnapshots?: readonly LinkedFormXmlSnapshot[];

@@ -221,6 +221,7 @@ export async function tryBuildExtensionCompareState(
     target: left,
     incoming: right,
     rows: analysis.rows,
+    targetBase,
     session,
     leftSnapshotId,
     rightSnapshotId,
@@ -241,6 +242,7 @@ export async function tryBuildExtensionCompareState(
     linkedBsl.objectNodes,
     rootDiagnostics,
     semanticProjection.rootPurposeNode,
+    semanticProjection.rootPropertiesNode,
     semanticDiagnostics,
     linkedBsl.moduleNodes
   );
@@ -280,6 +282,7 @@ export async function tryBuildExtensionCompareState(
       extensionBslModuleSnapshots: semanticProjection.extensionBslModuleSnapshots,
       linkedEventDependencies: semanticProjection.linkedEventDependencies,
       rootPurposeSelection: semanticProjection.rootPurposeSelection,
+      rootProperties: semanticProjection.rootProperties,
       leftSnapshotId,
       rightSnapshotId,
       cancellation: input.cancellation,
@@ -351,11 +354,17 @@ function buildExtensionProjection(
   objectNodes: readonly CompareTreeNode[],
   diagnostics: readonly { readonly sourceId: string; readonly diagnostic: ExtensionIndexDiagnostic }[],
   rootPurposeNode?: CompareTreeNode,
+  rootPropertiesNode?: CompareTreeNode,
   semanticDiagnostics: readonly CompareMessage[] = [],
   linkedBslModuleNodes: readonly CompareTreeNode[] = [],
 ): CompareTreeProjection {
   const groups: CompareTreeNode[] = [];
-  if (rootPurposeNode) {groups.push(branch('extensionRootProperties', 'Свойства расширения', 'extensionRootPropertyGroup', [rootPurposeNode]));}
+  if (rootPurposeNode || rootPropertiesNode) {
+    groups.push(branch('extensionRootProperties', 'Свойства расширения', 'extensionRootPropertyGroup', [
+      ...(rootPurposeNode ? [rootPurposeNode] : []),
+      ...(rootPropertiesNode ? [rootPropertiesNode] : []),
+    ]));
+  }
   if (objectNodes.length > 0) {groups.push(branch('extensionObjects', 'Объекты', 'extensionObjectGroup', [...objectNodes]));}
   if (linkedBslModuleNodes.length > 0) {groups.push(branch('extensionBslModules', 'BSL modules', 'bslGroup', [...linkedBslModuleNodes]));}
   if (diagnostics.length > 0 || semanticDiagnostics.length > 0) {

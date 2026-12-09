@@ -14,6 +14,12 @@ import { validateElementName } from '../../utils/elementNameValidator';
 import type { CompareSide } from '../domain/compareContracts';
 import { isConfigurationCompareCancelled, throwIfCompareCancelled, type CompareCancellationToken } from '../compareCancellation';
 import type { CompareBuildProgress } from '../compareProgress';
+import {
+  buildCfeRootPropertiesView,
+  createConfigurationRootPropertiesSideSnapshot,
+  type ConfigurationRootPropertiesView,
+} from '../configurationRootPropertiesCapture';
+import type { ConfigurationRootPropertiesSideSnapshot } from '../configurationRootPropertiesTypes';
 
 export type ExtensionRootKind = 'cf' | 'cfe' | 'unknown';
 
@@ -66,6 +72,7 @@ export interface ExtensionMetadataIndex {
   readonly objectBelonging?: string;
   readonly purpose?: string;
   readonly namePrefix?: string;
+  readonly rootProperties?: ConfigurationRootPropertiesSideSnapshot;
   readonly objects: ExtensionIndexedObject[];
   readonly diagnostics: ExtensionIndexDiagnostic[];
   readonly cfeMarkerSeen: boolean;
@@ -95,6 +102,7 @@ interface RootProbe {
   objectBelonging?: string;
   purpose?: string;
   namePrefix?: string;
+  rootPropertiesView?: ConfigurationRootPropertiesView;
   registrations: RootRegistration[];
   diagnostics: ExtensionIndexDiagnostic[];
   cfeMarkerSeen: boolean;
@@ -154,6 +162,20 @@ export async function indexExtensionMetadataRoot(input: {
   }
 
   const rootKind = probe.rootKind === 'cfe' || objectMarkerSeen ? 'cfe' : probe.rootKind;
+  const rootPropertiesKind: 'cf' | 'cfe' | undefined = rootKind === 'cf' || rootKind === 'cfe' ? rootKind : undefined;
+  const rootProperties = rootPropertiesKind && probe.configurationContent && probe.configurationHash && probe.formatVersion && probe.rootPropertiesView
+    ? createConfigurationRootPropertiesSideSnapshot({
+      sourceId: input.sourceId,
+      side: input.side === 'left' ? 'target' : input.side === 'right' ? 'source' : 'base',
+      rootPath: probe.canonicalRootPath ?? input.rootPath,
+      filePath: path.join(probe.canonicalRootPath ?? input.rootPath, CONFIGURATION_XML),
+      rootKind: rootPropertiesKind,
+      formatVersion: probe.formatVersion,
+      rawHash: probe.configurationHash,
+      rawContent: probe.configurationContent,
+      ...probe.rootPropertiesView,
+    })
+    : undefined;
   const diagnostics = [...probe.diagnostics];
   if (rootKind === 'cfe') {
     if (!probe.hasConfigurationXml) {
@@ -185,6 +207,7 @@ export async function indexExtensionMetadataRoot(input: {
     objectBelonging: probe.objectBelonging,
     purpose: probe.purpose,
     namePrefix: probe.namePrefix,
+    ...(rootProperties ? { rootProperties } : {}),
     objects,
     diagnostics,
     cfeMarkerSeen: probe.cfeMarkerSeen || objectMarkerSeen,
@@ -284,6 +307,7 @@ async function probeRoot(input: {
   let objectBelonging: string | undefined;
   let purpose: string | undefined;
   let namePrefix: string | undefined;
+  let rootPropertiesView: ConfigurationRootPropertiesView | undefined;
   let registrations: RootRegistration[] = [];
   let cfeMarkerSeen = false;
 
@@ -323,12 +347,13 @@ async function probeRoot(input: {
         if (validation !== true) {
           diagnostics.push({ code: 'EXTENSION_CONFIGURATION_XML_MALFORMED', message: `Корневой Configuration.xml содержит некорректный XML: ${validation.err?.msg ?? 'ошибка структуры'}`, relativePath: CONFIGURATION_XML });
         } else {
-          const parsed = XmlParser.parseString(xml);
+          const parsed = XmlParser.parseStringPreservingText(xml);
           const envelope = readSingleElement(parsed, 'MetaDataObject');
           const configuration = envelope ? readSingleElement(envelope, 'Configuration') : undefined;
           if (!envelope || !configuration) {
             diagnostics.push({ code: 'EXTENSION_CONFIGURATION_XML_INVALID', message: 'Configuration.xml не содержит единственный MetaDataObject/Configuration.', relativePath: CONFIGURATION_XML });
           } else {
+            rootPropertiesView = buildCfeRootPropertiesView(parsed);
             formatVersion = readAttribute(envelope, 'version');
             const candidateConfigurationUuid = readAttribute(configuration, 'uuid');
             if (isNonZeroUuid(candidateConfigurationUuid)) {
@@ -402,6 +427,7 @@ async function probeRoot(input: {
     objectBelonging,
     purpose,
     namePrefix,
+    rootPropertiesView,
     registrations,
     diagnostics,
     cfeMarkerSeen,

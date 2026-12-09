@@ -68,6 +68,7 @@ export interface ExtensionMaterializerInput {
   readonly extensionBslModuleSnapshots?: readonly import('./extensionBslModuleTypes').ExtensionBslModuleSnapshot[];
   readonly linkedEventDependencies?: ReadonlyMap<string, import('../linkedDesignerTypes').LinkedEventDependency>;
   readonly rootPurposeSelection?: ExtensionRootPurposeSelection;
+  readonly rootProperties?: import('../configurationRootPropertiesTypes').ConfigurationRootPropertiesHostContext;
   readonly cancellation?: import('../compareCancellation').CompareCancellationToken;
 }
 

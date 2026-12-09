@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted design for the initial field matrix and its exact hooks, dataflow, and type contracts. Implementation remains pending. No implementation, tests, or native round-trip checks are claimed for this documentation task.
+Accepted and implemented design for the initial field matrix, exact hooks, implementation-safety refinements, and CFE root text-fidelity refinement. Targeted suites report 259 passing and 1 pending; compile, lint, and architecture guards are green. Bounded native acceptance cases are proven; this does not claim all versions or the full merger matrix.
 
 ## Scope
 
@@ -111,7 +111,7 @@ Root Spec Review accepted the field matrix and the hook, dataflow, and type cont
 - Keep ordinary scalar `Comment`/`Vendor` candidates free of metadata inventory witnesses. Preserve root `Name`/UUID identity rules and the CFE/mixed `NamePrefix` constraint.
 - Reuse the existing XML DOM, semantic adapter, and `applySelectedXmlPatches`; do not introduce another XML engine.
 
-The direct-node probe did not run fixtures, test suites, compile checks, or native round-trip acceptance. Implementation remains pending.
+The direct-node probe was not an acceptance gate. Implementation and targeted verification are complete; the final bounded native evidence is recorded in `suite-reports/configuration-root-properties-native-acceptance-final.json`.
 
 ## Design decision
 
@@ -238,6 +238,7 @@ interface ConfigurationRootReferenceDescriptor {
   readonly sourceId: string;
   readonly relativePath: string;
   readonly expectedHash: string;
+  readonly proofWitnesses?: readonly MergeFileWitness[];
 }
 
 interface ConfigurationRootReferenceCatalog {
@@ -347,7 +348,7 @@ Add `readonly rootProperties?: ConfigurationRootPropertiesHostContext` to both t
 
 ### Reference and collection rules
 
-- Build the typed reference catalog once per compare from the existing CF `ConfigurationInventory` descriptor artifacts or CFE `ExtensionMetadataIndex.objects`, plus only proven base inventories. Keep all descriptor indexes in the catalog for lookup; attach witnesses only for exact references used by a selected root action.
+- Build the typed reference catalog once per compare from existing CF `ConfigurationInventory` descriptor artifacts or CFE `ExtensionMetadataIndex.objects`, plus only proven base inventories. Normalize each qualified-name key once with the existing NFC/case-fold reference normalizer and retain duplicate descriptor arrays under that key; catalog resolution uses direct map lookup, never a per-reference scan of every descriptor. Resolve only the qualified names actually read from root properties and attach witnesses only for references used by a selected root action.
 - `DefaultLanguage` resolves exactly one `Language.<Name>` in the resulting target state. `DefaultRoles` resolves each selected `Role.<Name>` in that same state. A missing, selected-removed, wrong-type, or ambiguous reference blocks the affected action. Selected additions in the same preview are valid only with their descriptor/hash proof.
 - Scalar `Comment` and `Vendor` candidates carry the target and source root `Configuration.xml` hashes only. Do not attach any metadata inventory witnesses to ordinary scalar fields. CFE/mixed `NamePrefix` stays read-only; the future own-name dependency remains limited to exact retained/add/remove own-object descriptors.
 - `LocalString` key is language code. Preserve target-only languages during union; expose no delete candidate for a target-only language. `DefaultRoles` and CF `UsePurposes` additions use their declared keys and preserve target-only members by default. Any permitted removals remain individual destructive selections. `UsedMobileApplicationFunctionalities` matches by functionality enum name; updating its `use` value is separate from removing that key. No collection uses ordinal/index pairing or implicit whole-list replacement.
@@ -417,13 +418,68 @@ Cover the documented scalar/localized/collection/reference policy; `Language.Gho
 
 No new public contract. Acceptance requires one complete captured `Configuration.xml` output, unchanged source bytes, preserved target identity, and blocking behavior for all specified unsafe or drifted cases.
 
+### Native restore comparison boundary
+
+Native restore validation compares every file under the original and restored CF/CFE roots by exact relative path and bytes first. A restore is not accepted when any file other than `ConfigDumpInfo.xml` differs; this includes `Configuration.xml`, metadata descriptors, roles, modules, forms, sidecars, and BSL.
+
+`ConfigDumpInfo.xml` is compared structurally, not blanket-ignored. The original and restored documents must have identical element names and namespaces, `name`/`id` and every other non-stamp attribute, child order/count, and text. The only permitted difference is `configVersion`, and only for the exact set of captured `Metadata/@name` entries whose stamp changed during native import/check/re-export. Each such delta must be reported by metadata name and old/new value. This exception does not permit arbitrary version changes elsewhere or missing/extra metadata entries.
+
+The current restore audit found byte equality for all non-`ConfigDumpInfo.xml` files; CF had 23 and CFE had 3 native-generated `configVersion` deltas, with zero other DOM differences. Final bounded native evidence reports CF and CFE native checks passed for the tested cases on 1C 8.3.27.1859: CF 2.20 selected `Comment`, `Vendor`, `Version`, `ScriptVariant`, `Synonym` ru/en retention, existing `DefaultRoles`, and `UsePurposes` union; CFE input 2.17 scalar fields with explicit 2.20 re-export normalization. The evidence is bounded and does not claim all versions or the full merger matrix. Canonical/default-namespace root registration passed; namespace-prefixed root envelopes remain blocked by the existing root-registration updater and are a documented limitation. See `suite-reports/configuration-root-properties-native-acceptance-final.json`.
+
 ## Review status
 
-Accepted by Root Spec Review for same-version CF pairs `2.17→2.17` through `2.21→2.21` within each field's range, CFE new-field pair `2.17→2.17`, and mixed common-field pairs CF `2.17` ↔ CFE `2.17`. The exact hooks, dataflow, and type contracts above are accepted for that initial scope. Cross-version CF tuple admission remains pending separate proof and review and does not block initial implementation. Implementation remains pending. This acceptance does not change the existing root purpose API or its version behavior.
+Accepted by Root Spec Review and implemented for same-version CF pairs `2.17→2.17` through `2.21→2.21` within each field's range, CFE new-field pair `2.17→2.17`, and mixed common-field pairs CF `2.17` ↔ CFE `2.17`. The exact hooks, dataflow, and type contracts above are accepted for that initial scope. Cross-version CF tuple admission remains pending separate proof and review and does not block this implementation. This acceptance does not change the existing root purpose API or its version behavior.
 
 - One approach is selected and the two rejected approaches have explicit trade-offs.
 - The plan describes changes in words and contains no implementation code.
 - Planned tests use only existing registered suites; no new test suite or registry edit is planned.
 - The field matrix and proposed selection/output contracts are explicit; their integration points were checked against the current CF/CFE capture and materializer paths.
 - Root identity, source preservation, reference targets, enum domains, collection keys, atomic output, and native proof requirements are explicit.
-- No implementation, tests, compile, runtime suite, or native round-trip was run for this documentation task.
+- Implementation and targeted tests exist; native restore evidence is recorded separately under `suite-reports/`. Full native acceptance remains limited to the explicitly reported cases and does not include blocked canonical registration aliases.
+
+## Implementation-safety clarifications
+
+Root Spec Review accepted these refinements as the implementation boundary for the matching mechanics above.
+
+### Hashes, semantic pairing, and XML addresses
+
+- `ConfigurationRootPropertiesSideSnapshot.rawHash` is the SHA-256 of the captured raw `Configuration.xml` bytes. `adapterViewHash` is `hashXmlText(adapterViewXml)`, using the existing XML-text hash that normalizes CRLF and CR to LF. Keep these hashes independent: adapter factories use the detached view hash; raw root witnesses and drift checks use the captured byte hash. Do not add a generic raw-hash field to shared adapter inputs.
+- The scoped `elementIdentityKey` callback supplies only the semantic pair key used by `indexChildren()`. It does not change an XML address selector or patch pointer. Preserve the existing `getXmlElementIdentityKey()` selector and ordinal fallback so executor-supported target addresses remain intact; do not add root-specific selectors.
+- For scalar fields such as `Comment` and `Vendor`, run the adapter with the synthetic root-only inventory and captured root witnesses. The root descriptor is the only semantic inventory witness. Do not pass the full metadata inventory or add metadata-reference witnesses to ordinary scalar factories.
+
+### Strict presence and unordered collections
+
+- If a direct root property is absent on either side, keep that property read-only. This applies both to malformed required CF properties and optional CFE properties. Generic element insertion/deletion is not enough to authorize a root-property presence transition; such a transition needs a field policy and native proof.
+- Union source-only members only inside a `LocalString` or collection container that already exists on both sides and whose row permits that operation. Preserve target-only `LocalString` languages and expose no deletion for them. Preserve target-only `DefaultRoles` and enum values by default; each permitted role or enum removal must be a separate explicit destructive selection. Never implement these rows as whole-list replacement.
+- `DefaultRoles`, `UsePurposes`, and `UsedMobileApplicationFunctionalities` are unordered for this policy. Preserve target order and append a source-only item when the adapter finds no existing native-identity anchor. A generic `hasReorder()` result must not suppress neighboring safe add/update candidates. The root wrapper may filter the service-generated read-only order node for these exact policy fields; do not add a global ignore-order callback or semantic policy, and leave generic adapter defaults unchanged.
+
+### Reference descriptor proof and action mapping
+
+- Build the typed `Language`/`Role` reference catalog once per compare from existing CF inventory descriptor artifacts, CFE `ExtensionIndexedObject` entries, and separately proven base inventories. Resolve only the qualified names actually read from root properties. Keep the full inventory out of the root adapter and add witnesses only for references used by a selected root action.
+- A reference descriptor hash may be absent when an identity is known but its artifact was deferred. In CF, `LinkedRootObjectCopyRecipe.sourceDescriptorHash` is optional for this case; the recipe alone is not descriptor proof. For a referenced descriptor with no existing captured hash, capture and hash that exact path once with the existing merge snapshot facility, retain a raw file witness, and validate that it is a regular in-root file. Reuse a per-compare cache keyed by source ID and canonical relative path. Do not rehydrate the full inventory, parse the descriptor XML again, or rescan once per root property. Use the existing CFE `descriptorHash` when present; apply the same bounded one-capture rule if a referenced CFE descriptor has no hash.
+- `metadataActionsByNodeId` must bind the real node ID of a CF whole-object copy recipe or CFE transfer row for the referenced `Language`/`Role` to that descriptor proof. Build the selected delta from the same selected node-ID list used by materialization. Do not infer additions or removals from names, property values, or an arbitrary candidate factory. If identity-to-action mapping is missing or ambiguous, or descriptor proof cannot be captured, block the dependent root reference action. The ordinary object remains owned by its existing materializer; the root candidate gains only the exact reference witnesses its selected action uses.
+
+### Root writer trigger
+
+- The CF captured root writer must run when either root registrations or root properties are selected, including a root-properties-only selection with no registration mutation. Apply registration mutations first, then compose the selected root properties into the same single captured `Configuration.xml` write.
+- The CFE captured writer must run when registrations, the existing purpose selection, or new root properties are selected. Keep the existing purpose path and admission unchanged for CFE `2.17`–`2.21`, including `2.20`; the initial new CFE property matrix remains `2.17` only, CF starts at same-version pairs `2.17`–`2.21`, and mixed common fields remain `2.17` only.
+
+## CFE root text-fidelity refinement
+
+The existing `XmlParser.parseString()` uses `trimValues: true`. Re-serializing its result for the detached CFE root view would erase meaningful leading/trailing spaces in `Comment`, `Vendor`, and `LocalString` content before semantic comparison. Raw file witnesses cannot recover text already lost in the adapter view.
+
+- Add a cached `XmlParser.parseStringPreservingText(xmlString)` entry point using the same `fast-xml-parser` engine and XML options with `trimValues: false`. Keep `parseString()` and its existing trimming behavior unchanged. A shared private parse helper may remove duplicate error handling.
+- Use the preserving entry point only in the existing CFE `Configuration.xml` root probe, then build the synthetic `MetaDataObject/Configuration/Properties` wrapper from that one parse. Do not use it for CFE metadata object descriptors or other existing parser call sites. The normal root identity and purpose readers already trim the individual identifier text values, so their current behavior stays the same; the root property projection retains the exact string values.
+- Reparse and validate only the small synthetic wrapper as already specified. Add regression coverage for meaningful leading/trailing spaces, whitespace-only scalar/localized values, `ru`/`en` content, CDATA/entities, and pretty indentation/`ChildObjects`; also verify ordinary `parseString()` still trims and existing root identity, purpose, and UUID behavior is unchanged.
+
+Root Spec Review accepted this narrow parser boundary. Implementation and its regression tests are in progress.
+
+## Proven target-base reference evidence
+
+Root Spec Review accepted this reference-proof refinement for the initial implementation.
+
+- Only a proven target-base CF inventory can supply a base `Language` or `Role` that satisfies the resulting target state. An incoming-base-only object does not satisfy a target root reference; the reference stays unresolved unless the object is already in the target or selected for addition in the same preview.
+- Build `provenBase` from the single target-base index. Do not union the incoming-base index into it. This also avoids treating two side-specific source IDs for the same target-base path as two distinct references.
+- A proven-base `ConfigurationRootReferenceDescriptor` may carry `proofWitnesses?: readonly MergeFileWitness[]`. For a base `Role` or `Language`, include the exact target-base `Configuration.xml` witness whose valid CF root registration proves that metadata type and qualified name, alongside the descriptor witness when that reference is selected. Populate this only from a valid registered CF target base; an unregistered descriptor file is not proof.
+- A resolved base reference returns both its exact descriptor witness and these registration proof witnesses. Ordinary scalars and references resolved from the target inventory do not receive unrelated base witnesses. A changed root registration or descriptor therefore blocks the dependent root action at preview or execution.
+- Duplicate qualified names inside the target-base index remain ambiguous and block dependent root references.

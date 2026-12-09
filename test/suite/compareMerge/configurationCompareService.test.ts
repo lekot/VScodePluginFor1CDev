@@ -8,6 +8,8 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { discoverConfigurationCompareManifest } from '../../../src/compareMerge/configurationCompareManifest';
 import { captureConfigurationRootModules } from '../../../src/compareMerge/configurationRootModules';
 import { captureLinkedRootConfiguration } from '../../../src/compareMerge/linkedDesignerRootConfiguration';
+import { captureConfigurationRootPropertiesFromDom } from '../../../src/compareMerge/configurationRootPropertiesCapture';
+import xmlDomRuntime = require('../../../src/compareMerge/xml/xmlDom');
 import { logicalRoutineCompositionBlockReason } from '../../../src/compareMerge/linkedDesignerBslMaterializer';
 import { hashText } from '../../../src/compareMerge/bsl/bslRoutineLogicalScanner';
 import { trimTrailingBslLineBreaks } from '../../../src/compareMerge/bsl/bslLineEndings';
@@ -68,6 +70,194 @@ suite('ConfigurationCompareService', () => {
       (error: unknown) =>
         (error as { code?: unknown }).code === 'CONFIGURATION_COMPARE_CANCELLED'
     );
+  });
+
+  test('captures a detached CF root view without cloning discarded root subtrees', () => {
+    const xml = [
+      '<p:MetaDataObject xmlns:p="http://v8.1c.ru/8.3/MDClasses" version="2.17">',
+      '  <p:Configuration uuid="11111111-1111-4111-8111-111111111111">',
+      '    <p:Properties><p:Name>Target</p:Name><p:Comment>  keep spaces  </p:Comment></p:Properties>',
+      '    <p:ChildObjects><p:Catalog><p:Name>Ignored</p:Name><p:Nested><p:Deep/></p:Nested></p:Catalog></p:ChildObjects>',
+      '    <p:InternalInfo><p:Nested><p:Deep/></p:Nested></p:InternalInfo>',
+      '  </p:Configuration>',
+      '</p:MetaDataObject>',
+    ].join('');
+    const root = xmlDomRuntime.parseXmlDocument(xml).root;
+    const original = xmlDomRuntime.cloneXmlElement;
+    const clonedDiscardedSubtrees: string[] = [];
+    xmlDomRuntime.cloneXmlElement = (element) => {
+      const pending = [element];
+      while (pending.length > 0) {
+        const current = pending.pop()!;
+        if (current.localName === 'ChildObjects' || current.localName === 'InternalInfo') {
+          clonedDiscardedSubtrees.push(current.localName);
+          break;
+        }
+        pending.push(...xmlDomRuntime.elementChildren(current));
+      }
+      return original(element);
+    };
+    try {
+      const captured = captureConfigurationRootPropertiesFromDom({
+        root,
+        rawContent: Buffer.from(xml),
+        rawHash: 'sha256:raw-cf-root',
+        rootPath: 'C:/target',
+        filePath: 'C:/target/Configuration.xml',
+        sourceId: 'left-source',
+        side: 'target',
+        rootKind: 'cf',
+      });
+      assert.strictEqual(captured.propertiesValid, true);
+      assert.strictEqual(captured.rawIdentity.name, 'Target');
+      assert.strictEqual(captured.adapterViewXml.includes('ChildObjects'), false);
+      assert.strictEqual(captured.adapterViewXml.includes('InternalInfo'), false);
+      assert.deepStrictEqual(clonedDiscardedSubtrees, [], 'only the retained Properties subtree may be recursively cloned');
+      assert.strictEqual(xmlDomRuntime.serializeXmlElement(root), xml);
+    } finally {
+      xmlDomRuntime.cloneXmlElement = original;
+    }
+  });
+
+  test('accepts aliased MDClasses identity and rejects spoofed or duplicate root identity fields', () => {
+    const valid = (children: string, attrs = 'version="2.17"', configAttrs = 'uuid="11111111-1111-4111-8111-111111111111"') =>
+      `<m:MetaDataObject xmlns:m="http://v8.1c.ru/8.3/MDClasses" xmlns:e="urn:foreign" ${attrs}><m:Configuration ${configAttrs}><m:Properties>${children}</m:Properties></m:Configuration></m:MetaDataObject>`;
+    const cases = [
+      { name: 'same namespace alias', xml: valid('<m:Name>Target</m:Name>'), accepted: true },
+      { name: 'foreign Name', xml: valid('<e:Name>Target</e:Name>'), accepted: false },
+      { name: 'missing Name', xml: valid(''), accepted: false },
+      { name: 'namespaced version and UUID', xml: valid('<m:Name>Target</m:Name>', 'e:version="2.17"', 'e:uuid="11111111-1111-4111-8111-111111111111"'), accepted: false },
+      { name: 'duplicate Name', xml: valid('<m:Name>Target</m:Name><m:Name>Other</m:Name>'), accepted: false },
+      { name: 'missing UUID', xml: valid('<m:Name>Target</m:Name>', 'version="2.17"', ''), accepted: false },
+      { name: 'missing version', xml: valid('<m:Name>Target</m:Name>', '', 'uuid="11111111-1111-4111-8111-111111111111"'), accepted: false },
+      { name: 'duplicate version', xml: valid('<m:Name>Target</m:Name>', 'version="2.17" e:version="2.18"'), accepted: false },
+      { name: 'foreign CFE ObjectBelonging', xml: valid('<m:Name>Target</m:Name><e:ObjectBelonging>Adopted</e:ObjectBelonging>'), accepted: false, rootKind: 'cfe' as const },
+    ];
+    for (const item of cases) {
+      const captured = captureConfigurationRootPropertiesFromDom({
+        root: xmlDomRuntime.parseXmlDocument(item.xml).root,
+        rawContent: Buffer.from(item.xml),
+        rawHash: 'sha256:raw-cf-root',
+        rootPath: 'C:/target',
+        filePath: 'C:/target/Configuration.xml',
+        sourceId: 'left-source',
+        side: 'target',
+        rootKind: item.rootKind ?? 'cf',
+      });
+      assert.strictEqual(captured.propertiesValid, item.accepted, item.name);
+      if (item.accepted) {
+        assert.strictEqual(captured.rawIdentity.name, 'Target', item.name);
+        assert.strictEqual(captured.rawIdentity.uuid, '11111111-1111-4111-8111-111111111111', item.name);
+        assert.strictEqual(captured.formatVersion, '2.17', item.name);
+      }
+    }
+  });
+
+  test('compares and executes a CF root Comment through one Configuration.xml write', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-root-properties-cf-'));
+    const leftRoot = path.join(tempRoot, 'left');
+    const rightRoot = path.join(tempRoot, 'right');
+    const backupRoot = path.join(tempRoot, 'backups');
+    const targetUuid = '11111111-1111-4111-8111-111111111111';
+    const sourceUuid = '22222222-2222-4222-8222-222222222222';
+    const makeRoot = (uuid: string, comment: string, name: string): string => [
+      '<p:MetaDataObject xmlns:p="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.17">',
+      `  <p:Configuration uuid="${uuid}">`,
+      `    <p:Properties><p:Name>${name}</p:Name><p:Comment>${comment}</p:Comment><p:Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>RU</v8:content></v8:item><v8:item><v8:lang>en</v8:lang><v8:content>EN</v8:content></v8:item></p:Synonym></p:Properties>`,
+      '    <p:ChildObjects/>',
+      '  </p:Configuration>',
+      '</p:MetaDataObject>',
+    ].join('\n');
+    try {
+      await writeFile(path.join(leftRoot, 'Configuration.xml'), makeRoot(targetUuid, '  target  ', 'Target'));
+      await writeFile(path.join(rightRoot, 'Configuration.xml'), makeRoot(sourceUuid, 'source', 'Source'));
+      const captured = await captureLinkedRootConfiguration(leftRoot, rightRoot);
+      assert.strictEqual(captured.snapshot?.targetRootProperties?.propertiesValid, true, captured.snapshot?.targetRootProperties?.propertiesReason);
+      assert.strictEqual(captured.snapshot?.sourceRootProperties?.propertiesValid, true, captured.snapshot?.sourceRootProperties?.propertiesReason);
+      assert.ok(captured.snapshot?.targetRootProperties?.adapterViewXml.includes('Comment'), captured.snapshot?.targetRootProperties?.propertiesReason);
+      const result = await buildConfigurationCompare({ leftRootPath: leftRoot, rightRootPath: rightRoot, backupRootPath: backupRoot });
+      const strategy = await result.workspace.setStrategy('full');
+      assert.strictEqual(strategy.ok, true, JSON.stringify(strategy));
+      const hostileRootSelection = await result.workspace.createPreviewForNodeIds(['configurationRootProperties:unknown']);
+      assert.strictEqual(hostileRootSelection.ok, false, JSON.stringify(hostileRootSelection));
+      assert.strictEqual(hostileRootSelection.ok ? undefined : hostileRootSelection.diagnostics[0]?.code, 'CONFIG_COMPARE_UNKNOWN_SELECTION');
+      const commentCandidates = collectNodes(result.projection.root, (node) => (node.label === '\u041a\u043e\u043c\u043c\u0435\u043d\u0442\u0430\u0440\u0438\u0439' || node.label === 'Comment'));
+      assert.ok(commentCandidates.length > 0, `root labels: ${collectNodes(result.projection.root, () => true).map((node) => node.label).join('|')}; messages=${JSON.stringify(result.session.state.messages)}`);
+      const comment = requireSingleNode(result.projection.root, (node) => (node.label === '\u041a\u043e\u043c\u043c\u0435\u043d\u0442\u0430\u0440\u0438\u0439' || node.label === 'Comment') && node.mergeable === true);
+      const preview = await result.workspace.createPreviewForNodeIds([comment.id]);
+      assert.strictEqual(preview.ok, true, JSON.stringify(preview));
+      const approval = result.workspace.approvePreview(preview.preview.previewId);
+      assert.strictEqual(approval.ok, true, JSON.stringify(approval));
+      const execution = await result.workspace.executeApprovedPreview(preview.preview.previewId, { destructiveConfirmed: true });
+      assert.strictEqual(execution.ok, true, JSON.stringify(execution));
+      const output = await fs.readFile(path.join(leftRoot, 'Configuration.xml'), 'utf8');
+      assert.match(output, /<p:Comment(?: [^>]*)?>source<\/p:Comment>/u);
+      assert.match(output, new RegExp(`uuid="${targetUuid}"`, 'u'));
+      assert.match(output, /<p:Name>Target<\/p:Name>/u);
+      assert.match(output, /<v8:lang>ru<\/v8:lang><v8:content>RU<\/v8:content>/u);
+      assert.match(output, /<v8:lang>en<\/v8:lang><v8:content>EN<\/v8:content>/u);
+      assert.deepStrictEqual(await fs.readFile(path.join(rightRoot, 'Configuration.xml'), 'utf8'), makeRoot(sourceUuid, 'source', 'Source'));
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('requires a same-preview Role addition for CF DefaultRoles and composes one root write', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-root-properties-role-'));
+    const leftRoot = path.join(tempRoot, 'left');
+    const rightRoot = path.join(tempRoot, 'right');
+    const backupRoot = path.join(tempRoot, 'backups');
+    const targetUuid = '11111111-1111-4111-8111-111111111111';
+    const sourceUuid = '22222222-2222-4222-8222-222222222222';
+    const roleXml = '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.17"><Role uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>SourceRole</Name></Properties><ChildObjects/></Role></MetaDataObject>';
+    const sourceRegistration = '<Role>SourceRole</Role>';
+    const root = (uuid: string, name: string, defaults: string, registration: string): string => [
+      '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.17">',
+      `  <Configuration uuid="${uuid}"><Properties><Name>${name}</Name><DefaultRoles>${defaults}</DefaultRoles></Properties><ChildObjects>${registration}</ChildObjects></Configuration>`,
+      '</MetaDataObject>',
+    ].join('\n');
+    const sourceRef = '<xr:Item xsi:type="xr:MDObjectRef">Role.SourceRole</xr:Item>';
+    try {
+      await writeFile(path.join(leftRoot, 'Configuration.xml'), root(targetUuid, 'Target', '', ''));
+      const sourceConfiguration = root(sourceUuid, 'Source', sourceRef, sourceRegistration);
+      await writeFile(path.join(rightRoot, 'Configuration.xml'), sourceConfiguration);
+      await writeFile(path.join(rightRoot, 'Roles', 'SourceRole.xml'), roleXml);
+
+      const compare = await buildConfigurationCompare({ leftRootPath: leftRoot, rightRootPath: rightRoot, backupRootPath: backupRoot });
+      try {
+        const roleNodes = collectNodes(compare.projection.root, () => true).filter((node) => node.label.toLocaleLowerCase('en-US').includes('role'));
+        assert.ok(roleNodes.length > 0, JSON.stringify(roleNodes.slice(0, 30).map((node) => ({ id: node.id, label: node.label, payloadRef: node.payloadRef, mergeable: node.mergeable }))));
+        const roleReference = requireSingleNode(compare.projection.root, (node) => Boolean(node.id.startsWith('configurationRootProperties:') && node.label === 'Role.SourceRole' && node.payloadRef?.startsWith('xmlPatch:')));
+        assert.strictEqual(roleReference.mergeable, true, JSON.stringify(roleReference.mergeState));
+        const referenceOnly = await compare.workspace.createPreviewForNodeIds([roleReference.id]);
+        assert.strictEqual(referenceOnly.ok, false, JSON.stringify(referenceOnly));
+
+        const roleObject = requireSingleNode(compare.projection.root, (node) => !node.id.startsWith('configurationRootProperties:') && node.label === 'Role.SourceRole');
+        assert.strictEqual(roleObject.mergeable, true, JSON.stringify(roleObject.mergeState));
+        const preview = await compare.workspace.createPreviewForNodeIds([roleObject.id, roleReference.id]);
+        assert.strictEqual(preview.ok, true, JSON.stringify(preview));
+        assert.strictEqual(preview.preview.items.filter((item) => item.previewPath === 'Configuration.xml').length, 1);
+        const approval = compare.workspace.approvePreview(preview.preview.previewId);
+        assert.strictEqual(approval.ok, true, JSON.stringify(approval));
+        const execution = await compare.workspace.executeApprovedPreview(preview.preview.previewId, { destructiveConfirmed: true });
+        assert.strictEqual(execution.ok, true, JSON.stringify(execution));
+        assert.strictEqual(await fs.readFile(path.join(rightRoot, 'Configuration.xml'), 'utf8'), root(sourceUuid, 'Source', sourceRef, '<Role>SourceRole</Role>'));
+        assert.strictEqual(await fs.readFile(path.join(rightRoot, 'Configuration.xml'), 'utf8'), sourceConfiguration);
+        const output = await fs.readFile(path.join(leftRoot, 'Configuration.xml'), 'utf8');
+        const outputRoot = xmlDomRuntime.parseXmlDocument(output).root;
+        const outputConfiguration = xmlDomRuntime.elementChildren(outputRoot).find((node) => node.localName === 'Configuration')!;
+        const outputProperties = xmlDomRuntime.elementChildren(outputConfiguration).find((node) => node.localName === 'Properties')!;
+        const outputDefaultRoles = xmlDomRuntime.elementChildren(outputProperties).find((node) => node.localName === 'DefaultRoles')!;
+        assert.strictEqual(xmlDomRuntime.textContent(xmlDomRuntime.elementChildren(outputDefaultRoles)[0]!), 'Role.SourceRole');
+        const outputChildObjects = xmlDomRuntime.elementChildren(outputConfiguration).find((node) => node.localName === 'ChildObjects')!;
+        assert.ok(xmlDomRuntime.elementChildren(outputChildObjects).some((node) => node.localName === 'Role' && xmlDomRuntime.textContent(node) === 'SourceRole'));
+        assert.strictEqual(await fs.readFile(path.join(rightRoot, 'Roles', 'SourceRole.xml'), 'utf8'), roleXml);
+      } finally {
+        compare.workspace.dispose();
+      }
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
   });
 
   test('manifest discovery treats only an explicitly allowed exact missing root as empty', async () => {

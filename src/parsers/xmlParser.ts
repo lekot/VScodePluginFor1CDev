@@ -25,6 +25,11 @@ const XML_PARSER_OPTIONS = {
   removeNSPrefix: false,
 };
 
+const XML_PRESERVING_TEXT_PARSER_OPTIONS = {
+  ...XML_PARSER_OPTIONS,
+  trimValues: false,
+};
+
 /** Segments that must not be used in dot-path navigation (prototype pollution). */
 const UNSAFE_XML_PATH_SEGMENT = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -41,6 +46,7 @@ function assertSafeXmlPathSegments(parts: readonly string[]): void {
  */
 export class XmlParser {
   private static parser = new XMLParser(XML_PARSER_OPTIONS);
+  private static preservingTextParser = new XMLParser(XML_PRESERVING_TEXT_PARSER_OPTIONS);
   private static builder = new XMLBuilder(XML_PARSER_OPTIONS);
 
   /**
@@ -90,11 +96,20 @@ export class XmlParser {
    * @returns Parsed XML object
    */
   static parseString(xmlString: string): Record<string, unknown> {
+    return this.parseWithParser(xmlString, this.parser);
+  }
+
+  /** Parses XML while preserving text-node whitespace for selective root projections. */
+  static parseStringPreservingText(xmlString: string): Record<string, unknown> {
+    return this.parseWithParser(xmlString, this.preservingTextParser);
+  }
+
+  private static parseWithParser(xmlString: string, parser: XMLParser): Record<string, unknown> {
     if (typeof xmlString !== 'string' || xmlString.trim() === '') {
       throw new Error('Invalid XML: empty or not a string');
     }
     try {
-      const parsed = this.parser.parse(xmlString);
+      const parsed = parser.parse(xmlString);
       return parsed as Record<string, unknown>;
     } catch (error) {
       Logger.error('Error parsing XML string', error);

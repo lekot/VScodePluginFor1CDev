@@ -5,7 +5,7 @@ import type { CompareTreeStatus } from '../../compareTreeTypes';
 import type { AdapterCompareInput, MetadataObjectUnit } from '../mergeAdapter';
 import { getXmlElementIdentityKey } from '../../xml/xmlDom';
 import { localXmlName as localName, semanticXmlIdentityKey } from './semanticXmlIdentity';
-import type { IndexedChild, XmlElementNode } from './semanticXmlAdapter';
+import type { IndexedChild, XmlElementIdentityKey, XmlElementNode } from './semanticXmlAdapter';
 import type { SemanticXmlKind } from './semanticXmlValidator';
 
 export function hasReorder(left: readonly IndexedChild[], right: readonly IndexedChild[]): boolean {
@@ -14,7 +14,13 @@ export function hasReorder(left: readonly IndexedChild[], right: readonly Indexe
   return leftCommon.length > 1 && leftCommon.some((key, index) => key !== rightCommon[index]);
 }
 
-export function indexChildren(children: readonly XmlElementNode[], parent: XmlElementNode, kind: SemanticXmlKind): {
+export function indexChildren(
+  children: readonly XmlElementNode[],
+  parent: XmlElementNode,
+  kind: SemanticXmlKind,
+  elementIdentityKey?: XmlElementIdentityKey,
+  depth = 1,
+): {
   map: Map<string, IndexedChild>;
   ordered: IndexedChild[];
 } {
@@ -25,7 +31,7 @@ export function indexChildren(children: readonly XmlElementNode[], parent: XmlEl
     const name = localName(element.name);
     const position = ordinals.get(name) ?? 0;
     ordinals.set(name, position + 1);
-    const identity = semanticXmlIdentityKey(element.dom, parent.dom, kind);
+    const identity = elementIdentityKey?.({ element, parent, depth }) ?? semanticXmlIdentityKey(element.dom, parent.dom, kind);
     const addressIdentity = getXmlElementIdentityKey(element.dom);
     const childSelector = addressIdentity ?? String(position);
     const key = name + ':' + (identity ?? '#' + position);

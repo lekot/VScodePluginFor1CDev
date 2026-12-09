@@ -87,6 +87,21 @@ import {
   guardConfigurationRootBslCandidateFactories,
 } from './configurationRootModules';
 import { buildConfigurationRootComposerModuleSnapshots } from './configurationRootComposerSnapshots';
+import { buildCfConfigurationRootReferenceCatalog, type ConfigurationRootMetadataActionInput } from './configurationRootPropertiesReferences';
+import { configurationRootPropertyPolicies } from './configurationRootPropertiesPolicy';
+import { projectConfigurationRootProperties } from './configurationRootPropertiesProjection';
+import type { ConfigurationRootPropertiesHostContext } from './configurationRootPropertiesTypes';
+
+function linkedRootMetadataActions(copies: ReadonlyMap<string, import('./linkedDesignerTypes').LinkedRootObjectCopyRecipe> | undefined): readonly ConfigurationRootMetadataActionInput[] {
+  if (!copies) {return [];}
+  const actions: ConfigurationRootMetadataActionInput[] = [];
+  for (const recipe of copies.values()) {
+    const metadataType = recipe.rootRegistration.rootTag === 'Role' || recipe.rootRegistration.rootTag === 'Language' ? recipe.rootRegistration.rootTag : undefined;
+    if (!metadataType || !recipe.sourceDescriptorRelativePath) {continue;}
+    actions.push({ nodeId: recipe.registrationNodeId, operation: 'add', qualifiedName: recipe.qualifiedName, metadataType, sourceId: 'right-source', relativePath: recipe.sourceDescriptorRelativePath, expectedHash: recipe.sourceDescriptorHash });
+  }
+  return actions;
+}
 
 const LEFT_SOURCE_ID = 'left-source';
 const RIGHT_SOURCE_ID = 'right-source';
@@ -355,6 +370,45 @@ async function buildConfigurationCompareState(
       strategy,
       rootConfigurationCapture,
     });
+    let rootPropertiesHostContext: ConfigurationRootPropertiesHostContext | undefined;
+    let rootPropertiesAdapterResult: AdapterCompareResult | undefined;
+    const capturedRootConfiguration = linkedDesignerIndex.rootConfiguration;
+    if (capturedRootConfiguration?.targetRootProperties && capturedRootConfiguration.sourceRootProperties) {
+      const referenceBuild = await buildCfConfigurationRootReferenceCatalog({
+        target: {
+          inventory: leftInventory,
+          rootProperties: capturedRootConfiguration.targetRootProperties,
+          registrations: capturedRootConfiguration.targetHasRegistrations,
+        },
+        incoming: {
+          inventory: rightInventory,
+          rootProperties: capturedRootConfiguration.sourceRootProperties,
+          registrations: capturedRootConfiguration.sourceHasRegistrations,
+        },
+        metadataActions: linkedRootMetadataActions(linkedDesignerIndex.wholeObjectCopiesByNodeId),
+      });
+      const rootPropertiesProjection = await projectConfigurationRootProperties({
+        target: capturedRootConfiguration.targetRootProperties,
+        source: capturedRootConfiguration.sourceRootProperties,
+        references: referenceBuild.catalog,
+        policies: configurationRootPropertyPolicies(),
+        session,
+        strategy,
+      });
+      for (const diagnostic of rootPropertiesProjection.diagnostics) {session.addMessage(diagnostic);}
+      rootPropertiesHostContext = {
+        target: rootPropertiesProjection.target,
+        source: rootPropertiesProjection.source,
+        references: rootPropertiesProjection.references,
+        selectionsByNodeId: rootPropertiesProjection.selectionsByNodeId,
+        metadataActionsByNodeId: referenceBuild.metadataActionsByNodeId,
+      };
+      rootPropertiesAdapterResult = {
+        nodes: [...rootPropertiesProjection.nodes],
+        candidateFactories: new Map(),
+        diagnostics: [],
+      };
+    }
     const linkedTemplateTransitions = await captureLinkedTemplateTypeTransitions({
       metadata,
       leftInventory,
@@ -536,7 +590,10 @@ async function buildConfigurationCompareState(
       candidates: linkedTemplateTransitions,
       targetRootPath: leftRootPath,
     });
-    const projectedAdapterResults = [...transitionBound.results];
+    const projectedAdapterResults = [
+      ...transitionBound.results,
+      ...(rootPropertiesAdapterResult ? [rootPropertiesAdapterResult] : []),
+    ];
     const candidateFactories = new Map<string, ExecutableCandidateFactory>(bsl.candidateFactories);
     for (const result of projectedAdapterResults) {
       result.candidateFactories.forEach((factory, nodeId) => candidateFactories.set(nodeId, factory));
@@ -569,6 +626,7 @@ async function buildConfigurationCompareState(
       rootConfigurationStates: linkedDesignerIndex.rootConfigurationStates,
       wholeObjectCopiesByNodeId: linkedDesignerIndex.wholeObjectCopiesByNodeId,
       rootConfiguration: linkedDesignerIndex.rootConfiguration,
+      rootProperties: rootPropertiesHostContext,
       formModules: linkedModules.filter((module) => module.moduleId.includes('.Form.') || module.moduleId.startsWith('CommonForm.')),
       modulesByTargetPath,
       formXmlSnapshots: linkedFormXmlCapture.snapshots,
@@ -587,7 +645,7 @@ async function buildConfigurationCompareState(
       session,
       projection,
       candidateFactories,
-      mergeableNodeIds: [...candidateFactories.keys()],
+      mergeableNodeIds: [...candidateFactories.keys(), ...(rootPropertiesHostContext ? [...rootPropertiesHostContext.selectionsByNodeId.keys()] : [])],
       bslModuleComparisons,
       materializeSelection: (nodeIds) => materializeLinkedDesignerSelection(materializerContext, nodeIds),
     };

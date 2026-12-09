@@ -8,7 +8,7 @@ import { captureMergePath, mergeSnapshotHash } from './merge/mergeSnapshot';
 import { assertNoSymlinkSegments, assertPathWithinRoot } from '../services/configurationSession/pathBoundary';
 import { isPathInside } from '../services/configurationSession/pathBoundary';
 import { validateMergeFileWitnesses } from './merge/capturedFileWrite';
-import { createCapturedWriteCandidate, materializePackageMembers, materializeRootConfigurationWrite } from './linkedDesignerPackageWrites';
+import { createCapturedOutputCandidate, createCapturedWriteCandidate, materializePackageMembers, materializeRootConfigurationWrite } from './linkedDesignerPackageWrites';
 import { composeBslCandidates } from './linkedDesignerBslMaterializer';
 import { composeXmlCandidates } from './linkedDesignerXmlMaterializer';
 import { validateFinalLinkedDesignerState } from './linkedDesignerValidation';
@@ -20,6 +20,10 @@ import { resolveSelectedLinkedDesignerPackages } from './linkedDesignerPackageHy
 import { captureSelectedFormReferenceOwnerStates } from './linkedDesignerReferenceOwners';
 import { elementChildren, parseXmlDocument, textContent } from './xml/xmlDom';
 import type { LinkedDesignerMaterializerContext, LinkedDesignerMaterializationResult, LinkedDesignerPackageRecipe, LinkedRootObjectCopyRecipe } from './linkedDesignerTypes';
+import type { ConfigurationRootPropertySelection } from './configurationRootPropertiesTypes';
+import { materializeConfigurationRootProperties } from './configurationRootPropertiesMaterializer';
+import { selectedConfigurationRootMetadataDelta } from './configurationRootPropertiesReferenceResolver';
+import { isConfigurationRootPropertiesNodeId } from './configurationRootPropertiesProjection';
 
 const MDCLASSES_NAMESPACE = 'http://v8.1c.ru/8.3/MDClasses';
 
@@ -36,9 +40,20 @@ export async function materializeLinkedDesignerSelection(
   const selectedRootObjectCopies = new Map<string, LinkedRootObjectCopyRecipe>();
   const selectedCandidates: MergeCandidate[] = [];
   const rootMutations: RootObjectConfigurationMutation[] = [];
+  const selectedRootProperties: ConfigurationRootPropertySelection[] = [];
   const sourceRoots = new Set(input.session.state.sources.map((source) => source.sourceId));
 
   if (nodeIds.length === 0) {return { ok: false, diagnostics: [blocked('Выберите хотя бы одно поддерживаемое изменение.', input.sourceId)] };}
+  const rootSelections = input.rootProperties
+    ? nodeIds.map((nodeId) => input.rootProperties!.selectionsByNodeId.get(nodeId)).filter((selection): selection is ConfigurationRootPropertySelection => Boolean(selection))
+    : [];
+  if (rootSelections.length > 0) {
+    const rootPath = path.join(input.targetRootPath, 'Configuration.xml');
+    const current = await captureMergePath(rootPath, { retainContent: false }).catch(() => undefined);
+    if (current?.state !== 'file' || current.hash !== input.rootProperties!.target.rawHash) {
+      return { ok: false, diagnostics: [blocked('Целевой Configuration.xml изменился после сравнения. Повторите сравнение.', input.targetSourceId)] };
+    }
+  }
   const selectedReferencesByPackageId = new Map<string, import('./linkedDesignerTypes').LinkedDesignerPackageReference>();
   for (const nodeId of nodeIds) {
     const reference = input.packageReferencesByNodeId?.get(nodeId);
@@ -54,6 +69,17 @@ export async function materializeLinkedDesignerSelection(
     for (const [nodeId, recipe] of resolved.recipesByNodeId) {selectedReferenceRecipes.set(nodeId, recipe);}
   }
   for (const nodeId of nodeIds) {
+    const rootSelection = input.rootProperties?.selectionsByNodeId.get(nodeId);
+    if (rootSelection) {
+      const result = await rootSelection.candidateFactory();
+      if (!result.ok) {diagnostics.push(...result.diagnostics);}
+      else {selectedRootProperties.push(rootSelection);}
+      continue;
+    }
+    if (isConfigurationRootPropertiesNodeId(nodeId)) {
+      diagnostics.push(blocked('Р’С‹Р±СЂР°РЅРЅС‹Р№ СѓР·РµР» РєРѕСЂРЅРµРІРѕРіРѕ СЃРІРѕР№СЃС‚РІР° РѕС‚СЃСѓС‚СЃС‚РІСѓРµС‚ РІ captured host projection.', input.sourceId, nodeId));
+      continue;
+    }
     const templateTransition = input.templateTypeTransitionsByNodeId?.get(nodeId);
     if (templateTransition) {
       const factory = input.candidateFactories.get(nodeId);
@@ -190,16 +216,49 @@ export async function materializeLinkedDesignerSelection(
     packageWrites.push(...memberResults.candidates);
   }
   if (diagnostics.length > 0) {return { ok: false, diagnostics };}
-  if (rootMutations.length > 0) {
-    const rootWrite = await materializeRootConfigurationWrite(
+  if (rootMutations.length > 0 || selectedRootProperties.length > 0) {
+    const rootWrite = rootMutations.length > 0 ? await materializeRootConfigurationWrite(
       input,
       rootMutations,
       [...selectedPackages.values(), ...selectedRootObjectCopies.values()],
-    );
-    if ('diagnostic' in rootWrite) {return { ok: false, diagnostics: [rootWrite.diagnostic] };}
-    packageWrites.push({
-      ...rootWrite.candidate,
-    });
+    ) : undefined;
+    let rootContent: Buffer | undefined;
+    let rootWitnesses: MergeFileWitness[] = [];
+    if (rootWrite && 'diagnostic' in rootWrite) {return { ok: false, diagnostics: [rootWrite.diagnostic] };}
+    if (rootWrite) {
+      const encoded = rootWrite.candidate.fileWrite?.contentBase64;
+      if (!encoded) {return { ok: false, diagnostics: [blocked('Р РµРіРёСЃС‚СЂР°С†РёСЏ root РѕР±СЉРµРєС‚Р° РЅРµ СЃРѕРґРµСЂР¶РёС‚ captured Configuration.xml bytes.', input.sourceId)] };}
+      rootContent = Buffer.from(encoded, 'base64');
+      rootWitnesses = [...(rootWrite.candidate.fileWrite?.witnesses ?? [])];
+    } else if (input.rootConfiguration?.targetContent) {
+      rootContent = Buffer.from(input.rootConfiguration.targetContent);
+    }
+    if (!rootContent || !input.rootProperties) {
+      if (rootWrite) {packageWrites.push(rootWrite.candidate);}
+      else {return { ok: false, diagnostics: [blocked('РќРµ СѓРґР°Р»РѕСЃСЊ РїРѕР»СѓС‡РёС‚СЊ captured Configuration.xml РґР»СЏ root-properties write.', input.sourceId)] };}
+    } else {
+      const delta = selectedConfigurationRootMetadataDelta({
+        selectedNodeIds: nodeIds,
+        metadataActionsByNodeId: input.rootProperties.metadataActionsByNodeId,
+      });
+      const rootOutput = await materializeConfigurationRootProperties({
+        target: input.rootProperties.target,
+        source: input.rootProperties.source,
+        contentAfterRootMutations: rootContent,
+        selections: selectedRootProperties,
+        references: input.rootProperties.references,
+        selectedMetadataDelta: delta,
+      });
+      if ('diagnostic' in rootOutput) {return { ok: false, diagnostics: [blocked(rootOutput.diagnostic, input.sourceId)] };}
+      const candidate = await createCapturedOutputCandidate(input, {
+        nodeId: selectedRootProperties[0]?.nodeId ?? rootWrite?.candidate.nodeId ?? 'configuration-root-properties',
+        targetRelativePath: 'Configuration.xml',
+        expectedTargetHash: input.rootProperties.target.rawHash,
+        content: rootOutput.content,
+        witnesses: [...rootWitnesses, ...rootOutput.sourceWitnesses],
+      });
+      packageWrites.push(candidate);
+    }
   }
 
   const deletionWitnessesByOwner = new Map<string, MergeFileWitness[]>();
