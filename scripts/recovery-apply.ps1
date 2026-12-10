@@ -16,7 +16,7 @@ a session log or workspace manifest. Keep baseline archives and other recovery
 copies inside the unique owned workspace so successful finalization can remove them.
 
 .EXAMPLE
-$workspace = & .\scripts\recovery-extract.ps1 -RepositoryPath . -SessionLogDirectory $logDirectory
+$workspace = (& .\scripts\recovery-extract.ps1 -RepositoryPath . -SessionLogDirectory $logDirectory) -replace '^WORKSPACE=', ''
 & .\scripts\recovery-apply.ps1 -RepositoryPath . -WorkspaceDirectory $workspace -ValidationCommand { npm run compile }
 
 & .\scripts\recovery-apply.ps1 -FinalizeLegacy -RepositoryPath . -BaselineCommit $baselineCommit `

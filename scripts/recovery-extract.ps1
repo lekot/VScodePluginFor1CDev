@@ -11,7 +11,7 @@ Keep baseline archives and other recovery copies inside this workspace so a
 verified apply and validation can remove them with the rest of the staging.
 
 .EXAMPLE
-$workspace = & .\scripts\recovery-extract.ps1 -RepositoryPath . -SessionLogDirectory $logDirectory
+$workspace = (& .\scripts\recovery-extract.ps1 -RepositoryPath . -SessionLogDirectory $logDirectory) -replace '^WORKSPACE=', ''
 & .\scripts\recovery-apply.ps1 -RepositoryPath . -WorkspaceDirectory $workspace -ValidationCommand { npm run compile }
 #>
 [CmdletBinding()]
