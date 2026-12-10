@@ -9,6 +9,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { createNativeXmlSupport } = require('./configuration-root-properties-native-xml.cjs');
 const { createNativeFileSupport } = require('./configuration-root-properties-native-files.cjs');
+const { createNativeFinalizationSupport } = require('./configuration-root-properties-native-finalization.cjs');
 const {
   createNativeRestorationSteps,
   runNativeRestorationSteps,
@@ -97,6 +98,20 @@ const fileSupport = createNativeFileSupport({
   getOwnedScratch: () => ownedScratch,
   errorMessage,
 });
+const finalizationSupport = createNativeFinalizationSupport({
+  fs,
+  crypto,
+  path,
+  suiteReports: SUITE_REPORTS,
+  tempPrefix: TEMP_PREFIX,
+  ownershipMarkerName: OWNERSHIP_MARKER_NAME,
+  maxReportBytes: MAX_REPORT_BYTES,
+  files: fileSupport,
+  errorMessage,
+  verifyRestoration(roots, allowedNames) {
+    return verifyExportedRestoration({ ...roots, allowedNames });
+  },
+});
 const {
   assertDirectory,
   assertRegularFile,
@@ -153,8 +168,11 @@ function usage() {
   return [
     'Usage:',
     '  node scripts/test-configuration-root-properties-native.cjs --ib-root <known-existing-root> --ibcmd <ibcmd.exe>',
+    '  node scripts/test-configuration-root-properties-native.cjs --finalize-restoration <attempt-report.json>',
     '',
     'This script accepts only the existing owned infobase and never creates or deletes an infobase.',
+    'The finalization command never invokes ibcmd; it verifies restored exports before removing owned scratch.',
+    'A relative attempt-report path is resolved from suite-reports; absolute paths must point directly there.',
   ].join('\n');
 }
 
@@ -1223,7 +1241,27 @@ function restoreOriginalNativeState(allowedNames) {
 }
 
 async function main() {
-  const cli = parseCli(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv[0] === '--finalize-restoration') {
+    if (argv.length !== 2 || typeof argv[1] !== 'string' || argv[1].trim() === '') {
+      throw new Error('Usage: --finalize-restoration <attempt-report.json>');
+    }
+    const reportArgument = argv[1].trim();
+    const attemptReportPath = path.isAbsolute(reportArgument)
+      ? reportArgument
+      : path.resolve(SUITE_REPORTS, reportArgument);
+    const result = finalizeExportedRestoration(attemptReportPath);
+    process.stdout.write(JSON.stringify({
+      status: result.status,
+      receipt: result.receiptPath,
+      originalAttemptStatus: result.receipt.originalAttemptStatus,
+      originalRestorationStatus: result.receipt.originalRestorationStatus,
+      verification: result.receipt.verification.status,
+      cleanup: result.receipt.cleanup.status,
+    }, null, 2) + '\n');
+    return;
+  }
+  const cli = parseCli(argv);
   if (cli.help) {
     process.stdout.write(usage() + '\n');
     return;
@@ -1436,21 +1474,29 @@ function verifyExportedRestoration(options) {
   return { status: 'passed', cf, cfe };
 }
 
+function finalizeExportedRestoration(attemptReportPath) {
+  return finalizationSupport.finalize(attemptReportPath);
+}
+
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
 if (require.main === module) {
   main().catch((error) => {
-  if (!report.finishedAt) {
-    report.finishedAt = new Date().toISOString();
-  }
-  report.status = report.status === 'blocked' ? 'blocked' : 'failed';
-  report.error = report.error || truncateLog(error && error.stack ? error.stack : errorMessage(error));
-  try {
-    writeReport();
-  } catch {
-    // Keep the original native acceptance failure as the process error.
+  const finalizationRequested = process.argv.slice(2).some((argument) => typeof argument === 'string' &&
+    (argument === '--finalize-restoration' || argument.startsWith('--finalize-restoration=')));
+  if (!finalizationRequested) {
+    if (!report.finishedAt) {
+      report.finishedAt = new Date().toISOString();
+    }
+    report.status = report.status === 'blocked' ? 'blocked' : 'failed';
+    report.error = report.error || truncateLog(error && error.stack ? error.stack : errorMessage(error));
+    try {
+      writeReport();
+    } catch {
+      // Keep the original native acceptance failure as the process error.
+    }
   }
   process.stderr.write((error && error.stack ? error.stack : errorMessage(error)) + '\n');
   process.exitCode = 1;
