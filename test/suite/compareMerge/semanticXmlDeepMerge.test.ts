@@ -18,7 +18,10 @@ import {
   resolveConfigurationRootReference,
   selectedConfigurationRootMetadataDelta,
 } from '../../../src/compareMerge/configurationRootPropertiesReferenceResolver';
+import { captureConfigurationRootPropertiesFromDom } from '../../../src/compareMerge/configurationRootPropertiesCapture';
 import { materializeConfigurationRootProperties } from '../../../src/compareMerge/configurationRootPropertiesMaterializer';
+import { configurationRootPropertyPolicies } from '../../../src/compareMerge/configurationRootPropertiesPolicy';
+import { projectConfigurationRootProperties } from '../../../src/compareMerge/configurationRootPropertiesProjection';
 import { normalizeReferenceValue } from '../../../src/compareMerge/adapters/semanticXml/semanticXmlIdentity';
 import type {
   ConfigurationRootMetadataSelectionAction,
@@ -1499,6 +1502,116 @@ suite('ConfigurationRootPropertiesMaterializer', () => {
     namespaceBindings: [], propertiesValid: true,
   });
 
+  test('materializes DefaultRoles removals when the role is deleted, composes an addition, and keeps reference and patch proofs', async () => {
+    const projection = await projectRootRoles(['Admin', 'Legacy'], ['Legacy', 'New']);
+    const selections = [...projection.selectionsByNodeId.values()];
+    const removeAdmin = selections.find((selection) => selection.operation === 'remove' && selection.itemKey === 'Role.Admin');
+    const addNew = selections.find((selection) => selection.operation === 'add' && selection.itemKey === 'Role.New');
+    assert.ok(removeAdmin, 'projection should expose a removable target role');
+    assert.ok(addNew, 'projection should expose an addable source role');
+
+    const admin = rootRoleReferenceDescriptor('Role.Admin', 'left-source', 'Roles/Admin.xml');
+    const addedRole = rootRoleReferenceDescriptor('Role.New', 'right-source', 'Roles/New.xml');
+    const baseInput = {
+      target: projection.target,
+      source: projection.source,
+      contentAfterRootMutations: projection.target.rawContent,
+      references: projection.references,
+    };
+
+    const stillPresent = await materializeConfigurationRootProperties({
+      ...baseInput,
+      selections: [removeAdmin!],
+      selectedMetadataDelta: emptyRootDelta(),
+    });
+    assert.ok('content' in stillPresent, 'removing the root reference succeeds while its role remains in target metadata');
+    if (!('content' in stillPresent)) {return;}
+    assert.deepStrictEqual(rootDefaultRoleNames(stillPresent.content), ['Role.Legacy']);
+
+    const removedRoleOnly = await materializeConfigurationRootProperties({
+      ...baseInput,
+      selections: [removeAdmin!],
+      selectedMetadataDelta: { additions: [], removals: [admin] },
+    });
+    assert.ok(
+      'content' in removedRoleOnly,
+      `removing the root reference succeeds when the same-preview metadata delta deletes its role: ${'diagnostic' in removedRoleOnly ? removedRoleOnly.diagnostic : 'unexpected output'}`
+    );
+    if (!('content' in removedRoleOnly)) {return;}
+    assert.deepStrictEqual(rootDefaultRoleNames(removedRoleOnly.content), ['Role.Legacy']);
+
+    const mixed = await materializeConfigurationRootProperties({
+      ...baseInput,
+      selections: [removeAdmin!, addNew!],
+      selectedMetadataDelta: { additions: [addedRole], removals: [admin] },
+    });
+    assert.ok('content' in mixed, 'the removal and a separately validated role addition compose together');
+    if (!('content' in mixed)) {return;}
+    assert.deepStrictEqual(rootDefaultRoleNames(mixed.content), ['Role.Legacy', 'Role.New']);
+    assert.ok(mixed.sourceWitnesses.some((witness) => witness.sourceId === 'right-source' && witness.relativePath === 'Roles/New.xml'));
+
+    const rawProofTampered = await materializeConfigurationRootProperties({
+      ...baseInput,
+      target: { ...projection.target, rawHash: 'f'.repeat(64) },
+      selections: [removeAdmin!],
+      selectedMetadataDelta: { additions: [], removals: [admin] },
+    });
+    assert.deepStrictEqual(rawProofTampered, { diagnostic: 'Captured root-properties raw hash изменился после compare.' });
+
+    const patchProofTampered = await materializeConfigurationRootProperties({
+      ...baseInput,
+      selections: [{
+        ...removeAdmin!,
+        candidateFactory: async () => {
+          const candidate = await removeAdmin!.candidateFactory();
+          if (!candidate.ok) {return candidate;}
+          assert.ok(candidate.candidate.xmlPatch);
+          return {
+            ok: true as const,
+            candidate: {
+              ...candidate.candidate,
+              xmlPatch: { ...candidate.candidate.xmlPatch!, expectedOldHash: 'e'.repeat(64) },
+            },
+          };
+        },
+      }],
+      selectedMetadataDelta: { additions: [], removals: [admin] },
+    });
+    assert.ok('diagnostic' in patchProofTampered);
+    if ('diagnostic' in patchProofTampered) {
+      assert.match(patchProofTampered.diagnostic, /captured adapter-view hash/iu);
+    }
+  });
+
+  test('continues to block adding a DefaultRoles reference to a role selected for deletion', async () => {
+    const projection = await projectRootRoles(['Legacy'], ['Legacy', 'Admin']);
+    const addAdmin = [...projection.selectionsByNodeId.values()].find((selection) =>
+      selection.operation === 'add' && selection.itemKey === 'Role.Admin');
+    assert.ok(addAdmin, 'projection should expose the source-only role addition');
+    let candidateExecuted = false;
+    const blocked = await materializeConfigurationRootProperties({
+      target: projection.target,
+      source: projection.source,
+      contentAfterRootMutations: projection.target.rawContent,
+      selections: [{
+        ...addAdmin!,
+        candidateFactory: async () => {
+          candidateExecuted = true;
+          return addAdmin!.candidateFactory();
+        },
+      }],
+      references: projection.references,
+      selectedMetadataDelta: {
+        additions: [],
+        removals: [rootRoleReferenceDescriptor('Role.Admin', 'left-source', 'Roles/Admin.xml')],
+      },
+    });
+
+    assert.ok('diagnostic' in blocked);
+    if ('diagnostic' in blocked) {assert.match(blocked.diagnostic, /удаления/iu);}
+    assert.strictEqual(candidateExecuted, false, 'the resolver blocks before candidate execution');
+  });
+
   test('blocks raw and detached adapter-view proof tampering before candidate execution', async () => {
     const target = snapshot('raw-target', 'adapter-target');
     const source = { ...snapshot('raw-source', 'adapter-source'), sourceId: 'source-source', side: 'source' as const };
@@ -1520,6 +1633,72 @@ suite('ConfigurationRootPropertiesMaterializer', () => {
     assert.deepStrictEqual(adapterTampered, { diagnostic: 'Captured root-properties raw hash изменился после compare.' });
   });
 });
+
+async function projectRootRoles(targetRoles: readonly string[], sourceRoles: readonly string[]) {
+  const target = rootRoleSnapshot('left-source', 'target', 'left', targetRoles);
+  const source = rootRoleSnapshot('right-source', 'source', 'right', sourceRoles);
+  const targetNames = new Set(targetRoles.map((name) => normalizeReferenceValue(`Role.${name}`)));
+  const references = rootReferenceCatalog({
+    target: targetRoles.map((name) => rootRoleReferenceDescriptor(`Role.${name}`, 'left-source', `Roles/${name}.xml`)),
+    incoming: sourceRoles
+      .filter((name) => !targetNames.has(normalizeReferenceValue(`Role.${name}`)))
+      .map((name) => rootRoleReferenceDescriptor(`Role.${name}`, 'right-source', `Roles/${name}.xml`)),
+  });
+  const projection = await projectConfigurationRootProperties({
+    target,
+    source,
+    references,
+    policies: configurationRootPropertyPolicies(),
+    session: makeSession(),
+    strategy: 'full',
+  });
+  return projection;
+}
+
+function rootRoleSnapshot(
+  sourceId: string,
+  side: 'target' | 'source',
+  directory: string,
+  roleNames: readonly string[]
+) {
+  const rawContent = Buffer.from(rootConfigurationXml(roleNames), 'utf8');
+  return captureConfigurationRootPropertiesFromDom({
+    root: parseXmlDocument(rawContent.toString('utf8')).root,
+    rawContent,
+    rawHash: createHash('sha256').update(rawContent).digest('hex'),
+    rootPath: path.resolve(directory),
+    filePath: path.resolve(directory, 'Configuration.xml'),
+    sourceId,
+    side,
+    rootKind: 'cf',
+  });
+}
+
+function rootConfigurationXml(roleNames: readonly string[]): string {
+  const roles = roleNames.map((name) => `<xr:Item xsi:type="xr:MDObjectRef">Role.${name}</xr:Item>`).join('');
+  return `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.17">` +
+    `<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>App</Name><DefaultRoles>${roles}</DefaultRoles></Properties><ChildObjects><Catalog>Keep</Catalog></ChildObjects></Configuration></MetaDataObject>`;
+}
+
+function rootRoleReferenceDescriptor(
+  qualifiedName: string,
+  sourceId: string,
+  relativePath: string
+): ConfigurationRootReferenceDescriptor {
+  return rootReferenceDescriptor({
+    qualifiedName,
+    metadataType: 'Role',
+    sourceId,
+    relativePath,
+    expectedHash: createHash('sha256').update(`${sourceId}\0${relativePath}`).digest('hex'),
+  });
+}
+
+function rootDefaultRoleNames(content: Buffer): string[] {
+  const root = parseXmlDocument(content.toString('utf8')).root;
+  const properties = findElement(findElement(root, 'Configuration'), 'Properties');
+  return elementChildren(findElement(properties, 'DefaultRoles')).map(textContent);
+}
 
 function rootReferenceDescriptor(
   overrides: Partial<ConfigurationRootReferenceDescriptor> = {}

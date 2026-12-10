@@ -20,7 +20,11 @@ export async function materializeConfigurationRootProperties(
   ];
   const patches = [];
   for (const selection of input.selections) {
-    if (selection.property === 'DefaultLanguage' || selection.property === 'DefaultRoles') {
+    const isDefaultRolesRemoval = selection.property === 'DefaultRoles' && selection.operation === 'remove';
+    if (isDefaultRolesRemoval && !selection.itemKey) {
+      return { diagnostic: 'Корневое свойство DefaultRoles не содержит проверяемого ключа ссылки.' };
+    }
+    if (!isDefaultRolesRemoval && (selection.property === 'DefaultLanguage' || selection.property === 'DefaultRoles')) {
       const targetType = selection.property === 'DefaultLanguage' ? 'Language' : 'Role';
       if (!selection.itemKey) {return { diagnostic: `Корневое свойство ${selection.property} не содержит проверяемого ключа ссылки.` };}
       const resolved = resolveConfigurationRootReference({

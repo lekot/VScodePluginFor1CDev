@@ -41,6 +41,12 @@ suite('CFE root purpose semantic merge', () => {
         assert.ok(comment.mergeable, JSON.stringify(comment.mergeState));
         const ru = collectNodes(synonym).find((child) => child.label === 'ru' && child.mergeable);
         assert.ok(ru, JSON.stringify(synonym));
+        const retainedEnglishRows = synonym.children.filter((child) => child.label === 'en');
+        assert.strictEqual(retainedEnglishRows.length, 1, JSON.stringify(synonym));
+        assert.strictEqual(retainedEnglishRows[0]!.leftValue, 'target en only');
+        assert.strictEqual(retainedEnglishRows[0]!.mergeable, false);
+        assert.strictEqual(retainedEnglishRows[0]!.destructive, undefined);
+        assert.strictEqual(retainedEnglishRows[0]!.mergeState?.state, 'readOnly');
         assert.ok(module.mergeable, JSON.stringify(module.mergeState));
         const preview = await createPreview(compare.result, [comment.id, ru!.id, module.id]);
         assert.strictEqual(preview.items.filter((item) => item.previewPath === 'Configuration.xml').length, 1);
@@ -70,6 +76,96 @@ suite('CFE root purpose semantic merge', () => {
         assert.ok(elementChildren(childObjects!).some((node) => node.localName === 'CommonModule' && textContent(node) === 'Ext_NewModule'));
         assert.strictEqual(await readUtf8(source, 'Configuration.xml'), sourceBefore);
         assert.notStrictEqual(after, before);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('keeps a target-only CFE LocalString language once and preserves whitespace content', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target');
+      const source = path.join(tempRoot, 'source');
+      await writeDesignerConfiguration(target, {
+        version: '2.17', uuid: UUID.targetRoot, name: 'TargetExtension', purpose: 'Customization',
+        rootPropertiesXml: '<Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>shared ru</v8:content></v8:item><v8:item><v8:lang>en</v8:lang><v8:content>   </v8:content></v8:item></Synonym>',
+      });
+      await writeDesignerConfiguration(source, {
+        version: '2.17', uuid: UUID.sourceRoot, name: 'SourceExtension', purpose: 'Customization',
+        rootPropertiesXml: '<Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>shared ru</v8:content></v8:item></Synonym>',
+      });
+      await addRootNamespaces(target);
+      await addRootNamespaces(source);
+      const compare = await openCompare(tempRoot, target, source);
+      try {
+        const synonym = findNode(compare.result.projection.root, 'Синоним');
+        const englishRows = synonym.children.filter((child) => child.label === 'en');
+        assert.strictEqual(englishRows.length, 1, JSON.stringify(synonym));
+        const english = englishRows[0]!;
+        assert.strictEqual(english.status, 'leftOnly');
+        assert.strictEqual(english.leftValue, '   ');
+        assert.strictEqual(english.mergeable, false);
+        assert.strictEqual(english.destructive, undefined);
+        assert.strictEqual(english.mergeState?.state, 'readOnly');
+        assert.ok(!compare.result.workspace.listMergeableNodeIds().includes(english.id));
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('adds a source-only CFE LocalString language and treats empty content as an update', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target');
+      const source = path.join(tempRoot, 'source');
+      await writeDesignerConfiguration(target, {
+        version: '2.17', uuid: UUID.targetRoot, name: 'TargetExtension', purpose: 'Customization',
+        rootPropertiesXml: '<Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>target ru</v8:content></v8:item><v8:item><v8:lang>en</v8:lang><v8:content>   </v8:content></v8:item></Synonym>',
+      });
+      await writeDesignerConfiguration(source, {
+        version: '2.17', uuid: UUID.sourceRoot, name: 'SourceExtension', purpose: 'Customization',
+        rootPropertiesXml: '<Synonym><v8:item><v8:lang>ru</v8:lang><v8:content></v8:content></v8:item><v8:item><v8:lang>de</v8:lang><v8:content>source de</v8:content></v8:item></Synonym>',
+      });
+      await addRootNamespaces(target);
+      await addRootNamespaces(source);
+      const compare = await openCompare(tempRoot, target, source);
+      try {
+        const synonym = findNode(compare.result.projection.root, 'Синоним');
+        const englishRows = synonym.children.filter((child) => child.label === 'en');
+        assert.strictEqual(englishRows.length, 1, JSON.stringify(synonym));
+        assert.strictEqual(englishRows[0]!.leftValue, '   ');
+        assert.strictEqual(englishRows[0]!.mergeable, false);
+        assert.strictEqual(englishRows[0]!.destructive, undefined);
+
+        const russian = collectNodes(synonym).find((child) => child.label === 'ru' && child.mergeable);
+        const germanRows = synonym.children.filter((child) => child.label === 'de');
+        assert.ok(russian, JSON.stringify(synonym));
+        assert.strictEqual(russian.status, 'changed');
+        assert.strictEqual(germanRows.length, 1, JSON.stringify(synonym));
+        assert.strictEqual(germanRows[0]!.status, 'rightOnly');
+        assert.strictEqual(germanRows[0]!.mergeable, true);
+        assert.strictEqual(germanRows[0]!.destructive, undefined);
+
+        const preview = await createPreview(compare.result, [russian.id, germanRows[0]!.id]);
+        assert.strictEqual(preview.items.filter((item) => item.previewPath === 'Configuration.xml').length, 1);
+        await execute(compare.result, preview.previewId);
+
+        const root = parseXmlDocument(await readUtf8(target, 'Configuration.xml')).root;
+        const configuration = elementChildren(root).find((node) => node.localName === 'Configuration');
+        assert.ok(configuration);
+        const properties = elementChildren(configuration!).find((node) => node.localName === 'Properties');
+        assert.ok(properties);
+        const synonymElement = elementChildren(properties!).find((node) => node.localName === 'Synonym');
+        assert.ok(synonymElement);
+        const localStrings = new Map(elementChildren(synonymElement!).map((item) => {
+          const lang = elementChildren(item).find((node) => node.localName === 'lang');
+          const content = elementChildren(item).find((node) => node.localName === 'content');
+          return [textContent(lang!), textContent(content!)] as const;
+        }));
+        assert.strictEqual(localStrings.size, 3);
+        assert.strictEqual(localStrings.get('ru'), '');
+        assert.strictEqual(localStrings.get('en'), '   ');
+        assert.strictEqual(localStrings.get('de'), 'source de');
       } finally {
         await compare.dispose();
       }

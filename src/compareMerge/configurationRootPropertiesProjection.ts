@@ -114,10 +114,15 @@ export async function projectConfigurationRootProperties(
         const profile = fields.find((candidate) => candidate.name === fieldName);
         const policy = profile?.policy;
         if (!profile || !policy) {continue;}
+        const sourceKeys = new Set((profile.sourceValidation?.items ?? []).map((item) => item.key));
+        const targetOnlyLocalStringKeys = policy.shape === 'LocalString'
+          ? new Set((profile.targetValidation?.items ?? []).filter((item) => !sourceKeys.has(item.key)).map((item) => item.key))
+          : new Set<string>();
         const transformed = transformRootPropertyNode({
           node,
           fieldName,
           policy,
+          targetOnlyLocalStringKeys,
           input,
           candidateFactories: result.candidateFactories,
           selectionsByNodeId,
@@ -572,11 +577,13 @@ function transformRootPropertyNode(input: {
   readonly node: CompareTreeNode;
   readonly fieldName: string;
   readonly policy: ConfigurationRootPropertyPolicy;
+  readonly targetOnlyLocalStringKeys: ReadonlySet<string>;
   readonly input: ConfigurationRootPropertiesInput;
   readonly candidateFactories: ReadonlyMap<string, ExecutableCandidateFactory>;
   readonly selectionsByNodeId: Map<string, ConfigurationRootPropertySelection>;
 }): CompareTreeNode | undefined {
   const { node, fieldName, policy } = input;
+  if (policy.shape === 'LocalString' && isTargetOnlyLocalStringItem(node, fieldName, input.targetOnlyLocalStringKeys)) {return undefined;}
   const pointer = nodePointer(node);
   const pointerField = pointer ? topLevelPropertyFromPointer(pointer) : undefined;
   if (pointerField && pointerField !== fieldName) {return undefined;}
@@ -619,6 +626,28 @@ function transformRootPropertyNode(input: {
     ...(mergeState ? { mergeState } : {}),
     children,
   };
+}
+
+function isTargetOnlyLocalStringItem(
+  node: CompareTreeNode,
+  fieldName: string,
+  targetOnlyLocalStringKeys: ReadonlySet<string>,
+): boolean {
+  if (node.kind !== 'xmlElement' || node.status !== 'leftOnly' || targetOnlyLocalStringKeys.size === 0) {return false;}
+  const pointer = nodePointer(node);
+  if (!pointer) {return false;}
+  try {
+    const segments = parseXmlAddressPointer(pointer);
+    return segments.length === 5 &&
+      segments[0]!.localName === 'MetaDataObject' &&
+      segments[1]!.localName === 'Configuration' &&
+      segments[2]!.localName === 'Properties' &&
+      segments[3]!.localName === fieldName &&
+      segments[4]!.localName === 'item' &&
+      targetOnlyLocalStringKeys.has(node.label.toLocaleLowerCase('en-US'));
+  } catch {
+    return false;
+  }
 }
 
 function operationFor(policy: ConfigurationRootPropertyPolicy, status: CompareTreeStatus): ConfigurationRootPropertyPolicy['operations'][number] | undefined {

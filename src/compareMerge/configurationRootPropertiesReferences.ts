@@ -296,7 +296,7 @@ function isSafeRelativePath(value: string): boolean {
 }
 
 function samePath(left: string, right: string): boolean {
-  const normalize = (value: string): string => path.resolve(value).replace(/[\\/]+$/u, '').toLocaleLowerCase('en-US');
+  const normalize = (value: string): string => path.resolve(value).toLocaleLowerCase('en-US');
   return normalize(left) === normalize(right);
 }
 
