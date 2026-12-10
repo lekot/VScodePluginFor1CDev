@@ -4,7 +4,6 @@ import { pathToFileURL } from 'url';
 import { parseBslRoutines } from '../../bsl/routineRangeProvider';
 import type { BslRoutineInfo } from '../../bsl/bslRoutineTypes';
 import { trimTrailingBslLineBreaks } from '../bsl/bslLineEndings';
-import type { MetadataStandardModuleDescriptor } from '../../constants/metadataModuleDescriptors';
 import type { CompareMessage } from '../domain/compareContracts';
 import type { CompareTreeNode } from '../compareTreeTypes';
 import { diffBslModules } from '../bsl/bslRoutineDiff';
@@ -18,14 +17,14 @@ import { scanBslInterceptorBlocks } from '../../extensionSupport/cfeProject/bslI
 import { captureMergePath } from '../merge/mergeSnapshot';
 import type { MergeCandidate, MergeFileWitness } from '../merge/mergePreview';
 import type { ExtensionLinkedRoutineSelection } from './extensionLinkedDesignerBsl';
-import type { ExtensionBslBaseModule, ExtensionBslCapturedModule, ExtensionBslDecoratorIdentity, ExtensionBslModulePermission } from './extensionBslModuleTypes';
+import type { ExtensionBslBaseModule, ExtensionBslCapturedModule, ExtensionBslDecoratorIdentity, ExtensionBslModulePermission, ExtensionBslRoutineModuleDescriptor } from './extensionBslModuleTypes';
 import type { ExtensionMetadataIndex } from './extensionMetadataIndex';
 import type { ExtensionTransferRow } from './extensionTransfer';
 
 export function buildExtensionBslRoutineNodes(input: {
   readonly row: ExtensionTransferRow;
   readonly moduleId: string;
-  readonly descriptor: MetadataStandardModuleDescriptor;
+  readonly descriptor: ExtensionBslRoutineModuleDescriptor;
   readonly targetRoot: ExtensionMetadataIndex;
   readonly incomingRoot: ExtensionMetadataIndex;
   readonly targetRelativePath: string;

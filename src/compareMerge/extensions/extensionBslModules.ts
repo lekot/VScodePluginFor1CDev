@@ -15,7 +15,7 @@ import { captureMergePath } from '../merge/mergeSnapshot';
 import { MISSING_TARGET_HASH, type MergeFileWitness } from '../merge/mergePreview';
 import type { ExtensionIndexedObject, ExtensionMetadataIndex } from './extensionMetadataIndex';
 import type { ExtensionTransferRow } from './extensionTransfer';
-import type { ExtensionBslBaseModule, ExtensionBslCapturedModule, ExtensionBslProjection, ExtensionBslWholeModuleSelection } from './extensionBslModuleTypes';
+import type { ExtensionBslBaseModule, ExtensionBslCapturedModule, ExtensionBslProjection, ExtensionBslRoutineModuleDescriptor, ExtensionBslWholeModuleSelection } from './extensionBslModuleTypes';
 import { buildExtensionBslRoutineNodes } from './extensionBslRoutineProjection';
 import { hasChangeAndValidateDecorator } from './extensionInterceptScanner';
 import type { ExtensionBslBaseOwnerLookupContext } from './extensionBslBaseOwnerLookup';
@@ -36,6 +36,12 @@ const BSL_KIND_MAP: Readonly<Record<CfeModuleKind, SupportedBslModuleKind>> = {
   ManagerModule: 'Manager',
   RecordSetModule: 'RecordSet',
   ValueManagerModule: 'ValueManager',
+};
+
+const COMMON_COMMAND_MODULE_DESCRIPTOR: ExtensionBslRoutineModuleDescriptor & Pick<MetadataStandardModuleDescriptor, 'fileName'> = {
+  kind: 'CommandModule',
+  label: 'Модуль команды',
+  fileName: 'CommandModule.bsl',
 };
 
 export async function projectExtensionStandardBslModules(input: {
@@ -191,7 +197,126 @@ export async function projectExtensionStandardBslModules(input: {
       rightText: source.source,
     }));
   }
+  if (targetOwner.metadataType === 'CommonCommand' && sourceOwner.metadataType === 'CommonCommand') {
+    const command = await projectExtensionCommonCommandModule(input);
+    nodes.push(...command.nodes);
+    mergeableNodeIds.push(...command.mergeableNodeIds);
+    for (const [id, selection] of command.routineSelections) {routineSelections.set(id, selection);}
+    for (const [id, selection] of command.moduleSelections) {moduleSelections.set(id, selection);}
+    moduleSnapshots.push(...command.moduleSnapshots);
+    for (const [id, comparison] of command.comparisons) {comparisons.set(id, comparison);}
+    diagnostics.push(...command.diagnostics);
+  }
   return { nodes, mergeableNodeIds, routineSelections, moduleSelections, moduleSnapshots, comparisons, diagnostics };
+}
+
+async function projectExtensionCommonCommandModule(input: {
+  readonly row: ExtensionTransferRow;
+  readonly targetRoot: ExtensionMetadataIndex;
+  readonly incomingRoot: ExtensionMetadataIndex;
+  readonly rightSnapshotId: string;
+  readonly baseOwnerLookup: ExtensionBslBaseOwnerLookupContext;
+}): Promise<ExtensionBslProjection> {
+  const empty: ExtensionBslProjection = {
+    nodes: [], mergeableNodeIds: [], routineSelections: new Map(), moduleSelections: new Map(),
+    moduleSnapshots: [], comparisons: new Map(), diagnostics: [],
+  };
+  const { row, targetRoot, incomingRoot } = input;
+  const targetOwner = row.target;
+  const sourceOwner = row.incoming;
+  const targetIdentity = targetOwner?.identity;
+  const sourceIdentity = sourceOwner?.identity;
+  if (targetRoot.rootKind !== 'cfe' || incomingRoot.rootKind !== 'cfe'
+    || targetOwner?.metadataType !== 'CommonCommand' || sourceOwner?.metadataType !== 'CommonCommand'
+    || !targetOwner.descriptorRelativePath || !targetOwner.descriptorHash
+    || !sourceOwner.descriptorRelativePath || !sourceOwner.descriptorHash
+    || !targetIdentity || !sourceIdentity
+    || targetIdentity.type !== 'CommonCommand' || sourceIdentity.type !== 'CommonCommand'
+    || targetIdentity.ownership !== 'own' || sourceIdentity.ownership !== 'own'
+    || targetIdentity.uuid.toLowerCase() !== sourceIdentity.uuid.toLowerCase()
+    || targetOwner.qualifiedName !== sourceOwner.qualifiedName
+    || targetOwner.qualifiedName !== row.qualifiedName
+    || row.action !== 'full-copy' || row.reason) {
+    return empty;
+  }
+  const targetRelativePath = moduleRelativePath(targetOwner, COMMON_COMMAND_MODULE_DESCRIPTOR);
+  const sourceRelativePath = moduleRelativePath(sourceOwner, COMMON_COMMAND_MODULE_DESCRIPTOR);
+  if (!targetRelativePath || !sourceRelativePath) {return empty;}
+  const targetFiles = exactFiles(targetOwner, targetRelativePath);
+  const sourceFiles = exactFiles(sourceOwner, sourceRelativePath);
+  if (targetFiles.length > 1 || sourceFiles.length > 1) {
+    const moduleId = `extension:${row.id}:bsl:CommandModule`;
+    const nodeId = `bsl:module:${moduleId}`;
+    const reason = 'Путь CommandModule CommonCommand неоднозначен; глубокое сравнение и перенос заблокированы.';
+    return {
+      ...empty,
+      nodes: [moduleErrorNode(nodeId, moduleId, COMMON_COMMAND_MODULE_DESCRIPTOR.label, 'changed', reason)],
+      diagnostics: [compareDiagnostic(reason, incomingRoot.sourceId, nodeId)],
+    };
+  }
+  const targetFile = targetFiles[0];
+  const sourceFile = sourceFiles[0];
+  if (!targetFile || !sourceFile) {return empty;}
+
+  const moduleId = `extension:${row.id}:bsl:CommandModule`;
+  const nodeId = `bsl:module:${moduleId}`;
+  const witnesses = moduleWitnesses(row, COMMON_COMMAND_MODULE_DESCRIPTOR, input.baseOwnerLookup, targetFile, sourceFile);
+  const [target, source] = await Promise.all([
+    captureModule(targetRoot, targetOwner, targetFile, 'Command', moduleId),
+    captureModule(incomingRoot, sourceOwner, sourceFile, 'Command', moduleId),
+  ]);
+  if (!target || !source) {
+    const reason = 'CommandModule CommonCommand изменился после индексации или не прошёл безопасный захват; глубокое сравнение заблокировано.';
+    return {
+      ...empty,
+      nodes: [moduleErrorNode(nodeId, moduleId, COMMON_COMMAND_MODULE_DESCRIPTOR.label, 'changed', reason)],
+      diagnostics: [compareDiagnostic(reason, incomingRoot.sourceId, nodeId)],
+    };
+  }
+  const permission = moduleTransferPermission(row, input.baseOwnerLookup);
+  if (!permission.allowed) {return empty;}
+  const routineSelections = new Map<string, import('./extensionLinkedDesignerBsl').ExtensionLinkedRoutineSelection>();
+  const children = buildExtensionBslRoutineNodes({
+    row, moduleId, descriptor: COMMON_COMMAND_MODULE_DESCRIPTOR, targetRoot, incomingRoot,
+    targetRelativePath, sourceRelativePath, rightSnapshotId: input.rightSnapshotId,
+    target, source, permission, witnesses, routineSelections,
+  });
+  const mergeableNodeIds = children.filter((child) => routineSelections.has(child.id)).map((child) => child.id);
+  if (target.decoratorError || source.decoratorError) {
+    const reason = target.decoratorError ?? source.decoratorError!;
+    children.unshift(diagnosticNode(`${nodeId}:decorator`, reason));
+  }
+  const diff = diffBslModules({ left: target.index, right: source.index });
+  if (diff.nonRoutineChange) {children.push(diagnosticNode(`${nodeId}:nonroutine`, diff.nonRoutineChange.message));}
+  for (const diagnostic of diff.diagnostics.filter((item) => item.blocking)) {
+    children.push(diagnosticNode(`${nodeId}:parse:${children.length}`, diagnostic.message));
+  }
+  const status = targetFile.hash === sourceFile.hash ? 'equal' : 'changed';
+  const nodes: CompareTreeNode[] = [{
+    id: nodeId, label: COMMON_COMMAND_MODULE_DESCRIPTOR.label, kind: 'bslModule', status, mergeable: false,
+    mergeState: { state: 'readOnly', reason: 'Выберите безопасное изменение отдельной процедуры.' },
+    presentation: {
+      metadataType: targetOwner.metadataType, moduleKind: 'CommandModule',
+      qualifiedName: row.qualifiedName, bslRoutineAnalysis: 'complete',
+    },
+    children,
+  }];
+  const moduleSnapshots: import('./extensionBslModuleTypes').ExtensionBslModuleSnapshot[] = [{
+    moduleId, targetRelativePath, sourceRelativePath,
+    targetHash: targetFile.hash, sourceHash: sourceFile.hash,
+    targetContent: target.source, sourceContent: source.source,
+    rowId: row.id, moduleKind: 'CommandModule', sourceWitnesses: witnesses,
+    routineCandidateIds: new Map(children.filter((child) => routineSelections.has(child.id)).map((child) => [child.label, child.id])),
+  }];
+  const comparisons = new Map<string, BslModuleComparisonReference>([[nodeId, createBslModuleComparisonReference({
+    nodeId,
+    moduleLabel: `${row.qualifiedName}: ${COMMON_COMMAND_MODULE_DESCRIPTOR.label}`,
+    leftFilePath: path.join(targetRoot.canonicalRootPath ?? targetRoot.rootPath, targetRelativePath),
+    rightFilePath: path.join(incomingRoot.canonicalRootPath ?? incomingRoot.rootPath, sourceRelativePath),
+    leftText: target.source,
+    rightText: source.source,
+  })]]);
+  return { nodes, mergeableNodeIds, routineSelections, moduleSelections: new Map(), moduleSnapshots, comparisons, diagnostics: [] };
 }
 
 function descriptorsByKind(descriptors: readonly MetadataStandardModuleDescriptor[]): Map<StandardModuleKind, MetadataStandardModuleDescriptor> {
@@ -311,7 +436,7 @@ async function captureIndexedFile(root: ExtensionMetadataIndex, file: ExtensionI
     ? Buffer.from(snapshot.contentBase64, 'base64') : undefined;
 }
 
-function moduleRelativePath(owner: ExtensionIndexedObject, descriptor: MetadataStandardModuleDescriptor): string | undefined {
+function moduleRelativePath(owner: ExtensionIndexedObject, descriptor: Pick<MetadataStandardModuleDescriptor, 'fileName'>): string | undefined {
   return owner.sidecarRelativePath
     ? path.posix.join(owner.sidecarRelativePath.replace(/\\/gu, '/'), 'Ext', descriptor.fileName)
     : undefined;
@@ -329,7 +454,7 @@ function normalizeRelative(value: string): string {
 
 function moduleWitnesses(
   row: ExtensionTransferRow,
-  descriptor: MetadataStandardModuleDescriptor,
+  descriptor: Pick<MetadataStandardModuleDescriptor, 'fileName'>,
   baseOwnerLookup: ExtensionBslBaseOwnerLookupContext,
   targetModule?: ExtensionIndexedObject['sidecarFiles'][number],
   sourceModule?: ExtensionIndexedObject['sidecarFiles'][number],

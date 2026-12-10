@@ -3485,6 +3485,223 @@ suite('Extension-aware configuration compare', () => {
     });
   });
 
+  test('deep-parses equal paired CommonCommand CommandModule routines', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own',
+      };
+      const moduleText = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n';
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeCompareBytes(target, 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl', moduleText);
+      await writeCompareBytes(source, 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl', moduleText);
+
+      const compare = await openCompare(tempRoot, target, source);
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.presentation?.moduleKind === 'CommandModule',
+        );
+        assert.ok(module, 'a paired CommonCommand CommandModule must be parsed even when owner and file snapshots are equal');
+        assert.strictEqual(module!.status, 'equal');
+        const routine = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Existing');
+        assert.ok(routine, 'the equal command routine must remain visible in the deep projection');
+        assert.strictEqual(routine!.status, 'equal');
+        assert.strictEqual(module!.presentation?.moduleKind, 'CommandModule', 'the command module must keep its actual metadata kind');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('merges paired CommonCommand logical changes and insertions while preserving target bytes', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own',
+      };
+      const modulePath = 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl';
+      const targetText = [
+        'Procedure Existing()', '  If A Then', '    A = 1;', '  EndIf;',
+        '  If B Then', '    B = 1;', '  EndIf;', 'EndProcedure',
+        'Procedure TargetOnly()', '  TargetValue = 1;', 'EndProcedure', '',
+      ].join('\r\n');
+      const sourceText = [
+        'Procedure Existing()', '  If A Then', '    A = 1;', '  EndIf;',
+        '  Try', '    IncomingValue = 2;', '  Except', '    IncomingValue = 0;', '  EndTry;',
+        '  If B Then', '    B = 1;', '  EndIf;', 'EndProcedure',
+        'Procedure SourceOnly()', '  SourceValue = 1;', 'EndProcedure', '',
+      ].join('\r\n');
+      const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+      const targetBytes = Buffer.concat([bom, Buffer.from(targetText, 'utf8')]);
+      const sourceBytes = Buffer.concat([bom, Buffer.from(sourceText, 'utf8')]);
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeCompareBytes(target, modulePath, targetBytes);
+      await writeCompareBytes(source, modulePath, sourceBytes);
+      const targetDescriptor = await fs.readFile(path.join(target, 'CommonCommands/Ext_Refresh.xml'));
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.presentation?.moduleKind === 'CommandModule',
+        );
+        assert.ok(module, 'the paired CommonCommand module must expose routine candidates');
+        const existing = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Existing');
+        const sourceOnly = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'SourceOnly');
+        const targetOnly = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'TargetOnly');
+        assert.ok(existing?.mergeable, `the safe logical command routine edit must be selectable: ${JSON.stringify(existing)}`);
+        assert.ok(sourceOnly?.mergeable, 'an independent source command routine must be selectable');
+        assert.strictEqual(targetOnly?.mergeable, false, 'the target-only command routine remains unselected');
+
+        const preview = await createPreview(compare.result, [existing!.id, sourceOnly!.id]);
+        await execute(compare.result, preview.previewId);
+        const output = await fs.readFile(path.join(target, modulePath));
+        assert.strictEqual(output.subarray(0, 3).equals(bom), true, 'target BOM is preserved');
+        const outputText = output.toString('utf8');
+        assert.ok(outputText.includes('\r\n') && !/(^|[^\r])\n|\r(?!\n)/u.test(outputText), 'target CRLF line endings are preserved');
+        assert.match(outputText, /IncomingValue = 2;/u, 'the selected logical insertion is applied');
+        assert.match(outputText, /Procedure SourceOnly\(\)/u, 'the selected source-only routine is appended');
+        assert.ok(outputText.includes('Procedure TargetOnly()\r\n  TargetValue = 1;\r\nEndProcedure'),
+          'the unselected target-only routine keeps its complete target byte span');
+        assert.deepStrictEqual(await fs.readFile(path.join(source, modulePath)), sourceBytes, 'source bytes stay unchanged');
+        assert.deepStrictEqual(await fs.readFile(path.join(target, 'CommonCommands/Ext_Refresh.xml')), targetDescriptor,
+          'routine edits do not replace the target owner descriptor');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('binds paired CommonCommand routine candidates to raw target, source, and owner snapshots', async () => {
+    await withTempRoot(async (tempRoot) => {
+      for (const drift of ['target-module', 'source-module', 'owner-descriptor'] as const) {
+        const caseRoot = path.join(tempRoot, drift);
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        const owner: ExtensionCompareObjectFixture = {
+          type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own',
+        };
+        const modulePath = 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl';
+        const targetText = 'Procedure Existing()\n  If A Then\n    A = 1;\n  EndIf;\n  If B Then\n    B = 1;\n  EndIf;\nEndProcedure\n';
+        const sourceText = 'Procedure Existing()\n  If A Then\n    A = 1;\n  EndIf;\n  Try\n    IncomingValue = 2;\n  Except\n    IncomingValue = 0;\n  EndTry;\n  If B Then\n    B = 1;\n  EndIf;\nEndProcedure\n';
+        await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        await writeCompareBytes(target, modulePath, targetText);
+        await writeCompareBytes(source, modulePath, sourceText);
+
+        const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) =>
+            node.kind === 'bslModule' && node.presentation?.moduleKind === 'CommandModule',
+          );
+          const routine = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Existing');
+          assert.ok(routine?.mergeable, `${drift}: the candidate must exist before mutating a witness`);
+          if (drift === 'target-module') {
+            await writeCompareBytes(target, modulePath, targetText.replace('A = 1;', 'A = 9;'));
+          } else if (drift === 'source-module') {
+            await writeCompareBytes(source, modulePath, `${sourceText}\n// changed after compare\n`);
+          } else {
+            await fs.appendFile(path.join(target, 'CommonCommands/Ext_Refresh.xml'), '\n<!-- changed after compare -->', 'utf8');
+          }
+
+          const preview = await compare.result.workspace.createPreviewForNodeIds([routine!.id]);
+          assert.strictEqual(preview.ok, false, `${drift}: changed raw compare witness must reject preview`);
+          assert.ok(preview.diagnostics.some((diagnostic) => diagnostic.blocking),
+            `${drift}: witness rejection must be reported: ${JSON.stringify(preview.diagnostics)}`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('does not project CommonCommand routines for absent files or unproven owner identity', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const cases = [
+        {
+          name: 'source-only command module', target: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own' },
+          source: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own' }, targetFile: false, sourceFile: true,
+        },
+        {
+          name: 'target-only command module', target: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own' },
+          source: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own' }, targetFile: true, sourceFile: false,
+        },
+        {
+          name: 'different own UUIDs', target: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own' },
+          source: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModuleLocal, belonging: 'Own' }, targetFile: true, sourceFile: true,
+        },
+        {
+          name: 'mixed ownership', target: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own' },
+          source: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModuleLocal, belonging: 'Adopted', anchorUuid: UUID.commonModule }, targetFile: true, sourceFile: true,
+        },
+        {
+          name: 'adopted owners with distinct local UUIDs',
+          target: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModuleLocal, belonging: 'Adopted', anchorUuid: UUID.commonModule },
+          source: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.catalogOther, belonging: 'Adopted', anchorUuid: UUID.commonModule }, targetFile: true, sourceFile: true,
+        },
+      ] as const;
+      for (const [index, scenario] of cases.entries()) {
+        const caseRoot = path.join(tempRoot, String(index));
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [scenario.target] });
+        await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [scenario.source] });
+        if (scenario.targetFile) {
+          await writeCompareBytes(target, 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl', 'Procedure Existing()\nEndProcedure\n');
+        }
+        if (scenario.sourceFile) {
+          await writeCompareBytes(source, 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl', 'Procedure SourceOnly()\nEndProcedure\n');
+        }
+
+        const compare = await openCompare(tempRoot, target, source);
+        try {
+          const commandNodes = collectNodes(compare.result.projection.root).filter((node) =>
+            (node.kind === 'bslModule' || node.kind === 'bslRoutine') && node.presentation?.moduleKind === 'CommandModule',
+          );
+          assert.deepStrictEqual(commandNodes, [], `${scenario.name}: command routines require both exact own/own snapshots`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('rejects simultaneous CommonCommand owner and child routine selection before preview', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own',
+      };
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeCompareBytes(target, 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl', 'Procedure Existing()\nEndProcedure\n');
+      await writeCompareBytes(source, 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl', 'Procedure Existing()\nEndProcedure\nProcedure SourceOnly()\nEndProcedure\n');
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const ownerNode = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'extensionMetadataObject' && node.label === 'CommonCommand.Ext_Refresh',
+        );
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.presentation?.moduleKind === 'CommandModule',
+        );
+        const routine = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'SourceOnly');
+        assert.ok(ownerNode, 'the paired CommonCommand full-copy row must remain selectable');
+        assert.ok(routine?.mergeable, 'the independent command routine must be selectable');
+        const preview = await compare.result.workspace.createPreviewForNodeIds([ownerNode!.id, routine!.id]);
+        assert.strictEqual(preview.ok, false, 'owner copy and child routine must not produce overlapping writes');
+        assert.ok(preview.diagnostics.some((diagnostic) => diagnostic.suggestedAction?.includes('Нельзя одновременно выбрать полный перенос объекта')),
+          JSON.stringify(preview.diagnostics));
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
   test('keeps common CF owners out of the base proof for own/own CFE modules', async () => {
     await withTempRoot(async (tempRoot) => {
       const base = path.join(tempRoot, 'base-cf');

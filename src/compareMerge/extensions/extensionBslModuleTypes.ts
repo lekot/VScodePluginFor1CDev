@@ -3,7 +3,7 @@ import type { CompareTreeNode } from '../compareTreeTypes';
 import type { BslModuleComparisonReference } from '../bsl/bslModuleComparison';
 import type { LinkedFormModuleSnapshot } from '../linkedDesignerTypes';
 import type { MergeFileWitness } from '../merge/mergePreview';
-import type { MetadataStandardModuleDescriptor } from '../../constants/metadataModuleDescriptors';
+import type { MetadataStandardModuleDescriptor, StandardModuleKind } from '../../constants/metadataModuleDescriptors';
 import type { ExtensionTransferRow } from './extensionTransfer';
 import type { ExtensionLinkedRoutineSelection } from './extensionLinkedDesignerBsl';
 import type { CfeModuleKind } from '../../extensionSupport/cfeProject/interceptorTypes';
@@ -39,9 +39,16 @@ export interface ExtensionBslWholeModuleSelection {
   readonly sourceWitnesses: readonly MergeFileWitness[];
 }
 
+export interface ExtensionBslRoutineModuleDescriptor {
+  readonly kind: StandardModuleKind | 'CommandModule';
+  readonly label: string;
+}
+
+export type ExtensionBslModuleSnapshotKind = CfeModuleKind | 'CommandModule';
+
 export interface ExtensionBslModuleSnapshot extends LinkedFormModuleSnapshot {
   readonly rowId: string;
-  readonly moduleKind: CfeModuleKind;
+  readonly moduleKind: ExtensionBslModuleSnapshotKind;
   readonly sourceWitnesses: readonly MergeFileWitness[];
 }
 
