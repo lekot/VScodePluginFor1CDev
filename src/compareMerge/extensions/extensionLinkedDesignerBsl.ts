@@ -3,7 +3,8 @@ import { pathToFileURL } from 'url';
 
 import { parseBslRoutines } from '../../bsl/routineRangeProvider';
 import type { BslRoutineInfo } from '../../bsl/bslRoutineTypes';
-import { fingerprintBslRoutineConditionalContexts } from '../bsl/bslModuleIndexer';
+import { fingerprintBslRoutineConditionalContexts, indexBslModuleSource, type BslModuleIdentity } from '../bsl/bslModuleIndexer';
+import { diffBslModules } from '../bsl/bslRoutineDiff';
 import type { AdapterCompareInput, ExecutableCandidateFactory } from '../adapters/mergeAdapter';
 import type { CompareMessage } from '../domain/compareContracts';
 import type { CompareTreeNode } from '../compareTreeTypes';
@@ -17,6 +18,11 @@ import { elementChildren, parseXmlDocument, textContent } from '../xml/xmlDom';
 import { namespaceUriForName } from '../adapters/semanticXml/semanticXmlIdentity';
 import type { ExtensionIndexedObject, ExtensionMetadataIndex } from './extensionMetadataIndex';
 import type { ExtensionTransferRow } from './extensionTransfer';
+import { buildExtensionBslRoutineNodes } from './extensionBslRoutineProjection';
+import type { ExtensionBslCapturedModule } from './extensionBslModuleTypes';
+import { scanBslInterceptorBlocks } from '../../extensionSupport/cfeProject/bslInterceptorScanner';
+import type { MergeFileWitness } from '../merge/mergePreview';
+import { hasChangeAndValidateDecorator } from './extensionInterceptScanner';
 
 const LOGFORM_NAMESPACE = 'http://v8.1c.ru/8.3/xcf/logform';
 
@@ -74,7 +80,11 @@ interface ExtensionFormEventInput {
 }
 
 type FormModuleFile = ExtensionIndexedObject['sidecarFiles'][number];
-type ParsedBslModule = ReturnType<typeof parseBslRoutines>;
+type ParsedBslModule = {
+  readonly routines: readonly BslRoutineInfo[];
+  readonly diagnostics: readonly { readonly severity: string }[];
+  readonly routineConditionalContextFingerprints?: readonly string[];
+};
 
 interface CapturedFormModules {
   readonly targetModulePath: string;
@@ -102,6 +112,9 @@ interface FormHandlerProjectionState {
   readonly routineSelections: Map<string, ExtensionLinkedRoutineSelection>;
   readonly routineCandidateIds: Map<string, string>;
   readonly routineNodes: CompareTreeNode[];
+  readonly completePairedModule: boolean;
+  readonly targetCapturedModule?: ExtensionBslCapturedModule;
+  readonly sourceCapturedModule?: ExtensionBslCapturedModule;
 }
 
 interface FormHandlerCapability {
@@ -120,6 +133,9 @@ export async function projectExtensionFormEventHandlers(
   }
 
   const state = buildFormHandlerProjectionState(input, capture);
+  if (state.completePairedModule) {
+    projectCompleteCommonFormModule(state);
+  }
   const context = eventHandlers(input.sourceFormXml).map((name) => projectFormHandler(name, state));
   const module = createFormModuleSnapshot(state);
   return {
@@ -157,13 +173,28 @@ function buildFormHandlerProjectionState(
 ): FormHandlerProjectionState {
   const targetText = capture.targetContent?.toString('utf8');
   const sourceText = capture.sourceContent?.toString('utf8');
-  const targetIndex = targetText === undefined ? undefined : parseBslRoutines(targetText);
-  const sourceIndex = sourceText === undefined ? undefined : parseBslRoutines(sourceText);
+  const completePairedModule = isCompleteCommonFormPair(input, capture);
+  const targetIndex = targetText === undefined ? undefined : completePairedModule
+    ? indexBslModuleSource({
+      identity: formModuleIdentity(input.targetRoot, input.targetOwner, capture.targetFile, input.targetFormPath),
+      source: targetText,
+    })
+    : parseBslRoutines(targetText);
+  const sourceIndex = sourceText === undefined ? undefined : completePairedModule
+    ? indexBslModuleSource({
+      identity: formModuleIdentity(input.incomingRoot, input.incomingOwner, capture.sourceFile, input.sourceFormPath),
+      source: sourceText,
+    })
+    : parseBslRoutines(sourceText);
   const formName = path.posix.basename(path.posix.dirname(path.posix.dirname(input.targetFormPath)));
   const formType = input.row.incoming?.metadataType ?? input.row.target?.metadataType;
   const formQualifiedName = formType === 'CommonForm'
     ? input.row.qualifiedName
     : `${input.row.qualifiedName}.Form.${formName}`;
+  const targetCapturedModule = completePairedModule && targetIndex && 'identity' in targetIndex && capture.targetFile && capture.targetContent
+    ? createCapturedFormModule(capture.targetFile, capture.targetContent, targetIndex) : undefined;
+  const sourceCapturedModule = completePairedModule && sourceIndex && 'identity' in sourceIndex && capture.sourceFile && capture.sourceContent
+    ? createCapturedFormModule(capture.sourceFile, capture.sourceContent, sourceIndex) : undefined;
   return {
     input,
     capture,
@@ -175,7 +206,9 @@ function buildFormHandlerProjectionState(
     sourceHasParseErrors: hasBslParseErrors(sourceIndex),
     sourceRoutinesByName: indexRoutinesByName(sourceIndex?.routines ?? []),
     sourceConditionalContexts: sourceIndex && sourceText !== undefined
-      ? fingerprintBslRoutineConditionalContexts(sourceText, sourceIndex.routines)
+      ? ('routineConditionalContextFingerprints' in sourceIndex
+        ? sourceIndex.routineConditionalContextFingerprints
+        : fingerprintBslRoutineConditionalContexts(sourceText, sourceIndex.routines))
       : undefined,
     moduleId: canonicalFormModuleId(formQualifiedName),
     targetPath: capture.targetFile?.relativePath ?? capture.targetModulePath,
@@ -183,6 +216,9 @@ function buildFormHandlerProjectionState(
     routineSelections: new Map(),
     routineCandidateIds: new Map(),
     routineNodes: [],
+    completePairedModule,
+    targetCapturedModule,
+    sourceCapturedModule,
   };
 }
 
@@ -190,11 +226,181 @@ function hasBslParseErrors(index: ParsedBslModule | undefined): boolean {
   return index?.diagnostics.some((item) => item.severity === 'error') ?? false;
 }
 
+function formModuleIdentity(
+  root: ExtensionMetadataIndex,
+  owner: ExtensionIndexedObject,
+  file: FormModuleFile | undefined,
+  formPath: string,
+): BslModuleIdentity {
+  const formName = path.posix.basename(path.posix.dirname(path.posix.dirname(formPath)));
+  return {
+    sourceId: root.sourceId,
+    side: root.side,
+    filePath: path.join(root.canonicalRootPath ?? root.rootPath, file?.relativePath ?? formPath),
+    configRoot: root.canonicalRootPath ?? root.rootPath,
+    metadataType: owner.metadataType,
+    objectName: owner.name,
+    moduleKind: 'Form',
+    moduleId: canonicalFormModuleId(owner.qualifiedName),
+    displayName: `${owner.qualifiedName} / ${file?.relativePath ?? formPath}`,
+    formName,
+  };
+}
+
+function createCapturedFormModule(
+  file: FormModuleFile,
+  content: Buffer,
+  index: ReturnType<typeof indexBslModuleSource>,
+): ExtensionBslCapturedModule {
+  const source = content.toString('utf8');
+  try {
+    const decorators = new Map<string, import('./extensionBslModuleTypes').ExtensionBslDecoratorIdentity>();
+    for (const block of scanBslInterceptorBlocks(source)) {
+      if (decorators.has(block.method.normalizedName)) {
+        throw new Error(`Для процедуры «${block.method.name}» обнаружено несколько декораторов перехватчика.`);
+      }
+      decorators.set(block.method.normalizedName, {
+        kind: block.interceptorKind,
+        targetMethod: block.targetMethodName.normalize('NFC').toLocaleLowerCase('en-US'),
+      });
+    }
+    return { file, content, source, index, decorators };
+  } catch (error) {
+    return {
+      file, content, source, index, decorators: new Map(),
+      decoratorError: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+function isCompleteCommonFormPair(input: ExtensionFormEventInput, capture: CapturedFormModules): boolean {
+  const targetIdentity = input.targetOwner.identity;
+  const sourceIdentity = input.incomingOwner.identity;
+  const targetFormPath = isCanonicalCommonFormPath(input.targetFormPath, input.targetOwner.name);
+  const sourceFormPath = isCanonicalCommonFormPath(input.sourceFormPath, input.incomingOwner.name);
+  return input.targetRoot.rootKind === 'cfe' && input.incomingRoot.rootKind === 'cfe'
+    && input.targetOwner.metadataType === 'CommonForm' && input.incomingOwner.metadataType === 'CommonForm'
+    && targetIdentity?.type === 'CommonForm' && sourceIdentity?.type === 'CommonForm'
+    && targetIdentity.ownership === 'own' && sourceIdentity.ownership === 'own'
+    && targetIdentity.uuid.toLowerCase() === sourceIdentity.uuid.toLowerCase()
+    && input.targetOwner.qualifiedName === input.incomingOwner.qualifiedName
+    && input.row.action === 'full-copy' && !input.row.reason
+    && targetFormPath && sourceFormPath
+    && input.targetRoot.configurationHash !== undefined && input.incomingRoot.configurationHash !== undefined
+    && input.targetOwner.descriptorRelativePath !== undefined && input.targetOwner.descriptorHash !== undefined
+    && input.incomingOwner.descriptorRelativePath !== undefined && input.incomingOwner.descriptorHash !== undefined
+    && input.targetOwner.sidecarFiles.filter((file) => samePath(file.relativePath, input.targetFormPath)).length === 1
+    && input.incomingOwner.sidecarFiles.filter((file) => samePath(file.relativePath, input.sourceFormPath)).length === 1
+    && Boolean(capture.targetFile && capture.sourceFile && capture.targetContent && capture.sourceContent);
+}
+
+function isCanonicalCommonFormPath(formPath: string, ownerName: string): boolean {
+  return samePath(formPath, path.posix.join('CommonForms', ownerName, 'Ext', 'Form.xml'));
+}
+
+function projectCompleteCommonFormModule(state: FormHandlerProjectionState): void {
+  const target = state.targetCapturedModule;
+  const source = state.sourceCapturedModule;
+  if (!target || !source || !state.sourcePath) {return;}
+  const descriptor = { kind: 'FormModule' as const, label: 'Модуль общей формы' };
+  const witnesses = pairedFormWitnesses(state);
+  const children = buildExtensionBslRoutineNodes({
+    row: state.input.row,
+    moduleId: state.moduleId,
+    descriptor,
+    targetRoot: state.input.targetRoot,
+    incomingRoot: state.input.incomingRoot,
+    targetRelativePath: state.targetPath,
+    sourceRelativePath: state.sourcePath,
+    rightSnapshotId: state.input.rightSnapshotId,
+    target,
+    source,
+    permission: { allowed: true },
+    witnesses,
+    routineSelections: state.routineSelections,
+  });
+  const projectedChildren = children.map((node) => ({
+    ...node,
+    presentation: { ...node.presentation, qualifiedName: state.moduleId },
+  }));
+  state.routineNodes.push(...projectedChildren);
+  const parseDiagnostics = [
+    ...target.index.diagnostics.filter((diagnostic) => diagnostic.severity === 'error'),
+    ...source.index.diagnostics.filter((diagnostic) => diagnostic.severity === 'error'),
+  ];
+  if (target.decoratorError || source.decoratorError || parseDiagnostics.length > 0) {
+    const reason = target.decoratorError ?? source.decoratorError
+      ?? parseDiagnostics[0]?.message
+      ?? 'BSL-модуль общей формы не прошёл полный анализ.';
+    state.routineNodes.push({
+      id: `${state.moduleId}:analysis-blocked`, label: 'Диагностика модуля', kind: 'diagnostic',
+      status: 'changed', leftValue: '', rightValue: reason, mergeable: false,
+      conflict: { kind: 'unsupported', blocking: true, message: reason },
+      mergeState: { state: 'blocked', reason }, presentation: { qualifiedName: state.moduleId }, children: [],
+    });
+  }
+  const diff = diffBslModules({ left: target.index, right: source.index });
+  const moduleDiagnostics = [
+    ...(diff.nonRoutineChange ? [diff.nonRoutineChange.message] : []),
+    ...diff.diagnostics.filter((diagnostic) => diagnostic.blocking).map((diagnostic) => diagnostic.message),
+  ];
+  for (const [index, reason] of moduleDiagnostics.entries()) {
+    state.routineNodes.push({
+      id: `${state.moduleId}:module-diagnostic:${index}`, label: 'Диагностика модуля', kind: 'diagnostic',
+      status: 'changed', leftValue: '', rightValue: reason, mergeable: false,
+      conflict: { kind: 'unsupported', blocking: true, message: reason },
+      mergeState: { state: 'blocked', reason }, presentation: { qualifiedName: state.moduleId }, children: [],
+    });
+  }
+  const nodesByRoutineName = new Map(projectedChildren
+    .filter((candidate) => candidate.kind === 'bslRoutine')
+    .map((candidate) => [candidate.label.toLocaleLowerCase('en-US'), candidate] as const));
+  for (const routine of source.index.routines) {
+    const node = nodesByRoutineName.get(routine.name.toLocaleLowerCase('en-US'));
+    if (node && state.routineSelections.has(node.id)) {
+      state.routineCandidateIds.set(routine.normalizedName, node.id);
+    }
+  }
+}
+
+function pairedFormWitnesses(state: FormHandlerProjectionState): MergeFileWitness[] {
+  const witnesses: MergeFileWitness[] = [];
+  const { input, capture } = state;
+  for (const root of [input.targetRoot, input.incomingRoot]) {
+    if (root.configurationHash) {witnesses.push({ sourceId: root.sourceId, relativePath: 'Configuration.xml', expectedHash: root.configurationHash, kind: 'file' });}
+  }
+  for (const [root, owner] of [[input.targetRoot, input.targetOwner], [input.incomingRoot, input.incomingOwner]] as const) {
+    if (owner.descriptorRelativePath && owner.descriptorHash) {
+      witnesses.push({ sourceId: root.sourceId, relativePath: owner.descriptorRelativePath, expectedHash: owner.descriptorHash, kind: 'file' });
+    }
+  }
+  for (const [root, owner, relativePath] of [
+    [input.targetRoot, input.targetOwner, input.targetFormPath],
+    [input.incomingRoot, input.incomingOwner, input.sourceFormPath],
+  ] as const) {
+    const formFile = owner.sidecarFiles.find((file) => samePath(file.relativePath, relativePath));
+    if (formFile) {witnesses.push({ sourceId: root.sourceId, relativePath: formFile.relativePath, expectedHash: formFile.hash, kind: 'file' });}
+  }
+  if (capture.targetFile) {witnesses.push({ sourceId: input.targetRoot.sourceId, relativePath: capture.targetFile.relativePath, expectedHash: capture.targetFile.hash, kind: 'file' });}
+  if (capture.sourceFile) {witnesses.push({ sourceId: input.incomingRoot.sourceId, relativePath: capture.sourceFile.relativePath, expectedHash: capture.sourceFile.hash, kind: 'file' });}
+  return witnesses;
+}
+
+
 function projectFormHandler(name: string, state: FormHandlerProjectionState): FormHandlerCapability {
   const normalized = name.toLocaleLowerCase('en-US');
   const targetMatches = state.targetIndex?.routines.filter((routine) => routine.normalizedName === normalized) ?? [];
   const targetHasHandler = Boolean(state.targetIndex && !state.targetHasParseErrors && targetMatches.length === 1);
   const sourceMatches = state.sourceRoutinesByName.get(normalized) ?? [];
+  const sharedIncomingRoutineNodeId = state.routineCandidateIds.get(normalized);
+  if (state.completePairedModule) {
+    return {
+      name,
+      targetHasHandler,
+      incomingRoutineNodeId: sharedIncomingRoutineNodeId,
+      ...(state.capture.targetFile ? { targetWitnesses: [createTargetModuleWitness(state)] } : {}),
+    };
+  }
   const sourceRoutine = findAddableSourceRoutine(sourceMatches, targetHasHandler, state);
   const incomingRoutineNodeId = sourceRoutine ? addIncomingFormRoutine(normalized, sourceRoutine, state) : undefined;
   return {
@@ -241,6 +447,16 @@ function addIncomingFormRoutine(
     return undefined;
   }
   const sourceTextForRoutine = sourceSpan.sourceText;
+  if (hasChangeAndValidateDecorator(Buffer.from(sourceTextForRoutine, 'utf8'))) {
+    state.routineNodes.push(blockedFormEventRoutineNode({
+      nodeId,
+      moduleId: state.moduleId,
+      routine,
+      targetPath: state.targetPath,
+      reason: 'Обработчик формы с ИзменениеИКонтроль не может быть добавлен автоматически без доказательства базового BSL-модуля.',
+    }));
+    return undefined;
+  }
   const candidateFactory = createFormRoutineCandidate(nodeId, routine, sourceSpan, sourceTextForRoutine, state);
   state.routineCandidateIds.set(normalized, nodeId);
   state.routineSelections.set(nodeId, {
@@ -323,6 +539,10 @@ function createFormModuleSnapshot(state: FormHandlerProjectionState): LinkedForm
     targetContent: state.targetText,
     sourceContent: state.sourceText,
     ...(!state.capture.targetFile ? { targetMissing: true as const } : {}),
+    ...(state.completePairedModule && state.targetCapturedModule && state.sourceCapturedModule
+      && !state.targetCapturedModule.decoratorError && !state.sourceCapturedModule.decoratorError
+      && !hasBslParseErrors(state.targetCapturedModule.index) && !hasBslParseErrors(state.sourceCapturedModule.index)
+      ? { bslRoutineAnalysis: 'complete' as const } : {}),
     routineCandidateIds: state.routineCandidateIds,
   };
 }

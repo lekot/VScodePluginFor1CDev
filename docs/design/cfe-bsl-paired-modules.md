@@ -57,4 +57,66 @@ The original CFE export was re-imported, activated, checked, and applied. Its su
 
 Detailed evidence is in `suite-reports/cfe-public-merge-native-supplemental.json`; the original strict byte-restore failure remains in `suite-reports/cfe-public-merge-native-last.json`.
 
+## Next bounded increment: paired own/own CommonForm
+
+### Scope and contracts
+
+Extend the existing `projectExtensionFormEventHandlers` entry point for the
+exact `CommonForm` own/own row: same type, qualified name and local UUID,
+unqualified `full-copy`, and exactly one canonical
+`CommonForms/<name>/Ext/Form.xml` plus exactly one
+`CommonForms/<name>/Ext/Form/Module.bsl` on both sides. Missing, adopted,
+nested, mixed-identity and unsupported rows retain event-only behaviour; no
+generic CFE module registry entry is added.
+
+The branch consumes already captured Form.xml and Module.bsl bytes and their
+indexes/decorator maps from the existing full branch. No new capture helper
+files are needed, and legacy parsing remains unchanged. It must not recapture
+or parse a side twice. It reuses `buildExtensionBslRoutineNodes` and the existing linked composer for safe
+routine/logical insertions, while XML selection remains a separate candidate.
+Event capabilities and event nodes use the same routine selection and candidate
+maps, snapshots and module ID; a selected event+routine+logical set creates one
+deterministic physical Module.bsl write with no duplicate candidate IDs.
+
+Snapshots retain raw target/source hashes and bytes, both Configuration.xml
+witnesses, both owner descriptors, both Form.xml files and both module files.
+The common materializer revalidates witnesses before preview; execution rechecks them under its lease. Target
+unselected bytes, BOM and EOL remain unchanged; source files are immutable.
+Unique target-handler proof, conditional/decorator/C&V guards, XML-only handler
+selection and row/routine overlap guards remain fail-closed.
+
+### Implementation plan (single commit)
+
+**Commit: `feat: project paired own CommonForm BSL modules`**
+
+* `src/compareMerge/extensions/extensionLinkedDesignerBsl.ts` — dispatch the
+  exact CommonForm branch and share its captured module selection maps with
+  existing event projection; preserve the legacy route for every other row.
+* `src/compareMerge/extensions/extensionBslModuleTypes.ts` — keep the local
+  Form descriptor union only; do not widen `CfeModuleKind` or claim that
+  `ExtensionBslModuleSnapshotKind` includes Form.
+* `src/compareMerge/linkedDesignerTypes.ts` — add the complete-analysis flag
+  to `LinkedFormModuleSnapshot`; `extensionCompare.ts` consumes it for canonical
+  Form module grouping/presentation.
+* `src/compareMerge/extensions/extensionMaterializer.ts` — include
+  `sourceWitnesses` and `xmlPatch.sourceWitnesses` in the common witness
+  collector and deduplicate once before preview; execution rechecks the same
+  witnesses after approval.
+* `test/suite/compareMerge/extensionCompare.test.ts` — 5–8 focused cases for
+  complete/equal and changed paired modules, combined event/logical/routine
+  selection with one write, XML handler guard, raw drift, identity/ownership,
+  conditional/decorator safety and sibling independence.
+* `docs/design/cfe-bsl-paired-modules.md` — this bounded scope and contracts.
+
+### Quality gate
+
+Add one positive test first and demonstrate RED. The legacy guard remains on
+the captured routine envelope, not on the whole module. The lexical C&V gate
+was removed only from generated `out` during an independent mutation check and
+the exact gate was restored; that mutation regression is distinct from the
+original implementation TDD. Full test-suite, smoke, matrix and native
+acceptance are outside this increment.
+
 The paired own/own `CommonCommand` acceptance slice was verified separately: the TypeScript check exited 0; five focused regressions were first demonstrated as 1 passing and 4 failing, then passed after implementation; the broader `extensionCompare`/`linkedDesignerPackages` run completed with 124 passes and one default-2000 ms timeout. The previously failing `CF↔CFE copies registered own Form packages...` test passed when rerun alone with a 10000 ms timeout (1811 ms). Local production compile, strict lint, and architecture guards were green. No native CommonCommand import was tested. The native CommonModule evidence above is a separate acceptance record and must not be attributed to CommonCommand.
+
+The CommonForm focused acceptance slice passed local production compile, strict lint, and architecture guards; `npx tsc` tests were green. The focused `CommonForm|CommonCommand|FormEvent|malformed paired BSL` run passed 15 tests, including equal full CommonForm projection, combined XML + logical + new standalone + handler selection with one Module.bsl write and one XML write, raw preview drift, six post-approval drift cases, negative admission, malformed BSL/non-routine diagnostics, and a C&V ordinary sibling. With the lexical gate removed from generated output, the missing-target-module mutation test failed with `actual true !== false`; exact output restoration then passed the test. No native CommonForm import was tested. The two broader targeted suites reported 133 passes and one contradictory healthy-fixture assertion; after removing that redundant scenario, the corrected diagnostic test and all 15 focused regressions passed. Production compile, strict lint, architecture guards and a fresh test TypeScript build passed on the final source. CI validation remains tied to the resulting commit.

@@ -454,7 +454,10 @@ function buildLinkedFormModuleNodes(input: {
       }));
     }
 
-    const reason = 'Полный состав процедур и функций BSL в сравнении CFE не анализировался; автоматически доступны только ранее проверенные связанные обработчики.';
+    const completeAnalysis = snapshot?.bslRoutineAnalysis === 'complete';
+    const reason = completeAnalysis
+      ? undefined
+      : 'Полный состав процедур и функций BSL в сравнении CFE не анализировался; автоматически доступны только ранее проверенные связанные обработчики.';
     const unavailableReason = snapshots.length !== 1
       ? 'Связанный снимок модуля неоднозначен; обновите сравнение.'
       : snapshot?.targetMissing
@@ -476,16 +479,14 @@ function buildLinkedFormModuleNodes(input: {
       id: nodeId,
       label: extensionBslModuleLabel(moduleId),
       kind: 'bslModule',
-      // CFE's linked Form path does not perform full module routine analysis. Keep every row
-      // visible for manual review instead of claiming that an unanalysed module is equal.
-      status: 'changed',
+      status: completeAnalysis && snapshot?.targetHash === snapshot?.sourceHash ? 'equal' : 'changed',
       leftValue: snapshot?.targetMissing ? 'Нет' : 'Есть',
       rightValue: sourceFilePath ? 'Есть' : 'Нет',
-      mergeState: { state: 'readOnly', reason: unavailableReason ? `${reason} ${unavailableReason}` : reason },
+      mergeState: { state: 'readOnly', ...(unavailableReason || reason ? { reason: [reason, unavailableReason].filter(Boolean).join(' ') } : {}) },
       presentation: {
         metadataType: 'Form',
         qualifiedName: moduleId,
-        bslRoutineAnalysis: 'partial',
+        bslRoutineAnalysis: completeAnalysis ? 'complete' : 'partial',
         identities,
       },
       children,

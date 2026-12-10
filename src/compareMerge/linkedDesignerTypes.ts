@@ -144,6 +144,8 @@ export interface LinkedFormModuleSnapshot {
   readonly targetContent?: string;
   readonly sourceContent?: string;
   readonly targetMissing?: true;
+  /** Complete means every routine was indexed; legacy event-only snapshots stay partial. */
+  readonly bslRoutineAnalysis?: 'partial' | 'complete';
   readonly routineCandidateIds: ReadonlyMap<string, string>;
 }
 

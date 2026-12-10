@@ -920,6 +920,12 @@ async function verifyCandidateWitnesses(
   const diagnostics: CompareMessage[] = [];
   const unique = new Map<string, MergeFileWitness>();
   for (const candidate of candidates) {
+    for (const witness of candidate.sourceWitnesses ?? []) {
+      unique.set(`${witness.sourceId}\0${witness.relativePath}\0${witness.kind ?? 'file'}`, witness);
+    }
+    for (const witness of candidate.xmlPatch?.sourceWitnesses ?? []) {
+      unique.set(`${witness.sourceId}\0${witness.relativePath}\0${witness.kind ?? 'file'}`, witness);
+    }
     for (const witness of candidate.fileWrite?.witnesses ?? []) {
       unique.set(`${witness.sourceId}\0${witness.relativePath}\0${witness.kind ?? 'file'}`, witness);
     }

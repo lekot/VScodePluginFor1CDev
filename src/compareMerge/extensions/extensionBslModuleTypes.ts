@@ -40,7 +40,7 @@ export interface ExtensionBslWholeModuleSelection {
 }
 
 export interface ExtensionBslRoutineModuleDescriptor {
-  readonly kind: StandardModuleKind | 'CommandModule';
+  readonly kind: StandardModuleKind | 'CommandModule' | 'FormModule';
   readonly label: string;
 }
 
