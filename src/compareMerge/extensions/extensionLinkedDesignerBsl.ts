@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { createHash } from 'crypto';
 import { pathToFileURL } from 'url';
 
 import { parseBslRoutines } from '../../bsl/routineRangeProvider';
@@ -23,6 +24,7 @@ import type { ExtensionBslCapturedModule } from './extensionBslModuleTypes';
 import { scanBslInterceptorBlocks } from '../../extensionSupport/cfeProject/bslInterceptorScanner';
 import type { MergeFileWitness } from '../merge/mergePreview';
 import { hasChangeAndValidateDecorator } from './extensionInterceptScanner';
+import { matchesCapturedAdoptedOwnFormSelection, type CapturedAdoptedOwnFormSelection } from './extensionAdoptedOwnFormHost';
 
 const LOGFORM_NAMESPACE = 'http://v8.1c.ru/8.3/xcf/logform';
 
@@ -77,6 +79,7 @@ interface ExtensionFormEventInput {
   readonly targetFormXml: Buffer;
   readonly sourceFormXml: Buffer;
   readonly rightSnapshotId: string;
+  readonly pairedOwnForm?: CapturedAdoptedOwnFormSelection;
 }
 
 type FormModuleFile = ExtensionIndexedObject['sidecarFiles'][number];
@@ -134,7 +137,7 @@ export async function projectExtensionFormEventHandlers(
 
   const state = buildFormHandlerProjectionState(input, capture);
   if (state.completePairedModule) {
-    projectCompleteCommonFormModule(state);
+    projectCompletePairedFormModule(state);
   }
   const context = eventHandlers(input.sourceFormXml).map((name) => projectFormHandler(name, state));
   const module = createFormModuleSnapshot(state);
@@ -173,24 +176,26 @@ function buildFormHandlerProjectionState(
 ): FormHandlerProjectionState {
   const targetText = capture.targetContent?.toString('utf8');
   const sourceText = capture.sourceContent?.toString('utf8');
-  const completePairedModule = isCompleteCommonFormPair(input, capture);
-  const targetIndex = targetText === undefined ? undefined : completePairedModule
-    ? indexBslModuleSource({
-      identity: formModuleIdentity(input.targetRoot, input.targetOwner, capture.targetFile, input.targetFormPath),
-      source: targetText,
-    })
-    : parseBslRoutines(targetText);
-  const sourceIndex = sourceText === undefined ? undefined : completePairedModule
-    ? indexBslModuleSource({
-      identity: formModuleIdentity(input.incomingRoot, input.incomingOwner, capture.sourceFile, input.sourceFormPath),
-      source: sourceText,
-    })
-    : parseBslRoutines(sourceText);
   const formName = path.posix.basename(path.posix.dirname(path.posix.dirname(input.targetFormPath)));
   const formType = input.row.incoming?.metadataType ?? input.row.target?.metadataType;
   const formQualifiedName = formType === 'CommonForm'
     ? input.row.qualifiedName
     : `${input.row.qualifiedName}.Form.${formName}`;
+  const moduleId = canonicalFormModuleId(formQualifiedName);
+  const completePairedModule = isCompleteCommonFormPair(input, capture)
+    || isCompleteAdoptedOwnFormPair(input, capture);
+  const targetIndex = targetText === undefined ? undefined : completePairedModule
+    ? indexBslModuleSource({
+      identity: formModuleIdentity(input.targetRoot, input.targetOwner, capture.targetFile, input.targetFormPath, moduleId),
+      source: targetText,
+    })
+    : parseBslRoutines(targetText);
+  const sourceIndex = sourceText === undefined ? undefined : completePairedModule
+    ? indexBslModuleSource({
+      identity: formModuleIdentity(input.incomingRoot, input.incomingOwner, capture.sourceFile, input.sourceFormPath, moduleId),
+      source: sourceText,
+    })
+    : parseBslRoutines(sourceText);
   const targetCapturedModule = completePairedModule && targetIndex && 'identity' in targetIndex && capture.targetFile && capture.targetContent
     ? createCapturedFormModule(capture.targetFile, capture.targetContent, targetIndex) : undefined;
   const sourceCapturedModule = completePairedModule && sourceIndex && 'identity' in sourceIndex && capture.sourceFile && capture.sourceContent
@@ -210,7 +215,7 @@ function buildFormHandlerProjectionState(
         ? sourceIndex.routineConditionalContextFingerprints
         : fingerprintBslRoutineConditionalContexts(sourceText, sourceIndex.routines))
       : undefined,
-    moduleId: canonicalFormModuleId(formQualifiedName),
+    moduleId,
     targetPath: capture.targetFile?.relativePath ?? capture.targetModulePath,
     sourcePath: capture.sourceFile?.relativePath,
     routineSelections: new Map(),
@@ -231,6 +236,7 @@ function formModuleIdentity(
   owner: ExtensionIndexedObject,
   file: FormModuleFile | undefined,
   formPath: string,
+  moduleId: string,
 ): BslModuleIdentity {
   const formName = path.posix.basename(path.posix.dirname(path.posix.dirname(formPath)));
   return {
@@ -241,7 +247,7 @@ function formModuleIdentity(
     metadataType: owner.metadataType,
     objectName: owner.name,
     moduleKind: 'Form',
-    moduleId: canonicalFormModuleId(owner.qualifiedName),
+    moduleId,
     displayName: `${owner.qualifiedName} / ${file?.relativePath ?? formPath}`,
     formName,
   };
@@ -294,11 +300,76 @@ function isCompleteCommonFormPair(input: ExtensionFormEventInput, capture: Captu
     && Boolean(capture.targetFile && capture.sourceFile && capture.targetContent && capture.sourceContent);
 }
 
+function isCompleteAdoptedOwnFormPair(input: ExtensionFormEventInput, capture: CapturedFormModules): boolean {
+  const recipe = input.pairedOwnForm;
+  const targetIdentity = input.targetOwner.identity;
+  const sourceIdentity = input.incomingOwner.identity;
+  const targetFormIdentity = recipe?.targetIdentity;
+  const sourceFormIdentity = recipe?.sourceIdentity;
+  const targetSidecar = input.targetOwner.sidecarRelativePath?.replace(/\\/gu, '/');
+  const sourceSidecar = input.incomingOwner.sidecarRelativePath?.replace(/\\/gu, '/');
+  const admittedRoute = input.row.action === 'adopted-cfe-copy' && !input.row.reason
+    || input.row.semanticAction === 'adopted-cfe-semantic';
+  if (!recipe || !targetIdentity || !sourceIdentity || !targetFormIdentity || !sourceFormIdentity
+    || !targetSidecar || !sourceSidecar
+    || input.targetRoot.rootKind !== 'cfe' || input.incomingRoot.rootKind !== 'cfe'
+    || input.row.target !== input.targetOwner || input.row.incoming !== input.incomingOwner
+    || !input.row.target || !input.row.incoming || !admittedRoute
+    || input.row.sameProvenBase !== true
+    || input.targetOwner.metadataType !== input.incomingOwner.metadataType
+    || input.targetOwner.qualifiedName !== input.incomingOwner.qualifiedName
+    || input.row.qualifiedName !== input.targetOwner.qualifiedName
+    || targetIdentity.ownership !== 'adopted' || sourceIdentity.ownership !== 'adopted'
+    || targetIdentity.type !== input.targetOwner.metadataType || sourceIdentity.type !== input.incomingOwner.metadataType
+    || !targetIdentity.sourceUuid || targetIdentity.sourceUuid.toLowerCase() !== sourceIdentity.sourceUuid?.toLowerCase()
+    || targetFormIdentity.ownership !== 'own' || sourceFormIdentity.ownership !== 'own'
+    || targetFormIdentity.type !== 'Form' || sourceFormIdentity.type !== 'Form'
+    || targetFormIdentity.name.trim().normalize('NFC') !== sourceFormIdentity.name.trim().normalize('NFC')
+    || targetFormIdentity.uuid.toLowerCase() !== sourceFormIdentity.uuid.toLowerCase()
+    || !input.targetRoot.configurationHash || !input.incomingRoot.configurationHash
+    || !input.targetOwner.descriptorRelativePath || !input.targetOwner.descriptorHash
+    || !input.incomingOwner.descriptorRelativePath || !input.incomingOwner.descriptorHash) {
+    return false;
+  }
+
+  const targetFormPath = path.posix.join(targetSidecar, 'Forms', targetFormIdentity.name, 'Ext', 'Form.xml');
+  const sourceFormPath = path.posix.join(sourceSidecar, 'Forms', sourceFormIdentity.name, 'Ext', 'Form.xml');
+  if (!samePath(input.targetFormPath, targetFormPath) || !samePath(input.sourceFormPath, sourceFormPath)
+    || !samePath(recipe.targetRelativePath, targetFormPath) || !samePath(recipe.sourceRelativePath, sourceFormPath)) {
+    return false;
+  }
+  const targetFormFiles = input.targetOwner.sidecarFiles.filter((file) => samePath(file.relativePath, targetFormPath));
+  const sourceFormFiles = input.incomingOwner.sidecarFiles.filter((file) => samePath(file.relativePath, sourceFormPath));
+  if (targetFormFiles.length !== 1 || sourceFormFiles.length !== 1
+    || !sameHash(targetFormFiles[0]!.hash, recipe.targetHash) || !sameHash(sourceFormFiles[0]!.hash, recipe.sourceHash)
+    || !sameHash(hashBuffer(input.targetFormXml), recipe.targetHash)
+    || !sameHash(hashBuffer(input.sourceFormXml), recipe.sourceHash)) {
+    return false;
+  }
+
+  const targetModulePath = path.posix.join(path.posix.dirname(targetFormPath), 'Form', 'Module.bsl');
+  const sourceModulePath = path.posix.join(path.posix.dirname(sourceFormPath), 'Form', 'Module.bsl');
+  return Boolean(capture.targetFile && capture.sourceFile && capture.targetContent && capture.sourceContent
+    && samePath(capture.targetFile.relativePath, targetModulePath)
+    && samePath(capture.sourceFile.relativePath, sourceModulePath)
+    && matchesCapturedAdoptedOwnFormSelection(input.row, {
+      nodeId: input.row.id,
+      rowId: input.row.id,
+      kind: 'formXml',
+      targetRelativePath: input.targetFormPath,
+      sourceRelativePath: input.sourceFormPath,
+      targetHash: targetFormFiles[0]!.hash,
+      sourceHash: sourceFormFiles[0]!.hash,
+      dependencyWitnesses: recipe.requiredWitnesses,
+      adoptedOwnForm: recipe,
+    }));
+}
+
 function isCanonicalCommonFormPath(formPath: string, ownerName: string): boolean {
   return samePath(formPath, path.posix.join('CommonForms', ownerName, 'Ext', 'Form.xml'));
 }
 
-function projectCompleteCommonFormModule(state: FormHandlerProjectionState): void {
+function projectCompletePairedFormModule(state: FormHandlerProjectionState): void {
   const target = state.targetCapturedModule;
   const source = state.sourceCapturedModule;
   if (!target || !source || !state.sourcePath) {return;}
@@ -364,8 +435,8 @@ function projectCompleteCommonFormModule(state: FormHandlerProjectionState): voi
 }
 
 function pairedFormWitnesses(state: FormHandlerProjectionState): MergeFileWitness[] {
-  const witnesses: MergeFileWitness[] = [];
   const { input, capture } = state;
+  const witnesses: MergeFileWitness[] = [...(input.pairedOwnForm?.requiredWitnesses ?? [])];
   for (const root of [input.targetRoot, input.incomingRoot]) {
     if (root.configurationHash) {witnesses.push({ sourceId: root.sourceId, relativePath: 'Configuration.xml', expectedHash: root.configurationHash, kind: 'file' });}
   }
@@ -383,7 +454,18 @@ function pairedFormWitnesses(state: FormHandlerProjectionState): MergeFileWitnes
   }
   if (capture.targetFile) {witnesses.push({ sourceId: input.targetRoot.sourceId, relativePath: capture.targetFile.relativePath, expectedHash: capture.targetFile.hash, kind: 'file' });}
   if (capture.sourceFile) {witnesses.push({ sourceId: input.incomingRoot.sourceId, relativePath: capture.sourceFile.relativePath, expectedHash: capture.sourceFile.hash, kind: 'file' });}
-  return witnesses;
+  return dedupeFormWitnesses(witnesses);
+}
+
+function dedupeFormWitnesses(witnesses: readonly MergeFileWitness[]): MergeFileWitness[] {
+  const unique = new Map<string, MergeFileWitness>();
+  for (const witness of witnesses) {
+    let relativePath = witness.relativePath.replace(/\\/gu, '/').normalize('NFC');
+    if (process.platform === 'win32') { relativePath = relativePath.toLocaleLowerCase('en-US'); }
+    const key = `${witness.sourceId}\0${relativePath}\0${witness.kind}`;
+    if (!unique.has(key)) { unique.set(key, witness); }
+  }
+  return [...unique.values()];
 }
 
 
@@ -746,6 +828,14 @@ function samePath(left: string, right: string): boolean {
   const a = left.replace(/\\/gu, '/').normalize('NFC');
   const b = right.replace(/\\/gu, '/').normalize('NFC');
   return process.platform === 'win32' ? a.toLocaleLowerCase('en-US') === b.toLocaleLowerCase('en-US') : a === b;
+}
+
+function hashBuffer(content: Buffer): string {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+function sameHash(left: string, right: string): boolean {
+  return left.toLowerCase() === right.toLowerCase();
 }
 
 function blocked(message: string, sourceId: string, nodeId?: string): CompareMessage {

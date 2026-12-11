@@ -2213,6 +2213,527 @@ suite('Extension-aware configuration compare', () => {
     });
   });
 
+  test('nested own Form BSL deeply analyses a matched Form under adopted Catalog owners', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const paths = {
+        target: path.join(tempRoot, 'target-cfe'),
+        source: path.join(tempRoot, 'source-cfe'),
+        targetBase: path.join(tempRoot, 'target-base-cf'),
+        sourceBase: path.join(tempRoot, 'source-base-cf'),
+      };
+      const baseOwner: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Products', uuid: UUID.catalog,
+      };
+      const targetOwner: ExtensionCompareObjectFixture = {
+        ...baseOwner, uuid: UUID.catalogLocal, belonging: 'Adopted', anchorUuid: UUID.catalog,
+        childObjectsXml: '<Form>Nested</Form>',
+      };
+      const sourceOwner: ExtensionCompareObjectFixture = {
+        ...baseOwner, uuid: UUID.catalogOther, belonging: 'Adopted', anchorUuid: UUID.catalog,
+        childObjectsXml: '<Form>Nested</Form>',
+      };
+      const formUuid = '99999999-9999-4999-8999-999999999999';
+      const formDescriptor = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="${formUuid}"><Properties><Name>Nested</Name></Properties></Form></MetaDataObject>`;
+      const formXml = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+      const formPath = 'Catalogs/Products/Forms/Nested/Ext/Form.xml';
+      const modulePath = 'Catalogs/Products/Forms/Nested/Ext/Form/Module.bsl';
+      const targetModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n\nProcedure TargetOnly()\n  Keep = 1;\nEndProcedure\n';
+      const sourceModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n\nProcedure Added()\n  Incoming = 1;\nEndProcedure\n';
+
+      await writeAdoptedProjectionConfiguration(paths.targetBase, {
+        name: 'Shared configuration', objects: [mdClassesFixture(baseOwner)],
+      });
+      await writeAdoptedProjectionConfiguration(paths.sourceBase, {
+        name: 'Shared configuration', objects: [mdClassesFixture(baseOwner)],
+      });
+      await fs.copyFile(path.join(paths.targetBase, 'Configuration.xml'), path.join(paths.sourceBase, 'Configuration.xml'));
+      await fs.copyFile(path.join(paths.targetBase, 'Catalogs/Products.xml'), path.join(paths.sourceBase, 'Catalogs/Products.xml'));
+      await writeAdoptedProjectionConfiguration(paths.target, {
+        purpose: 'Customization', objects: [mdClassesFixture(targetOwner)],
+      });
+      await writeAdoptedProjectionConfiguration(paths.source, {
+        purpose: 'Customization', objects: [mdClassesFixture(sourceOwner)],
+      });
+      await fs.copyFile(path.join(paths.target, 'Configuration.xml'), path.join(paths.source, 'Configuration.xml'));
+      for (const root of [paths.target, paths.source]) {
+        await writeCompareBytes(root, 'Catalogs/Products/Forms/Nested.xml', formDescriptor);
+        await writeCompareBytes(root, formPath, formXml);
+      }
+      await writeCompareBytes(paths.target, modulePath, targetModule);
+      await writeCompareBytes(paths.source, modulePath, sourceModule);
+
+      const compare = await openCompare(tempRoot, paths.target, paths.source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: paths.targetBase, right: paths.sourceBase },
+      });
+      try {
+        const moduleId = 'Catalog.Products.Form.Nested.FormModule';
+        const module = collectNodes(compare.result.projection.root).find((node) => node.kind === 'bslModule'
+          && node.presentation?.qualifiedName === moduleId);
+        assert.ok(module, `the host-captured matched own Form must expose its canonical paired module ${moduleId}`);
+        assert.strictEqual(module!.presentation?.bslRoutineAnalysis, 'complete');
+        const added = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+        const targetOnly = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'TargetOnly');
+        assert.ok(added?.mergeable, 'the independent source-only nested Form procedure must be selectable');
+        assert.ok(targetOnly && !targetOnly.mergeable, 'the target-only nested Form procedure must remain visible and unselected');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('nested own Form BSL completes an equal adopted pair without routine candidates', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const equalModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n';
+      const fixture = await writeNestedOwnFormFixture(tempRoot, {
+        targetModule: equalModule,
+        sourceModule: equalModule,
+      });
+      const compare = await openCompare(tempRoot, fixture.target, fixture.source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+      });
+      try {
+        const moduleId = 'Catalog.Products.Form.Nested.FormModule';
+        const module = collectNodes(compare.result.projection.root).find((node) => node.kind === 'bslModule'
+          && node.presentation?.qualifiedName === moduleId);
+        assert.ok(module, 'an equal nested own Form pair remains represented');
+        assert.strictEqual(module!.presentation?.bslRoutineAnalysis, 'complete');
+        const existing = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Existing');
+        assert.ok(existing);
+        assert.strictEqual(existing!.status, 'equal');
+        assert.strictEqual(existing!.mergeable, false, 'equal routines are visible without a selection candidate');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('nested own Form BSL does not complete a paired module across CF and CFE roots', async function (this: Mocha.Context) {
+    this.timeout(20000);
+    await withTempRoot(async (tempRoot) => {
+      const cases = [
+        { id: 'cfe-to-cf', targetKind: 'cfe' as const, sourceKind: 'cf' as const, baseSide: 'left' as const },
+        { id: 'cf-to-cfe', targetKind: 'cf' as const, sourceKind: 'cfe' as const, baseSide: 'right' as const },
+      ];
+      const baseOwner: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Products', uuid: UUID.catalog, childObjectsXml: '<Form>Nested</Form>',
+      };
+      const formUuid = '99999999-9999-4999-8999-999999999999';
+      const formDescriptor = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="${formUuid}"><Properties><Name>Nested</Name></Properties></Form></MetaDataObject>`;
+      const formXml = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+      const targetModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n';
+      const sourceModule = `${targetModule}\nProcedure Added()\n  Value = 2;\nEndProcedure\n`;
+
+      for (const scenario of cases) {
+        const caseRoot = path.join(tempRoot, scenario.id);
+        const paths = {
+          base: path.join(caseRoot, 'base-cf'),
+          target: path.join(caseRoot, `target-${scenario.targetKind}`),
+          source: path.join(caseRoot, `source-${scenario.sourceKind}`),
+        };
+        const targetOwner: ExtensionCompareObjectFixture = scenario.targetKind === 'cfe'
+          ? { ...baseOwner, uuid: UUID.catalogLocal, belonging: 'Adopted', anchorUuid: UUID.catalog }
+          : baseOwner;
+        const sourceOwner: ExtensionCompareObjectFixture = scenario.sourceKind === 'cfe'
+          ? { ...baseOwner, uuid: UUID.catalogOther, belonging: 'Adopted', anchorUuid: UUID.catalog }
+          : baseOwner;
+        await writeAdoptedProjectionConfiguration(paths.base, {
+          name: 'Shared configuration', objects: [mdClassesFixture(baseOwner)],
+        });
+        await writeAdoptedProjectionConfiguration(paths.target, {
+          ...(scenario.targetKind === 'cfe' ? { purpose: 'Customization' } : {}),
+          name: 'Shared configuration', objects: [mdClassesFixture(targetOwner)],
+        });
+        await writeAdoptedProjectionConfiguration(paths.source, {
+          ...(scenario.sourceKind === 'cfe' ? { purpose: 'Customization' } : {}),
+          name: 'Shared configuration', objects: [mdClassesFixture(sourceOwner)],
+        });
+        if (scenario.targetKind === 'cf') {
+          await fs.copyFile(path.join(paths.base, 'Configuration.xml'), path.join(paths.target, 'Configuration.xml'));
+        }
+        if (scenario.sourceKind === 'cf') {
+          await fs.copyFile(path.join(paths.base, 'Configuration.xml'), path.join(paths.source, 'Configuration.xml'));
+        }
+        for (const root of [paths.target, paths.source]) {
+          await writeCompareBytes(root, 'Catalogs/Products/Forms/Nested.xml', formDescriptor);
+          await writeCompareBytes(root, 'Catalogs/Products/Forms/Nested/Ext/Form.xml', formXml);
+        }
+        await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Nested/Ext/Form/Module.bsl', targetModule);
+        await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Nested/Ext/Form/Module.bsl', sourceModule);
+
+        const compare = await openCompare(tempRoot, paths.target, paths.source, {
+          withRuntime: true,
+          extensionBaseRoots: scenario.baseSide === 'left' ? { left: paths.base } : { right: paths.base },
+        });
+        try {
+          const moduleId = 'Catalog.Products.Form.Nested.FormModule';
+          const nodes = collectNodes(compare.result.projection.root);
+          const module = nodes.find((node) => node.kind === 'bslModule' && node.presentation?.qualifiedName === moduleId);
+          assert.notStrictEqual(module?.presentation?.bslRoutineAnalysis, 'complete',
+            `${scenario.id}: mixed root kinds cannot authorize complete nested paired BSL`);
+          assert.ok(!nodes.some((node) => node.kind === 'bslRoutine'
+            && node.presentation?.qualifiedName === moduleId && node.label === 'Added' && node.mergeable),
+          `${scenario.id}: mixed roots cannot expose a paired nested routine candidate`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('nested own Form BSL supports adopted Document and DataProcessor owners', async function (this: Mocha.Context) {
+    this.timeout(20000);
+    await withTempRoot(async (tempRoot) => {
+      for (const parent of [
+        { type: 'Document' as const, name: 'Sales' },
+        { type: 'DataProcessor' as const, name: 'Worker' },
+      ]) {
+        const caseRoot = path.join(tempRoot, parent.type);
+        const fixture = await writeNestedOwnFormFixture(caseRoot, { parentType: parent.type, parentName: parent.name });
+        const compare = await openCompare(caseRoot, fixture.target, fixture.source, {
+          withRuntime: true,
+          extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+        });
+        try {
+          const moduleId = `${parent.type}.${parent.name}.Form.Nested.FormModule`;
+          const module = collectNodes(compare.result.projection.root).find((node) => node.kind === 'bslModule'
+            && node.presentation?.qualifiedName === moduleId);
+          assert.ok(module, `${parent.type}: matched own nested Form must use ${moduleId}`);
+          assert.strictEqual(module!.presentation?.bslRoutineAnalysis, 'complete', `${parent.type}: both modules are fully paired`);
+          assert.ok(module!.children.some((node) => node.kind === 'bslRoutine' && node.label === 'Added' && node.mergeable),
+            `${parent.type}: source-only procedure is selectable`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('nested own Form BSL composes logical, source-only and event edits into one module write', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const targetForm = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="Field" id="1"/></ChildItems></Form>';
+      const sourceForm = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="Field" id="1"><Events><Event name="OnOpen">HealthyHandler</Event></Events></InputField></ChildItems></Form>';
+      const targetText = [
+        'Procedure Existing()\r\n', '  If A Then\r\n', '    A = 1;\r\n', '  EndIf;\r\n', 'EndProcedure\r\n',
+        'Procedure TargetOnly()\r\n', '  Keep = 1;\r\n', 'EndProcedure\r\n',
+      ].join('');
+      const sourceText = [
+        'Procedure Existing()\r\n', '  If A Then\r\n', '    A = 1;\r\n', '  EndIf;\r\n',
+        '  Try\r\n', '    Incoming = 2;\r\n', '  Except\r\n', '    Incoming = 0;\r\n', '  EndTry;\r\n', 'EndProcedure\r\n',
+        'Procedure Added()\r\n', '  SourceOnly = 1;\r\n', 'EndProcedure\r\n',
+        'Procedure HealthyHandler()\r\n', '  Message("ok");\r\n', 'EndProcedure\r\n',
+      ].join('');
+      const fixture = await writeNestedOwnFormFixture(path.join(tempRoot, 'execute'), {
+        targetFormXml: targetForm,
+        sourceFormXml: sourceForm,
+        targetModule: Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from(targetText)]),
+        sourceModule: sourceText,
+      });
+      const sourceModuleBefore = await fs.readFile(path.join(fixture.source, fixture.module));
+      const sourceFormBefore = await fs.readFile(path.join(fixture.source, fixture.formXml));
+      const targetFormDescriptorBefore = await fs.readFile(path.join(fixture.target, fixture.formDescriptor));
+      const sourceOwnerBefore = await fs.readFile(path.join(fixture.source, fixture.ownerDescriptor));
+      const targetBaseOwnerBefore = await fs.readFile(path.join(fixture.targetBase, fixture.ownerDescriptor));
+      const sourceBaseOwnerBefore = await fs.readFile(path.join(fixture.sourceBase, fixture.ownerDescriptor));
+      const compare = await openCompare(path.join(tempRoot, 'execute'), fixture.target, fixture.source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+      });
+      try {
+        const nodes = collectNodes(compare.result.projection.root);
+        const moduleId = 'Catalog.Products.Form.Nested.FormModule';
+        const module = nodes.find((node) => node.kind === 'bslModule' && node.presentation?.qualifiedName === moduleId);
+        assert.ok(module);
+        assert.strictEqual(module!.presentation?.bslRoutineAnalysis, 'complete');
+        const selectedRoutines = ['Existing', 'Added', 'HealthyHandler'].map((name) => {
+          const node = module!.children.find((candidate) => candidate.kind === 'bslRoutine' && candidate.label === name);
+          assert.ok(node?.mergeable, `${name} must remain selectable under ${moduleId}`);
+          return node!.id;
+        });
+        assert.ok(module!.children.some((node) => node.kind === 'bslRoutine' && node.label === 'TargetOnly' && node.status === 'leftOnly'),
+          'target-only procedure remains visible in the canonical nested module group');
+        const event = nodes.find((node) => node.label.startsWith('Событие:') && node.rightValue?.includes('HealthyHandler'));
+        assert.ok(event?.mergeable, 'the nested Form event points to the complete paired module candidate');
+        const xml = nodes.find((node) => node.mergeable
+          && (node.mergeState?.targetFilePath ?? '').replace(/\\/gu, '/').endsWith(`/${fixture.formXml}`));
+        assert.ok(xml, 'the standalone nested Form XML remains a separate candidate');
+        const preview = await createPreview(compare.result, [...selectedRoutines, event!.id]);
+        assert.strictEqual(preview.items.filter((item) => item.previewPath?.replace(/\\/gu, '/').endsWith('/Form/Module.bsl')).length, 1,
+          'logical, source-only and event routine selections must coalesce into one Module.bsl write');
+        assert.strictEqual(preview.items.filter((item) => item.previewPath?.replace(/\\/gu, '/').endsWith('/Form.xml')).length, 1,
+          'the event pointer is one separate Form.xml write');
+        await execute(compare.result, preview.previewId);
+
+        const mergedBytes = await fs.readFile(path.join(fixture.target, fixture.module));
+        assert.deepStrictEqual(mergedBytes.subarray(0, 3), Buffer.from([0xEF, 0xBB, 0xBF]), 'the target BOM is preserved');
+        const mergedText = mergedBytes.subarray(3).toString('utf8');
+        assert.doesNotMatch(mergedText, /(^|[^\r])\n/u, 'the module keeps CRLF line endings');
+        assert.match(mergedText, /Procedure TargetOnly\(\)\r\n  Keep = 1;\r\nEndProcedure\r\n/u,
+          'the complete target-only routine and its original CRLF bytes survive');
+        assert.match(mergedText, /SourceOnly = 1;/u);
+        assert.match(mergedText, /Incoming = 2;/u);
+        assert.match(await readUtf8(fixture.target, fixture.formXml), /HealthyHandler/u);
+        assert.deepStrictEqual(await fs.readFile(path.join(fixture.source, fixture.module)), sourceModuleBefore);
+        assert.deepStrictEqual(await fs.readFile(path.join(fixture.source, fixture.formXml)), sourceFormBefore);
+        assert.deepStrictEqual(await fs.readFile(path.join(fixture.target, fixture.formDescriptor)), targetFormDescriptorBefore);
+        assert.deepStrictEqual(await fs.readFile(path.join(fixture.source, fixture.ownerDescriptor)), sourceOwnerBefore);
+        assert.deepStrictEqual(await fs.readFile(path.join(fixture.targetBase, fixture.ownerDescriptor)), targetBaseOwnerBefore);
+        assert.deepStrictEqual(await fs.readFile(path.join(fixture.sourceBase, fixture.ownerDescriptor)), sourceBaseOwnerBefore);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('nested own Form BSL previews a healthy routine while parent ObjectModule C&V blocks whole-owner copy', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const fixture = await writeNestedOwnFormFixture(path.join(tempRoot, 'parent-cv'), {
+        sourceParentObjectModule: '&ИзменениеИКонтроль("Commit")\nProcedure CheckCommit()\n  Value = 1;\nEndProcedure\n',
+      });
+      const compare = await openCompare(path.join(tempRoot, 'parent-cv'), fixture.target, fixture.source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+      });
+      try {
+        const nodes = collectNodes(compare.result.projection.root);
+        const owner = nodes.find((node) => node.kind === 'extensionMetadataObject' && node.label === 'Catalog.Products');
+        const module = nodes.find((node) => node.kind === 'bslModule'
+          && node.presentation?.qualifiedName === 'Catalog.Products.Form.Nested.FormModule');
+        const added = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+        assert.ok(owner, 'the adopted owner row remains visible for inspection');
+        assert.strictEqual(owner!.mergeable, true, 'the row itself remains eligible for full-copy preflight');
+        assert.ok(module?.presentation?.bslRoutineAnalysis === 'complete',
+          `the captured matched Form remains fully paired; owner=${JSON.stringify({ mergeable: owner?.mergeable, state: owner?.mergeState, conflict: owner?.conflict })}`);
+        assert.ok(added?.mergeable, 'the healthy Form procedure remains independently selectable');
+        const wholeOwnerPreview = await compare.result.workspace.createPreviewForNodeIds([owner!.id]);
+        assert.strictEqual(wholeOwnerPreview.ok, false, 'whole-owner copy must run the C&V preflight');
+        assert.ok(wholeOwnerPreview.diagnostics.some((diagnostic) => diagnostic.suggestedAction?.includes('доказательства базового BSL-модуля')),
+          `whole-owner C&V must report the proof gate: ${JSON.stringify(wholeOwnerPreview.diagnostics)}`);
+        const preview = await compare.result.workspace.createPreviewForNodeIds([added!.id]);
+        assert.strictEqual(preview.ok, true,
+          `routine-only preview should accept the proven child selection; owner=${JSON.stringify({ mergeable: owner?.mergeable, state: owner?.mergeState, conflict: owner?.conflict })}; diagnostics=${JSON.stringify(preview.diagnostics)}`);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('nested own Form BSL fails closed when child, registration, base, or module proof is incomplete', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const cases = [
+        { id: 'child-uuid-mismatch', options: { sourceFormUuid: '88888888-8888-4888-8888-888888888888' } },
+        { id: 'child-name-mismatch', options: { sourceFormName: 'Other' } },
+        { id: 'invalid-registration', options: { targetChildObjects: '<Form>Nested</Form><Form>Nested</Form>' } },
+        { id: 'invalid-standalone-descriptor', options: { sourceFormUuid: 'not-a-uuid' } },
+        { id: 'invalid-standalone-body', options: { sourceFormXml: '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><BaseForm>Inherited</BaseForm></Form>' } },
+        { id: 'base-form-registration', options: { baseChildObjects: '<Form>Nested</Form>' } },
+        { id: 'base-anchor-mismatch', options: { sourceAnchorUuid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' } },
+        { id: 'missing-target-module', options: { targetModule: null } },
+        { id: 'missing-source-module', options: { sourceModule: null } },
+      ] as const;
+      for (const scenario of cases) {
+        const caseRoot = path.join(tempRoot, scenario.id);
+        const fixture = await writeNestedOwnFormFixture(caseRoot, scenario.options);
+        const compare = await openCompare(caseRoot, fixture.target, fixture.source, {
+          withRuntime: true,
+          extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+        });
+        try {
+          const moduleId = `Catalog.Products.Form.${fixture.formName}.FormModule`;
+          const nodes = collectNodes(compare.result.projection.root);
+          const module = nodes.find((node) => node.kind === 'bslModule' && node.presentation?.qualifiedName === moduleId);
+          assert.notStrictEqual(module?.presentation?.bslRoutineAnalysis, 'complete',
+            `${scenario.id}: incomplete captured proof must not be presented as a complete paired module`);
+          assert.ok(!nodes.some((node) => node.kind === 'bslRoutine'
+            && node.presentation?.qualifiedName === moduleId && node.label === 'Added' && node.mergeable),
+          `${scenario.id}: source-only Form routines must not receive a paired candidate`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('nested own Form BSL keeps malformed, C&V, and conditional routines blocked beside a healthy Form sibling', async function (this: Mocha.Context) {
+    this.timeout(20000);
+    await withTempRoot(async (tempRoot) => {
+      const existing = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n';
+      const cases = [
+        {
+          id: 'change-and-validate',
+          sourceModule: `${existing}\n&ИзменениеИКонтроль("Commit")\nProcedure Guarded()\n  Value = 2;\nEndProcedure\n\nProcedure HealthyHandler()\n  Value = 3;\nEndProcedure\n`,
+          blockedRoutine: 'Guarded',
+          targetFormXml: '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="Field" id="1"/></ChildItems></Form>',
+          sourceFormXml: '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="Field" id="1"><Events><Event name="OnGuarded">Guarded</Event><Event name="OnHealthy">HealthyHandler</Event></Events></InputField></ChildItems></Form>',
+        },
+        {
+          id: 'conditional',
+          sourceModule: `${existing}\n#Если Сервер Тогда\nProcedure ConditionalAdded()\n  Value = 2;\nEndProcedure\n#КонецЕсли\n`,
+          blockedRoutine: 'ConditionalAdded',
+          targetFormXml: undefined,
+          sourceFormXml: undefined,
+        },
+        {
+          id: 'malformed',
+          sourceModule: 'Procedure Broken(\n',
+          blockedRoutine: undefined,
+          targetFormXml: undefined,
+          sourceFormXml: undefined,
+        },
+      ] as const;
+
+      for (const scenario of cases) {
+        const caseRoot = path.join(tempRoot, scenario.id);
+        const fixture = await writeNestedOwnFormFixture(caseRoot, {
+          targetModule: existing,
+          sourceModule: scenario.sourceModule,
+          ...(scenario.targetFormXml ? { targetFormXml: scenario.targetFormXml } : {}),
+          ...(scenario.sourceFormXml ? { sourceFormXml: scenario.sourceFormXml } : {}),
+        });
+        const healthyForm = await addNestedOwnFormSibling(fixture, 'Healthy');
+        const compare = await openCompare(caseRoot, fixture.target, fixture.source, {
+          withRuntime: true,
+          extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+        });
+        try {
+          const nodes = collectNodes(compare.result.projection.root);
+          const guardedModuleId = `Catalog.Products.Form.${fixture.formName}.FormModule`;
+          const guardedModule = nodes.find((node) => node.kind === 'bslModule'
+            && node.presentation?.qualifiedName === guardedModuleId);
+          const healthyModule = nodes.find((node) => node.kind === 'bslModule'
+            && node.presentation?.qualifiedName === healthyForm.moduleId);
+          assert.ok(guardedModule, `${scenario.id}: the unsafe nested module remains visible`);
+          if (scenario.blockedRoutine) {
+            const blocked = guardedModule!.children.find((node) => node.kind === 'bslRoutine' && node.label === scenario.blockedRoutine);
+            assert.ok(blocked, `${scenario.id}: the unsafe routine remains visible`);
+            assert.strictEqual(blocked!.mergeable, false, `${scenario.id}: the unsafe routine must be blocked`);
+            assert.ok(blocked!.mergeState?.state === 'blocked' || blocked!.conflict?.blocking,
+              `${scenario.id}: the routine blocker must be visible`);
+            if (scenario.id === 'change-and-validate') {
+              const guardedEvent = nodes.find((node) => node.label.startsWith('Событие:') && node.rightValue?.includes('Guarded'));
+              const healthyEvent = nodes.find((node) => node.label.startsWith('Событие:') && node.rightValue?.includes('HealthyHandler'));
+              const healthyHandler = guardedModule!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'HealthyHandler');
+              assert.ok(guardedEvent && !guardedEvent.mergeable,
+                'an event whose C&V handler lacks a candidate must remain blocked');
+              assert.ok(healthyEvent?.mergeable && healthyHandler?.mergeable,
+                'an independent healthy event handler remains selectable in the same nested Form');
+              const rejectedEventPreview = await compare.result.workspace.createPreviewForNodeIds([guardedEvent!.id]);
+              assert.strictEqual(rejectedEventPreview.ok, false,
+                'selecting a Form event without a safe C&V handler must not preview');
+            }
+          } else {
+            assert.notStrictEqual(guardedModule!.presentation?.bslRoutineAnalysis, 'complete',
+              'a malformed paired module cannot claim complete BSL analysis');
+            assert.ok(guardedModule!.children.some((node) => node.kind === 'diagnostic' && !node.mergeable),
+              'malformed BSL must surface a visible blocking diagnostic');
+          }
+
+          assert.strictEqual(healthyModule?.presentation?.bslRoutineAnalysis, 'complete',
+            `${scenario.id}: the independent healthy Form remains fully paired`);
+          const healthy = healthyModule!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'HealthyAdded');
+          assert.ok(healthy?.mergeable, `${scenario.id}: healthy sibling Form routine remains selectable`);
+          const preview = await compare.result.workspace.createPreviewForNodeIds([healthy!.id]);
+          assert.strictEqual(preview.ok, true,
+            `${scenario.id}: healthy sibling Form routine preview remains independent: ${JSON.stringify(preview.diagnostics)}`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('nested own Form BSL rejects target and source proof drift before preview', async function (this: Mocha.Context) {
+    this.timeout(20000);
+    await withTempRoot(async (tempRoot) => {
+      for (const driftId of [
+        'target-form-descriptor', 'source-form-descriptor',
+        'target-owner-descriptor', 'source-owner-descriptor',
+        'target-base-owner', 'source-base-owner',
+        'target-base-form-appears', 'source-base-form-appears',
+        'target-config', 'source-config', 'target-base-config', 'source-base-config',
+        'target-module', 'source-module',
+      ] as const) {
+        const fixture = await writeNestedOwnFormFixture(path.join(tempRoot, driftId));
+        const compare = await openCompare(path.join(tempRoot, driftId), fixture.target, fixture.source, {
+          withRuntime: true,
+          extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+        });
+        try {
+          const moduleId = 'Catalog.Products.Form.Nested.FormModule';
+          const module = collectNodes(compare.result.projection.root).find((node) => node.kind === 'bslModule'
+            && node.presentation?.qualifiedName === moduleId);
+          const added = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+          assert.ok(added?.mergeable, `${driftId}: the source-only procedure has a public candidate`);
+          const drift = nestedOwnFormDriftCase(fixture, driftId);
+          const driftRoot = fixture[drift.root];
+          const driftPath = path.join(driftRoot, drift.relativePath);
+          if (drift.appears) {
+            const descriptor = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"><Properties><Name>${fixture.formName}</Name></Properties></Form></MetaDataObject>`;
+            await writeCompareBytes(driftRoot, drift.relativePath, descriptor);
+          } else {
+            await fs.appendFile(driftPath, driftId.endsWith('module') ? '\n// drift after compare' : '\n<!-- drift after compare -->', 'utf8');
+          }
+          const targetModuleAfterDrift = await fs.readFile(path.join(fixture.target, fixture.module));
+          const rejected = await compare.result.workspace.createPreviewForNodeIds([added!.id]);
+          assert.strictEqual(rejected.ok, false, `${driftId}: stale proof must be rejected before preview`);
+          const targetModuleAfter = await fs.readFile(path.join(fixture.target, fixture.module));
+          assert.deepStrictEqual(targetModuleAfter, targetModuleAfterDrift, `${driftId}: target module remains unwritten`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('nested own Form BSL rejects target and source proof drift after approval', async function (this: Mocha.Context) {
+    this.timeout(20000);
+    await withTempRoot(async (tempRoot) => {
+      for (const driftId of [
+        'target-form-descriptor', 'source-form-descriptor',
+        'target-owner-descriptor', 'source-owner-descriptor',
+        'target-base-owner', 'source-base-owner',
+        'target-base-form-appears', 'source-base-form-appears',
+        'target-config', 'source-config', 'target-base-config', 'source-base-config',
+        'target-module', 'source-module',
+      ] as const) {
+        const fixture = await writeNestedOwnFormFixture(path.join(tempRoot, driftId));
+        const compare = await openCompare(path.join(tempRoot, driftId), fixture.target, fixture.source, {
+          withRuntime: true,
+          extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+        });
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) => node.kind === 'bslModule'
+            && node.presentation?.qualifiedName === 'Catalog.Products.Form.Nested.FormModule');
+          const added = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+          assert.ok(added?.mergeable, `${driftId}: the source-only procedure has a public candidate`);
+          const targetModuleBefore = await fs.readFile(path.join(fixture.target, fixture.module));
+          const preview = await createPreview(compare.result, [added!.id]);
+          assert.strictEqual(compare.result.workspace.approvePreview(preview.previewId).ok, true);
+          const drift = nestedOwnFormDriftCase(fixture, driftId);
+          const driftRoot = fixture[drift.root];
+          const driftPath = path.join(driftRoot, drift.relativePath);
+          if (drift.appears) {
+            const descriptor = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"><Properties><Name>${fixture.formName}</Name></Properties></Form></MetaDataObject>`;
+            await writeCompareBytes(driftRoot, drift.relativePath, descriptor);
+          } else {
+            await fs.appendFile(driftPath, driftId.endsWith('module') ? '\n// drift after approval' : '\n<!-- drift after approval -->', 'utf8');
+          }
+          const driftedTargetModule = await fs.readFile(path.join(fixture.target, fixture.module));
+          const execution = await compare.result.workspace.executeApprovedPreview(preview.previewId, { destructiveConfirmed: true });
+          assert.strictEqual(execution.ok, false, `${driftId}: execution must recheck the same captured proof`);
+          assert.ok(execution.result?.failed.some((item) => item.code === 'MERGE_WITNESS_MISMATCH'),
+            `${driftId}: witness drift must be reported: ${JSON.stringify(execution.result?.failed)}`);
+          assert.deepStrictEqual(await fs.readFile(path.join(fixture.target, fixture.module)),
+            driftId === 'target-module' ? driftedTargetModule : targetModuleBefore,
+            `${driftId}: rejected execution must not write the target module`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
   test('blocks an added FormEvent handler inside #Если while keeping a healthy sibling selectable', async () => {
     await withTempRoot(async (tempRoot) => {
       const target = path.join(tempRoot, 'target-cfe');
@@ -5268,6 +5789,204 @@ async function writeAdoptedProjectionConfiguration(
   const qualified = xml.replace('<MetaDataObject ', '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" ');
   assert.notStrictEqual(qualified, xml, 'the adopted projection fixture must qualify Configuration.xml in MDClasses');
   await fs.writeFile(configurationPath, qualified, 'utf8');
+}
+
+interface NestedOwnFormFixtureOptions {
+  readonly parentType?: 'Catalog' | 'Document' | 'DataProcessor';
+  readonly parentName?: string;
+  readonly formName?: string;
+  readonly targetFormName?: string;
+  readonly sourceFormName?: string;
+  readonly targetFormUuid?: string;
+  readonly sourceFormUuid?: string;
+  readonly targetAnchorUuid?: string;
+  readonly sourceAnchorUuid?: string;
+  readonly targetChildObjects?: string;
+  readonly sourceChildObjects?: string;
+  readonly baseChildObjects?: string;
+  readonly targetFormXml?: string;
+  readonly sourceFormXml?: string;
+  readonly targetModule?: string | Buffer | null;
+  readonly sourceModule?: string | Buffer | null;
+  readonly sourceParentObjectModule?: string | Buffer;
+}
+
+interface NestedOwnFormFixturePaths {
+  readonly target: string;
+  readonly source: string;
+  readonly targetBase: string;
+  readonly sourceBase: string;
+  readonly ownerFolder: string;
+  readonly ownerDescriptor: string;
+  readonly formName: string;
+  readonly formDescriptor: string;
+  readonly formXml: string;
+  readonly module: string;
+  readonly sourceFormDescriptor: string;
+  readonly sourceFormXml: string;
+  readonly sourceModule: string;
+  readonly baseFormDescriptor: string;
+}
+
+async function writeNestedOwnFormFixture(
+  caseRoot: string,
+  options: NestedOwnFormFixtureOptions = {},
+): Promise<NestedOwnFormFixturePaths> {
+  const parentType = options.parentType ?? 'Catalog';
+  const parentName = options.parentName ?? (parentType === 'Catalog' ? 'Products' : parentType === 'Document' ? 'Sales' : 'Worker');
+  const formName = options.formName ?? 'Nested';
+  const targetFormName = options.targetFormName ?? formName;
+  const sourceFormName = options.sourceFormName ?? formName;
+  const folderName = parentType === 'Catalog' ? 'Catalogs' : parentType === 'Document' ? 'Documents' : 'DataProcessors';
+  const ownerFolder = `${folderName}/${parentName}`;
+  const paths = {
+    target: path.join(caseRoot, 'target-cfe'),
+    source: path.join(caseRoot, 'source-cfe'),
+    targetBase: path.join(caseRoot, 'target-base-cf'),
+    sourceBase: path.join(caseRoot, 'source-base-cf'),
+  };
+  const baseUuid = UUID.catalog;
+  const targetUuid = UUID.catalogLocal;
+  const sourceUuid = UUID.catalogOther;
+  const targetRegistration = `<Form>${targetFormName}</Form>`;
+  const sourceRegistration = `<Form>${sourceFormName}</Form>`;
+  const baseOwner: ExtensionCompareObjectFixture = {
+    type: parentType, name: parentName, uuid: baseUuid, childObjectsXml: options.baseChildObjects ?? '',
+  };
+  const targetOwner: ExtensionCompareObjectFixture = {
+    ...baseOwner, uuid: targetUuid, belonging: 'Adopted', anchorUuid: options.targetAnchorUuid ?? baseUuid,
+    childObjectsXml: options.targetChildObjects ?? targetRegistration,
+  };
+  const sourceOwner: ExtensionCompareObjectFixture = {
+    ...baseOwner, uuid: sourceUuid, belonging: 'Adopted', anchorUuid: options.sourceAnchorUuid ?? baseUuid,
+    childObjectsXml: options.sourceChildObjects ?? sourceRegistration,
+  };
+  const descriptor = (uuid: string, name: string): string =>
+    `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="${uuid}"><Properties><Name>${name}</Name></Properties></Form></MetaDataObject>`;
+  const formXml = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+  const modulePath = `${ownerFolder}/Forms/${targetFormName}/Ext/Form/Module.bsl`;
+  const sourceModulePath = `${ownerFolder}/Forms/${sourceFormName}/Ext/Form/Module.bsl`;
+  const targetModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n\nProcedure TargetOnly()\n  Keep = 1;\nEndProcedure\n';
+  const sourceModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n\nProcedure Added()\n  Incoming = 1;\nEndProcedure\n';
+
+  await writeAdoptedProjectionConfiguration(paths.targetBase, {
+    name: 'Shared configuration', objects: [mdClassesFixture(baseOwner)],
+  });
+  await writeAdoptedProjectionConfiguration(paths.sourceBase, {
+    name: 'Shared configuration', objects: [mdClassesFixture(baseOwner)],
+  });
+  await fs.copyFile(path.join(paths.targetBase, 'Configuration.xml'), path.join(paths.sourceBase, 'Configuration.xml'));
+  await fs.copyFile(path.join(paths.targetBase, `${ownerFolder}.xml`), path.join(paths.sourceBase, `${ownerFolder}.xml`));
+  await writeAdoptedProjectionConfiguration(paths.target, {
+    purpose: 'Customization', objects: [
+      mdClassesFixture(targetOwner),
+    ],
+  });
+  await writeAdoptedProjectionConfiguration(paths.source, {
+    purpose: 'Customization', objects: [mdClassesFixture(sourceOwner)],
+  });
+  await fs.copyFile(path.join(paths.target, 'Configuration.xml'), path.join(paths.source, 'Configuration.xml'));
+  const formDescriptor = `${ownerFolder}/Forms/${targetFormName}.xml`;
+  const sourceFormDescriptor = `${ownerFolder}/Forms/${sourceFormName}.xml`;
+  const formXmlPath = `${ownerFolder}/Forms/${targetFormName}/Ext/Form.xml`;
+  const sourceFormXmlPath = `${ownerFolder}/Forms/${sourceFormName}/Ext/Form.xml`;
+  await writeCompareBytes(paths.target, formDescriptor, descriptor(
+    options.targetFormUuid ?? '99999999-9999-4999-8999-999999999999', targetFormName,
+  ));
+  await writeCompareBytes(paths.source, sourceFormDescriptor, descriptor(
+    options.sourceFormUuid ?? '99999999-9999-4999-8999-999999999999', sourceFormName,
+  ));
+  await writeCompareBytes(paths.target, formXmlPath, options.targetFormXml ?? formXml);
+  await writeCompareBytes(paths.source, sourceFormXmlPath, options.sourceFormXml ?? formXml);
+  if (options.targetModule !== null) {
+    await writeCompareBytes(paths.target, modulePath, options.targetModule ?? targetModule);
+  }
+  if (options.sourceModule !== null) {
+    await writeCompareBytes(paths.source, sourceModulePath, options.sourceModule ?? sourceModule);
+  }
+  if (options.sourceParentObjectModule !== undefined) {
+    await writeCompareBytes(paths.source, `${ownerFolder}/Ext/ObjectModule.bsl`, options.sourceParentObjectModule);
+  }
+  if (options.baseChildObjects?.includes(`<Form>${formName}</Form>`)) {
+    const baseFormDescriptor = `${ownerFolder}/Forms/${formName}.xml`;
+    const baseFormXml = `${ownerFolder}/Forms/${formName}/Ext/Form.xml`;
+    const baseForm = descriptor('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', formName);
+    await writeCompareBytes(paths.targetBase, baseFormDescriptor, baseForm);
+    await writeCompareBytes(paths.targetBase, baseFormXml, formXml);
+    await writeCompareBytes(paths.sourceBase, baseFormDescriptor, baseForm);
+    await writeCompareBytes(paths.sourceBase, baseFormXml, formXml);
+  }
+  return {
+    ...paths,
+    ownerFolder,
+    ownerDescriptor: `${ownerFolder}.xml`,
+    formName: targetFormName,
+    formDescriptor,
+    formXml: formXmlPath,
+    module: modulePath,
+    sourceFormDescriptor,
+    sourceFormXml: sourceFormXmlPath,
+    sourceModule: sourceModulePath,
+    baseFormDescriptor: `${ownerFolder}/Forms/${formName}.xml`,
+  };
+}
+
+async function addNestedOwnFormSibling(
+  fixture: NestedOwnFormFixturePaths,
+  formName: string,
+): Promise<{ readonly module: string; readonly moduleId: string }> {
+  for (const root of [fixture.target, fixture.source]) {
+    const ownerPath = path.join(root, fixture.ownerDescriptor);
+    const ownerXml = await fs.readFile(ownerPath, 'utf8');
+    const updatedOwnerXml = ownerXml.replace('</ChildObjects>', `<Form>${formName}</Form></ChildObjects>`);
+    assert.notStrictEqual(updatedOwnerXml, ownerXml, `${root}: owner descriptor must contain ChildObjects`);
+    await fs.writeFile(ownerPath, updatedOwnerXml, 'utf8');
+  }
+
+  const descriptorPath = `${fixture.ownerFolder}/Forms/${formName}.xml`;
+  const formXmlPath = `${fixture.ownerFolder}/Forms/${formName}/Ext/Form.xml`;
+  const modulePath = `${fixture.ownerFolder}/Forms/${formName}/Ext/Form/Module.bsl`;
+  const formDescriptor = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="88888888-8888-4888-8888-888888888888"><Properties><Name>${formName}</Name></Properties></Form></MetaDataObject>`;
+  const formXml = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+  const targetModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n';
+  const sourceModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n\nProcedure HealthyAdded()\n  Value = 2;\nEndProcedure\n';
+  for (const root of [fixture.target, fixture.source]) {
+    await writeCompareBytes(root, descriptorPath, formDescriptor);
+    await writeCompareBytes(root, formXmlPath, formXml);
+  }
+  await writeCompareBytes(fixture.target, modulePath, targetModule);
+  await writeCompareBytes(fixture.source, modulePath, sourceModule);
+  return { module: modulePath, moduleId: `Catalog.Products.Form.${formName}.FormModule` };
+}
+
+type NestedOwnFormDriftId =
+  | 'target-form-descriptor' | 'source-form-descriptor'
+  | 'target-owner-descriptor' | 'source-owner-descriptor'
+  | 'target-base-owner' | 'source-base-owner'
+  | 'target-base-form-appears' | 'source-base-form-appears'
+  | 'target-config' | 'source-config' | 'target-base-config' | 'source-base-config'
+  | 'target-module' | 'source-module';
+
+function nestedOwnFormDriftCase(
+  fixture: NestedOwnFormFixturePaths,
+  driftId: NestedOwnFormDriftId,
+): { readonly root: 'target' | 'source' | 'targetBase' | 'sourceBase'; readonly relativePath: string; readonly appears?: true } {
+  switch (driftId) {
+    case 'target-form-descriptor': return { root: 'target', relativePath: fixture.formDescriptor };
+    case 'source-form-descriptor': return { root: 'source', relativePath: fixture.formDescriptor };
+    case 'target-owner-descriptor': return { root: 'target', relativePath: fixture.ownerDescriptor };
+    case 'source-owner-descriptor': return { root: 'source', relativePath: fixture.ownerDescriptor };
+    case 'target-base-owner': return { root: 'targetBase', relativePath: fixture.ownerDescriptor };
+    case 'source-base-owner': return { root: 'sourceBase', relativePath: fixture.ownerDescriptor };
+    case 'target-base-form-appears': return { root: 'targetBase', relativePath: fixture.baseFormDescriptor, appears: true };
+    case 'source-base-form-appears': return { root: 'sourceBase', relativePath: fixture.baseFormDescriptor, appears: true };
+    case 'target-config': return { root: 'target', relativePath: 'Configuration.xml' };
+    case 'source-config': return { root: 'source', relativePath: 'Configuration.xml' };
+    case 'target-base-config': return { root: 'targetBase', relativePath: 'Configuration.xml' };
+    case 'source-base-config': return { root: 'sourceBase', relativePath: 'Configuration.xml' };
+    case 'target-module': return { root: 'target', relativePath: fixture.module };
+    case 'source-module': return { root: 'source', relativePath: fixture.module };
+  }
 }
 
 async function withTempRoot<T>(callback: (tempRoot: string) => Promise<T>): Promise<T> {

@@ -453,7 +453,7 @@ export async function projectExtensionSemanticNodes(
         rightSnapshotId: input.rightSnapshotId,
         cancellation: input.cancellation,
         forms: (adoptedPreparation.ownForms?.matchedForms ?? []).map((ownForm) => ({
-          payload: ownForm,
+          payload: ownForm, pairedOwnForm: allowed ? ownForm.recipe : undefined,
           targetRelativePath: ownForm.recipe.targetRelativePath,
           sourceRelativePath: ownForm.recipe.sourceRelativePath,
           targetHash: ownForm.recipe.targetHash,
