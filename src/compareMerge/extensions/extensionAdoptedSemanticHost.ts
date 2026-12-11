@@ -35,6 +35,7 @@ import {
   promotedChildUuidProof,
   type ExtensionAdoptedUuidSnapshot,
 } from './adoptedDesignerUuidContext';
+import type { ExtensionAdoptedUuidSnapshotProvider } from './extensionAdoptedUuidSnapshotProvider';
 import { introducedAdoptedDescriptorUuidDefinitions } from './adoptedDesignerPhysicalUuidDefinitions';
 import {
   collectExtensionAdoptedChildUuidRequirements,
@@ -61,6 +62,7 @@ const UUID_PATTERN = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/iu;
 
 export type { ExtensionAdoptedDirection } from './extensionAdoptedSemanticContext';
 export { createExtensionAdoptedUuidSnapshot } from './adoptedDesignerUuidContext';
+export { createExtensionAdoptedUuidSnapshotProvider } from './extensionAdoptedUuidSnapshotProvider';
 export type { ExtensionAdoptedUuidSnapshot } from './adoptedDesignerUuidContext';
 
 export interface ExtensionAdoptedPreparedArtifact {
@@ -117,7 +119,7 @@ export async function prepareExtensionAdoptedSemanticRow(input: {
   readonly row: ExtensionTransferRow;
   readonly targetRoot: ExtensionMetadataIndex;
   readonly incomingRoot: ExtensionMetadataIndex;
-  readonly uuidSnapshot: ExtensionAdoptedUuidSnapshot;
+  readonly uuidSnapshot: ExtensionAdoptedUuidSnapshot | ExtensionAdoptedUuidSnapshotProvider;
   readonly linkedPackages?: readonly ExtensionLinkedDesignerPackage[];
 }): Promise<ExtensionAdoptedRowPreparation> {
   const direction = directionForExtensionAdoptedRow(input.row);
@@ -148,12 +150,16 @@ export async function prepareExtensionAdoptedSemanticRow(input: {
     };
   }
 
+  const uuidSnapshot = typeof input.uuidSnapshot === 'function'
+    ? await input.uuidSnapshot()
+    : input.uuidSnapshot;
+
   const ownForms = await prepareExtensionAdoptedOwnForms({
     row: input.row,
     targetRoot: input.targetRoot,
     incomingRoot: input.incomingRoot,
     proof,
-    uuidSnapshot: input.uuidSnapshot,
+    uuidSnapshot,
     linkedPackages: input.linkedPackages ?? [],
     configurationWitnesses: configurationWitnesses.witnesses,
   });
@@ -228,15 +234,15 @@ export async function prepareExtensionAdoptedSemanticRow(input: {
     if (!requirements.ok) {
       blockers.push({ kind: 'metadataXml', targetRelativePath: input.row.target!.descriptorRelativePath!, sourceRelativePath: input.row.incoming!.descriptorRelativePath, reason: requirements.reason });
     } else {
-      const allocation = allocateExtensionAdoptedChildUuids(requirements.requirements, input.uuidSnapshot);
+      const allocation = allocateExtensionAdoptedChildUuids(requirements.requirements, uuidSnapshot);
       if (!allocation.ok) {
         blockers.push({ kind: 'metadataXml', targetRelativePath: input.row.target!.descriptorRelativePath!, sourceRelativePath: input.row.incoming!.descriptorRelativePath, reason: allocation.reason });
       } else {
         const projected = projectExtensionAdoptedDescriptor({ ...descriptorInput, adoptedChildUuidByAnchor: allocation.map });
         const uuidProof = combineUuidProofs(
-          allocatedChildUuidProof(input.uuidSnapshot, requirements.requirements, allocation.map),
+          allocatedChildUuidProof(uuidSnapshot, requirements.requirements, allocation.map),
           copiedOwnChildUuidProof(
-            input.uuidSnapshot,
+            uuidSnapshot,
             sourceCapture.capture.content,
             baseCapture.capture.content,
             targetCapture.capture.content,
@@ -252,23 +258,23 @@ export async function prepareExtensionAdoptedSemanticRow(input: {
     if (!requirements.ok) {
       blockers.push({ kind: 'metadataXml', targetRelativePath: input.row.target!.descriptorRelativePath!, sourceRelativePath: input.row.incoming!.descriptorRelativePath, reason: requirements.reason });
     } else {
-      const allocation = allocateExtensionAdoptedChildUuids(requirements.requirements, input.uuidSnapshot);
+      const allocation = allocateExtensionAdoptedChildUuids(requirements.requirements, uuidSnapshot);
       if (!allocation.ok) {
         blockers.push({ kind: 'metadataXml', targetRelativePath: input.row.target!.descriptorRelativePath!, sourceRelativePath: input.row.incoming!.descriptorRelativePath, reason: allocation.reason });
       } else {
         const projected = projectExtensionAdoptedDescriptor({ ...descriptorInput, adoptedChildUuidByAnchor: allocation.map });
         const uuidProof = combineUuidProofs(
-          allocatedChildUuidProof(input.uuidSnapshot, requirements.requirements, allocation.map),
+          allocatedChildUuidProof(uuidSnapshot, requirements.requirements, allocation.map),
           direction === 'adopted-to-adopted'
             ? copiedOwnChildUuidProof(
-              input.uuidSnapshot,
+              uuidSnapshot,
               sourceCapture.capture.content,
               baseCapture.capture.content,
               targetCapture.capture.content,
               proof.provenOwnerRootUuid,
               targetCapture.capture.witness.relativePath,
             )
-            : promotedChildUuidProof(input.uuidSnapshot, sourceCapture.capture.content, baseCapture.capture.content, proof.provenOwnerRootUuid),
+            : promotedChildUuidProof(uuidSnapshot, sourceCapture.capture.content, baseCapture.capture.content, proof.provenOwnerRootUuid),
         );
         addDescriptorProjection(projected, input, allocation.map, typeIdReferenceDescriptors, descriptorDependencyWitnesses, artifacts, blockers, uuidProof);
       }

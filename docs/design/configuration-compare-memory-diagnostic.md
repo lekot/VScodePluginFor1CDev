@@ -151,3 +151,46 @@ Fingerprints смешанного runtime snapshot:
 - Обе `inventory-hydration` функции были вызваны после отмены и немедленно завершились `ConfigurationCompareCancelledError`: heap delta 14,008 B и 9,480 B. `hydrationCompleted` остался 0. Этот режим не дошёл до построения hydrated inventory и не измерил его удержание.
 - `sampledSelfBytes` составил 505,178,104 B; это sampling estimate, не retained size. Крупнейшие стеки: `path.relative` в `collectOwnedFileEntries` — 67,923,768 B; `path.relative` в `collectOwnedDirectoryEntries` — 49,826,128 B; `collectOwnedFileEntries` — 38,405,240 B; сортировка file entries — 37,504,688 B; getter и построение directory Set, вызванные telemetry `.size`, — 35,138,144 B. Eager `entriesByRelativePath` Map не появился среди верхних allocation stacks. Manifest collection и count views остаются видимыми источниками затрат.
 - Прогон показывает, что при этом входе мягкий heap-порог останавливает работу до hydration. Он даёт profile только manifest construction и не позволяет сделать вывод о полном сравнении, preview или длительности удержания hydrated inventory.
+
+## Design/plan: ленивый snapshot adopted UUID
+
+### Факт и цель
+
+До изменения src/compareMerge/extensions/extensionSemanticProjection.ts безусловно создавал полный ExtensionAdoptedUuidSnapshot один раз перед циклом строк и удерживал его на всё сравнение — это не было построением на каждой строке. При этом own-only CFE-строки выходят из подготовки adopted-семантики как неприменимые и не используют этот реестр. Snapshot охватывает глобальные корневые и зарегистрированные вложенные descriptor-узлы и удерживает их данные. Цель — не строить его для own-only и других строк, не дошедших до применимой adopted-подготовки.
+
+### Решение и поток данных
+
+Ввести compare-scoped memoized async provider полного snapshot. Projection создаёт provider из уже имеющихся корней target/incoming и передаёт его host. Host выполняет прежние проверки направления, proven base и configuration witness, затем вызывает memoized getter при каждой применимой own-form/descriptor-подготовке. Первый такой вызов запускает единственное построение snapshot внутри обхода, после validation gates первой применимой строки; последующие вызовы получают тот же Promise и snapshot. Полученный объект передаётся во все существующие проверки и UUID allocation helpers без изменения их доказательств и поведения.
+
+| Подход | Оценка |
+| --- | --- |
+| Memoized provider на одно сравнение — выбран | Ограниченный шов; сохраняет полный глобальный реестр и создаёт его только при фактической потребности. |
+| Предварительно классифицировать строки | Не выбран: повторная классификация может разойтись с доказательствами и captured proof при подготовке. |
+| Сделать реестр ленивым внутри всех proof helpers | Не выбран для этого шага: потребует более широкого async/API-переустройства. |
+
+Provider остаётся локальным для одного compare; глобального кэша нет. Полная глобальная область snapshot сохраняется и для применимой строки. В частности, этот шаг не обещает избежать snapshot для применимых scalar-строк или улучшить обнаружение new-child.
+
+### Контракты
+
+- ExtensionAdoptedUuidSnapshotProvider = () => Promise<ExtensionAdoptedUuidSnapshot>.
+- Factory принимает существующие корни target/incoming и возвращает provider; новый модуль импортирует текущий creator напрямую из adoptedDesignerUuidContext, а не через host. Provider создаёт и кэширует один Promise при первом вызове, включая rejection; конкурентные вызовы получают тот же Promise и результат. Ошибка не превращается в пустой успешный snapshot.
+- src/compareMerge/extensions/extensionAdoptedSemanticHost.ts принимает прежний snapshot либо provider и вызывает provider после validation gate при каждой применимой подготовке; memoization гарантирует одно построение и один общий объект для существующих proof/allocation helpers.
+- Оставить creator snapshot экспортируемым для обратной совместимости; factory экспортировать через host, чтобы composition root заменил только импорт creator на factory.
+- В src/compareMerge/extensions/extensionSemanticProjection.ts заменить текущий eager-вызов на создание provider; не наращивать этот уже крупный модуль новым orchestration-кодом. Текущее свойство nested recipe не менять.
+
+### План реализации одним коммитом
+
+**Коммит: Defer adopted UUID snapshot until first applicable row**
+
+- src/compareMerge/extensions/extensionAdoptedUuidSnapshotProvider.ts — добавить фабрику compare-scoped provider; контракт — функция provider выше, замыкание хранит единственный Promise.
+- src/compareMerge/extensions/extensionAdoptedSemanticHost.ts — принять union snapshot/provider и вызывать provider после прежних direction/base/configuration-witness проверок при каждой применимой подготовке; первый вызов строит snapshot один раз, последующие возвращают его же для существующих proof и allocation helpers.
+- src/compareMerge/extensions/extensionSemanticProjection.ts — заменить eager-вызов и импорт на factory; передавать provider host.
+- test/suite/compareMerge/extensionAdoptedUuidOwnership.test.ts и/или test/suite/compareMerge/extensionCompare.test.ts — покрыть момент создания, memoization, отказ и сохранение сравнения. Не менять несвязанные suites.
+
+### Приёмка и границы утверждений
+
+- Public own-only CFE compare сохраняет глубокие routine-кандидаты CommonModule/CommonForm и выполняет безопасную процедуру при 0 вызовов snapshot creator.
+- Provider tests проверяют lazy creation до первого get, идентичность Promise и snapshot при повторных/конкурентных get, независимость provider и сохранение rejection.
+- Строка с не прошедшим exact proven-base check даёт 0 вызовов creator; валидный multi-owner adopted batch использует 1 полный snapshot. Существующие newForm, unrelated UUID collision, incomplete registry и pre-preview/post-approval witness checks сохранены.
+- Runtime Red был подтверждён до реализации. Root quality gate прошёл compile, lint и architecture guards; root сообщает 71 passing targeted runtime checks: 46 ownership/host/visibility и 25 extensionCompare.
+- Bounded acceptance — отсутствие полного snapshot для own-only и строк, не прошедших применимые validation gates. Native validation и новый UH benchmark не запускались; выигрыш времени или heap полного compare не заявляется.

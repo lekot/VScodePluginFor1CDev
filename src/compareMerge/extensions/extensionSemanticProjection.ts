@@ -20,7 +20,7 @@ import { collectExtensionEventDependencies, projectExtensionFormEventHandlers, t
 import { appendExtensionFormProjectionNodes } from './extensionAdoptedFormProjection';
 import { bindExtensionLinkedTemplateTransition, captureExtensionLinkedTemplateTransitions } from './extensionLinkedTemplateTransitions';
 import {
-  createExtensionAdoptedUuidSnapshot,
+  createExtensionAdoptedUuidSnapshotProvider,
   prepareExtensionAdoptedSemanticRow,
   type ExtensionAdoptedPreparedArtifact,
 } from './extensionAdoptedSemanticHost';
@@ -112,7 +112,7 @@ export async function projectExtensionSemanticNodes(
   const linkedEventDependencies = new Map<string, LinkedEventDependency>();
   const extensionBslProjection = createExtensionBslProjectionCollection();
   const extensionBslBaseOwnerLookup = createExtensionBslBaseOwnerLookupContext();
-  const adoptedUuidSnapshot = await createExtensionAdoptedUuidSnapshot({ targetRoot: input.target, incomingRoot: input.incoming });
+  const adoptedUuidSnapshotProvider = createExtensionAdoptedUuidSnapshotProvider({ targetRoot: input.target, incomingRoot: input.incoming });
 
   for (const row of input.rows) {
     throwIfCompareCancelled(input.cancellation);
@@ -130,7 +130,7 @@ export async function projectExtensionSemanticNodes(
       row,
       targetRoot: input.target,
       incomingRoot: input.incoming,
-      uuidSnapshot: adoptedUuidSnapshot,
+      uuidSnapshot: adoptedUuidSnapshotProvider,
       linkedPackages: linkedIndex.packages,
     });
     const hasAdoptedProjection = adoptedPreparation.applicable;

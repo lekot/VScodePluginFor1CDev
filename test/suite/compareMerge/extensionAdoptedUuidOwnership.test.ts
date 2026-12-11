@@ -8,7 +8,9 @@ import { buildConfigurationCompare } from '../../../src/compareMerge/configurati
 import {
   createExtensionAdoptedUuidSnapshot,
   prepareExtensionAdoptedSemanticRow,
+  type ExtensionAdoptedUuidSnapshot,
 } from '../../../src/compareMerge/extensions/extensionAdoptedSemanticHost';
+import { createExtensionAdoptedUuidSnapshotProvider } from '../../../src/compareMerge/extensions/extensionAdoptedUuidSnapshotProvider';
 import { indexExtensionMetadataRoot, type ExtensionIndexedObject, type ExtensionMetadataIndex } from '../../../src/compareMerge/extensions/extensionMetadataIndex';
 import { copiedOwnChildUuidProof } from '../../../src/compareMerge/extensions/adoptedDesignerUuidContext';
 import { analyzeExtensionTransfers, type ExtensionTransferRow } from '../../../src/compareMerge/extensions/extensionTransfer';
@@ -152,6 +154,168 @@ suite('Extension adopted compare-global UUID ownership (#335)', () => {
     } finally {
       await fs.rm(rootPath, { recursive: true, force: true });
     }
+  });
+
+  test('memoizes one lazy snapshot Promise per compare provider and keeps providers independent', async () => {
+    const targetRoot = {} as ExtensionMetadataIndex;
+    const incomingRoot = {} as ExtensionMetadataIndex;
+    const snapshots: ExtensionAdoptedUuidSnapshot[] = [
+      { childUuidByAnchor: new Map(), reservedTargetUuids: new Set() },
+      { childUuidByAnchor: new Map(), reservedTargetUuids: new Set() },
+    ];
+    const releases: Array<(snapshot: ExtensionAdoptedUuidSnapshot) => void> = [];
+    let creatorCalls = 0;
+    const creator: typeof createExtensionAdoptedUuidSnapshot = () => {
+      creatorCalls += 1;
+      return new Promise<ExtensionAdoptedUuidSnapshot>((resolve) => {
+        releases.push((snapshot) => resolve(snapshot));
+      });
+    };
+
+    await withUuidSnapshotCreatorReplacement(creator, async () => {
+      const firstProvider = createExtensionAdoptedUuidSnapshotProvider({ targetRoot, incomingRoot });
+      assert.strictEqual(creatorCalls, 0, 'creating the provider does not capture any registry files');
+      const firstPromise = firstProvider();
+      const concurrentPromise = firstProvider();
+      assert.strictEqual(firstPromise, concurrentPromise, 'concurrent gets share the exact Promise');
+      assert.strictEqual(creatorCalls, 1, 'the first get starts exactly one snapshot construction');
+      releases[0]!(snapshots[0]!);
+      assert.strictEqual(await firstPromise, snapshots[0]);
+      assert.strictEqual(firstProvider(), firstPromise, 'later gets reuse the settled Promise and object');
+
+      const secondProvider = createExtensionAdoptedUuidSnapshotProvider({ targetRoot, incomingRoot });
+      assert.strictEqual(creatorCalls, 1, 'a fresh comparison provider remains lazy');
+      const secondPromise = secondProvider();
+      assert.notStrictEqual(secondPromise, firstPromise, 'a fresh comparison gets a fresh Promise');
+      assert.strictEqual(creatorCalls, 2, 'there is no cross-compare/global cache');
+      releases[1]!(snapshots[1]!);
+      assert.strictEqual(await secondPromise, snapshots[1]);
+      assert.notStrictEqual(await secondPromise, await firstPromise, 'independent comparisons get distinct snapshot objects');
+    });
+  });
+
+  test('memoizes UUID snapshot rejection instead of treating it as an empty registry', async () => {
+    const failure = new Error('UUID registry capture failed');
+    const targetRoot = {} as ExtensionMetadataIndex;
+    const incomingRoot = {} as ExtensionMetadataIndex;
+    let creatorCalls = 0;
+    const creator: typeof createExtensionAdoptedUuidSnapshot = () => {
+      creatorCalls += 1;
+      return Promise.reject(failure);
+    };
+
+    await withUuidSnapshotCreatorReplacement(creator, async () => {
+      const provider = createExtensionAdoptedUuidSnapshotProvider({ targetRoot, incomingRoot });
+      assert.strictEqual(creatorCalls, 0, 'rejection is deferred until the provider is requested');
+      const firstPromise = provider();
+      assert.strictEqual(provider(), firstPromise, 'repeated gets share the rejected Promise');
+      await assert.rejects(firstPromise, (error: unknown) => error === failure);
+      assert.strictEqual(provider(), firstPromise, 'the failed Promise remains cached');
+      assert.strictEqual(creatorCalls, 1, 'a failed capture is not retried or replaced by an empty registry');
+    });
+  });
+
+  test('deep-compares own-only CFE module and form routines without constructing the adopted UUID snapshot', async () => {
+    const tempRoot = await createExtensionCompareTempRoot('issue335-own-only-no-uuid-snapshot-');
+    try {
+      const targetPath = path.join(tempRoot, 'target-cfe');
+      const sourcePath = path.join(tempRoot, 'source-cfe');
+      const moduleObject = mdClasses({ type: 'CommonModule', name: 'Ext_Shared', uuid: TARGET_OWNER_UUID, belonging: 'Own' });
+      const formObject = mdClasses({ type: 'CommonForm', name: 'Ext_PairedForm', uuid: TARGET_COLLISION_OWNER_UUID, belonging: 'Own' });
+      const modulePath = 'CommonModules/Ext_Shared/Ext/Module.bsl';
+      const formPath = 'CommonForms/Ext_PairedForm/Ext/Form.xml';
+      const formModulePath = 'CommonForms/Ext_PairedForm/Ext/Form/Module.bsl';
+      const formXml = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+      const existing = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n';
+      const incoming = `${existing}\nProcedure Added()\n  Value = 2;\nEndProcedure\n`;
+      await writeDesignerConfiguration(targetPath, {
+        purpose: 'Customization', namePrefix: 'Ext_', objects: [moduleObject, formObject],
+      });
+      await writeDesignerConfiguration(sourcePath, {
+        purpose: 'Customization', namePrefix: 'Ext_', objects: [moduleObject, formObject],
+      });
+      await writeFile(targetPath, modulePath, Buffer.from(existing, 'utf8'));
+      await writeFile(sourcePath, modulePath, Buffer.from(incoming, 'utf8'));
+      await writeFile(targetPath, formPath, Buffer.from(formXml, 'utf8'));
+      await writeFile(sourcePath, formPath, Buffer.from(formXml, 'utf8'));
+      await writeFile(targetPath, formModulePath, Buffer.from(existing, 'utf8'));
+      await writeFile(sourcePath, formModulePath, Buffer.from(incoming, 'utf8'));
+
+      const uuidContext = require('../../../src/compareMerge/extensions/adoptedDesignerUuidContext') as typeof import('../../../src/compareMerge/extensions/adoptedDesignerUuidContext');
+      const creatorDescriptor = Object.getOwnPropertyDescriptor(uuidContext, 'createExtensionAdoptedUuidSnapshot');
+      assert.ok(creatorDescriptor?.configurable, 'the CommonJS UUID module export must be spyable and restorable');
+      const originalCreator = uuidContext.createExtensionAdoptedUuidSnapshot;
+      let snapshotCreations = 0;
+      const runtime = await createMergeMutationTestRuntime(targetPath);
+      let creatorSpyInstalled = false;
+      try {
+        Object.defineProperty(uuidContext, 'createExtensionAdoptedUuidSnapshot', {
+          ...creatorDescriptor,
+          value: async (...args: Parameters<typeof originalCreator>) => {
+            snapshotCreations += 1;
+            return originalCreator(...args);
+          },
+        });
+        creatorSpyInstalled = true;
+        const result = await buildConfigurationCompare({
+          leftRootPath: targetPath,
+          rightRootPath: sourcePath,
+          backupRootPath: path.join(tempRoot, 'backups'),
+          mutationEngine: runtime.engine,
+          configurationId: runtime.configurationId,
+        });
+        try {
+          const nodes = collectNodes(result.projection.root);
+          const module = nodes.find((node) => node.kind === 'bslModule'
+            && node.presentation?.qualifiedName?.includes('Ext_Shared'));
+          const formModule = nodes.find((node) => node.kind === 'bslModule'
+            && node.presentation?.qualifiedName?.includes('Ext_PairedForm'));
+          assert.ok(module, 'the paired own CommonModule must be projected');
+          assert.ok(formModule, 'the paired own CommonForm module must be projected');
+          assert.strictEqual(module!.presentation?.bslRoutineAnalysis, 'complete');
+          assert.strictEqual(formModule!.presentation?.bslRoutineAnalysis, 'complete');
+          const added = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+          const formAdded = formModule!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+          assert.ok(added?.mergeable, 'the CommonModule source-only routine remains a safe candidate');
+          assert.ok(formAdded?.mergeable, 'the CommonForm source-only routine remains a safe candidate');
+
+          const preview = await result.workspace.createPreviewForNodeIds([added!.id]);
+          assert.strictEqual(preview.ok, true, JSON.stringify(preview));
+          if (!preview.ok) { return; }
+          assert.strictEqual(result.workspace.approvePreview(preview.preview.previewId).ok, true);
+          const execution = await result.workspace.executeApprovedPreview(preview.preview.previewId, { destructiveConfirmed: true });
+          assert.strictEqual(execution.ok, true, JSON.stringify(execution));
+          assert.match(await fs.readFile(path.join(targetPath, modulePath), 'utf8'), /Procedure Added\(\)/u);
+          assert.strictEqual(snapshotCreations, 0, 'own-only rows must not create the compare-global adopted UUID snapshot');
+        } finally {
+          result.workspace.dispose();
+        }
+      } finally {
+        if (creatorSpyInstalled) {
+          Object.defineProperty(uuidContext, 'createExtensionAdoptedUuidSnapshot', creatorDescriptor);
+        }
+        await runtime.coordinator.dispose();
+      }
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('does not build the global UUID registry when an adopted row fails its proven-base check', async () => {
+    let snapshotCreations = 0;
+    const originalCreator = createExtensionAdoptedUuidSnapshot;
+    await withUuidSnapshotCreatorReplacement((input) => {
+      snapshotCreations += 1;
+      return originalCreator(input);
+    }, async () => withPublicCompare({
+      targetObjects: [catalog('Products', TARGET_OWNER_UUID)],
+      incomingObjects: [adoptedCatalog('Products', TARGET_LOCAL_UUID, SECOND_OWNER_UUID, [attribute(UNIQUE_PROMOTION_UUID, 'Promoted')])],
+    }, async ({ result }) => {
+      const owner = collectNodes(result.projection.root).find((node) => node.kind === 'extensionMetadataObject'
+        && node.label === 'Catalog.Products');
+      assert.ok(owner, 'the invalid adopted row remains visible for diagnostics');
+      assert.strictEqual(snapshotCreations, 0, 'a row without the exact proven base must return before requesting the UUID registry');
+    }));
   });
 
   test('allows a unique promoted child and writes it without rewriting its UUID', async () => withPublicCompare({
@@ -463,28 +627,36 @@ suite('Extension adopted compare-global UUID ownership (#335)', () => {
     }
   }));
 
-  test('allows a multi-owner batch of unique promotions with shared negative-proof witnesses', async () => withPublicCompare({
-    targetObjects: [catalog('Products', TARGET_OWNER_UUID), catalog('Services', SECOND_OWNER_UUID)],
-    incomingObjects: [
-      adoptedCatalog('Products', TARGET_LOCAL_UUID, TARGET_OWNER_UUID, [attribute(UNIQUE_PROMOTION_UUID, 'ProductsPromotion')]),
-      adoptedCatalog('Services', 'bcbcbcbc-bcbc-4cbc-8cbc-bcbcbcbcbcbc', SECOND_OWNER_UUID, [attribute(NEW_SOURCE_CHILD_UUID, 'ServicesPromotion')]),
-    ],
-  }, async ({ result, targetPath }) => {
-    const products = findNode(result.projection.root, 'Catalog.Products', 'ProductsPromotion');
-    const services = findNode(result.projection.root, 'Catalog.Services', 'ServicesPromotion');
-    assert.ok(products && services);
-    if (!products || !services) { return; }
-    const preview = await result.workspace.createPreviewForNodeIds([products.id, services.id]);
-    assert.strictEqual(preview.ok, true, `selected registry witnesses shared across the batch must not conflict: ${JSON.stringify(preview)}`);
-    if (!preview.ok) { return; }
-    assert.strictEqual(result.workspace.approvePreview(preview.preview.previewId).ok, true);
-    const execution = await result.workspace.executeApprovedPreview(preview.preview.previewId, { destructiveConfirmed: true });
-    assert.strictEqual(execution.ok, true, JSON.stringify(execution));
-    const productsOutput = await fs.readFile(path.join(targetPath, 'Catalogs', 'Products.xml'), 'utf8');
-    const servicesOutput = await fs.readFile(path.join(targetPath, 'Catalogs', 'Services.xml'), 'utf8');
-    assert.match(productsOutput, new RegExp(`<Attribute uuid="${UNIQUE_PROMOTION_UUID}"`, 'u'));
-    assert.match(servicesOutput, new RegExp(`<Attribute uuid="${NEW_SOURCE_CHILD_UUID}"`, 'u'));
-  }));
+  test('allows a multi-owner batch of unique promotions with shared negative-proof witnesses', async () => {
+    let snapshotCreations = 0;
+    const originalCreator = createExtensionAdoptedUuidSnapshot;
+    await withUuidSnapshotCreatorReplacement((input) => {
+      snapshotCreations += 1;
+      return originalCreator(input);
+    }, async () => withPublicCompare({
+      targetObjects: [catalog('Products', TARGET_OWNER_UUID), catalog('Services', SECOND_OWNER_UUID)],
+      incomingObjects: [
+        adoptedCatalog('Products', TARGET_LOCAL_UUID, TARGET_OWNER_UUID, [attribute(UNIQUE_PROMOTION_UUID, 'ProductsPromotion')]),
+        adoptedCatalog('Services', 'bcbcbcbc-bcbc-4cbc-8cbc-bcbcbcbcbcbc', SECOND_OWNER_UUID, [attribute(NEW_SOURCE_CHILD_UUID, 'ServicesPromotion')]),
+      ],
+    }, async ({ result, targetPath }) => {
+      assert.strictEqual(snapshotCreations, 1, 'multiple valid adopted rows share one actual global snapshot and allocation state');
+      const products = findNode(result.projection.root, 'Catalog.Products', 'ProductsPromotion');
+      const services = findNode(result.projection.root, 'Catalog.Services', 'ServicesPromotion');
+      assert.ok(products && services);
+      if (!products || !services) { return; }
+      const preview = await result.workspace.createPreviewForNodeIds([products.id, services.id]);
+      assert.strictEqual(preview.ok, true, `selected registry witnesses shared across the batch must not conflict: ${JSON.stringify(preview)}`);
+      if (!preview.ok) { return; }
+      assert.strictEqual(result.workspace.approvePreview(preview.preview.previewId).ok, true);
+      const execution = await result.workspace.executeApprovedPreview(preview.preview.previewId, { destructiveConfirmed: true });
+      assert.strictEqual(execution.ok, true, JSON.stringify(execution));
+      const productsOutput = await fs.readFile(path.join(targetPath, 'Catalogs', 'Products.xml'), 'utf8');
+      const servicesOutput = await fs.readFile(path.join(targetPath, 'Catalogs', 'Services.xml'), 'utf8');
+      assert.match(productsOutput, new RegExp(`<Attribute uuid="${UNIQUE_PROMOTION_UUID}"`, 'u'));
+      assert.match(servicesOutput, new RegExp(`<Attribute uuid="${NEW_SOURCE_CHILD_UUID}"`, 'u'));
+    }));
+  });
 
   test('blocks a UUID promoted under a different ancestor scope instead of matching it to the old path', async () => withPublicCompare({
     targetObjects: [catalog('Products', TARGET_OWNER_UUID, [attribute(COLLISION_UUID, 'OwnerAttribute')])],
@@ -1120,4 +1292,21 @@ async function namespaceConfiguration(rootPath: string): Promise<void> {
     ? content
     : content.replace('<MetaDataObject ', `<MetaDataObject xmlns="${MD}" `);
   await fs.writeFile(configPath, namespaced, 'utf8');
+}
+
+async function withUuidSnapshotCreatorReplacement<T>(
+  replacement: typeof createExtensionAdoptedUuidSnapshot,
+  run: () => Promise<T>,
+): Promise<T> {
+  const uuidContext = require('../../../src/compareMerge/extensions/adoptedDesignerUuidContext') as typeof import('../../../src/compareMerge/extensions/adoptedDesignerUuidContext');
+  const descriptor = Object.getOwnPropertyDescriptor(uuidContext, 'createExtensionAdoptedUuidSnapshot');
+  if (!descriptor?.configurable) {
+    throw new Error('The UUID creator module export is not configurable for a restorable spy.');
+  }
+  Object.defineProperty(uuidContext, 'createExtensionAdoptedUuidSnapshot', { ...descriptor, value: replacement });
+  try {
+    return await run();
+  } finally {
+    Object.defineProperty(uuidContext, 'createExtensionAdoptedUuidSnapshot', descriptor);
+  }
 }
