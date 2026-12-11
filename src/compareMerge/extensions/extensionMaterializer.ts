@@ -8,7 +8,7 @@ import { CONFIGURATION_XML } from '../../constants/fileNames';
 import type { CompareMessage } from '../domain/compareContracts';
 import type { ExtensionCapturedFile, ExtensionIndexedObject, ExtensionMetadataIndex } from './extensionMetadataIndex';
 import type { ExtensionMaterializerInput, ExtensionMaterializerResult, ExtensionSemanticSelection, ExtensionTransferRow } from './extensionTransfer';
-import { captureMergePath, mergeSnapshotHash, type MergePathSnapshot } from '../merge/mergeSnapshot';
+import { captureMergePath, mergeSnapshotHash } from '../merge/mergeSnapshot';
 import { MISSING_TARGET_HASH, type FileOperationPayload, type MergeCandidate, type MergeFileWitness } from '../merge/mergePreview';
 import { overlaySimpleProperties, replaceRootUuid } from './extensionXmlOverlay';
 import { buildSemanticObjectOutput } from './extensionSemanticMaterializer';
@@ -19,14 +19,16 @@ import { scanExtensionXmlDependencies, type ExtensionMetadataReference } from '.
 import { unsupportedExtensionInterceptReason } from './extensionInterceptScanner';
 import { materializeExtensionLinkedDesignerPackages } from './extensionLinkedDesignerPackageWrites';
 import { materializeExtensionLinkedTemplateTransition } from './extensionLinkedTemplateTransitions';
-import { composeBslCandidates } from '../linkedDesignerBslMaterializer';
-import { makeExtensionLinkedBslContext } from './extensionLinkedDesignerBsl';
+import { materializeExtensionBslCandidates, resolveExtensionBslSelection } from './extensionBslMaterializer';
 import { validateDeletedExtensionFormReferences } from './extensionLinkedDesignerValidation';
 import { addRecorderWitnesses, buildRecorderPreflight } from './extensionRecorderPreflight';
 import { adoptedRoleRightsWholeTransferBlocker, sameExtensionRelativePath } from './extensionRoleRightsWholeTransferPolicy';
 import { matchesCapturedAdoptedOwnFormSelection } from './extensionAdoptedOwnFormHost';
 import { selectedAdoptedRightsReference, selectedOutputDeclaresCfeObject } from './extensionSelectedOutputDependencies';
 import type { ExtensionObjectOutput, ExtensionOutputWrite } from './extensionMaterializerTypes';
+import { applyRootPropertiesIfSelected, selectedExtensionRootProperties } from './extensionRootPropertiesMaterializer';
+import { isConfigurationRootPropertiesNodeId } from '../configurationRootPropertiesProjection';
+import { decodeXml, dedupeWitnesses, errorMessage, isDefined, snapshotHashOrMissing } from './extensionMaterializerHelpers';
 
 const LEFT_SOURCE_ID = 'left-source';
 const RIGHT_SOURCE_ID = 'right-source';
@@ -44,25 +46,37 @@ export async function materializeExtensionSelection(
   const selectedSemantic = new Map<string, ExtensionSemanticSelection[]>();
   const selectedRoutineIds = new Set<string>();
   const selectedRoutineSelections: import('./extensionLinkedDesignerBsl').ExtensionLinkedRoutineSelection[] = [];
+  const selectedExtensionRoutineSelections: import('./extensionLinkedDesignerBsl').ExtensionLinkedRoutineSelection[] = [];
+  const selectedExtensionModuleSelections: import('./extensionBslModuleTypes').ExtensionBslWholeModuleSelection[] = [];
   const rootPurposeSelected = input.rootPurposeSelection !== undefined && nodeIds.includes(input.rootPurposeSelection.nodeId);
+  let selectedRootProperties: Awaited<ReturnType<typeof selectedExtensionRootProperties>>;
+  try { selectedRootProperties = await selectedExtensionRootProperties(input, nodeIds); }
+  catch (error) { return { ok: false, diagnostics: [compareDiagnostic(error instanceof Error ? error.message : String(error), input.target.sourceId)] }; }
   for (const nodeId of nodeIds) {
     if (rootPurposeSelected && nodeId === input.rootPurposeSelection!.nodeId) {continue;}
+    if (input.rootProperties?.selectionsByNodeId.has(nodeId)) {continue;}
+    if (isConfigurationRootPropertiesNodeId(nodeId)) {
+      diagnostics.push(compareDiagnostic('Выбранный узел корневого свойства отсутствует в captured host projection.', input.incoming.sourceId, nodeId));
+      continue;
+    }
     const row = rowById.get(nodeId);
     if (row) {
       wholeTransferRowIds.add(row.id);
       selectedRowIds.add(row.id);
       continue;
     }
-    const routineSelection = input.linkedRoutineSelections?.get(nodeId);
-    if (routineSelection) {
-      const parent = rowById.get(routineSelection.rowId);
-      if (!parent || routineSelection.nodeId !== nodeId) {
-        diagnostics.push(compareDiagnostic('Выбранная процедура формы отсутствует в текущем linked compare snapshot.', RIGHT_SOURCE_ID, nodeId));
-        continue;
+    const bslSelection = resolveExtensionBslSelection({ nodeId, rows: rowById, compare: input });
+    if (bslSelection) {
+      if (bslSelection.kind === 'invalid') {
+        diagnostics.push(compareDiagnostic(bslSelection.message, RIGHT_SOURCE_ID, nodeId));
+      } else if (bslSelection.kind === 'routine') {
+        selectedRoutineIds.add(nodeId);
+        (bslSelection.source === 'linked' ? selectedRoutineSelections : selectedExtensionRoutineSelections).push(bslSelection.selection);
+        selectedRowIds.add(bslSelection.rowId);
+      } else {
+        selectedExtensionModuleSelections.push(bslSelection.selection);
+        selectedRowIds.add(bslSelection.rowId);
       }
-      selectedRoutineIds.add(nodeId);
-      selectedRoutineSelections.push(routineSelection);
-      selectedRowIds.add(parent.id);
       continue;
     }
     const selection = input.semanticSelections?.get(nodeId);
@@ -90,9 +104,24 @@ export async function materializeExtensionSelection(
       ));
     }
   }
-  for (const selection of selectedRoutineSelections) {
+  for (const selection of [...selectedRoutineSelections, ...selectedExtensionRoutineSelections]) {
     if (wholeTransferRowIds.has(selection.rowId)) {
-      diagnostics.push(compareDiagnostic('Нельзя одновременно выбрать полный перенос объекта и отдельный обработчик формы.', RIGHT_SOURCE_ID, selection.nodeId));
+      diagnostics.push(compareDiagnostic('Нельзя одновременно выбрать полный перенос объекта и отдельную BSL-процедуру.', RIGHT_SOURCE_ID, selection.nodeId));
+    }
+  }
+  for (const selection of selectedExtensionModuleSelections) {
+    if (wholeTransferRowIds.has(selection.rowId)) {
+      diagnostics.push(compareDiagnostic('Нельзя одновременно выбрать полный перенос объекта и отдельный BSL-модуль.', RIGHT_SOURCE_ID, selection.nodeId));
+    }
+    if (selectedExtensionRoutineSelections.some((routine) => routine.rowId === selection.rowId
+      && input.extensionBslModuleSnapshots?.some((snapshot) => snapshot.rowId === selection.rowId
+        && snapshot.targetRelativePath === selection.targetRelativePath && snapshot.moduleId === routine.moduleId))) {
+      diagnostics.push(compareDiagnostic('Нельзя одновременно выбирать целый BSL-модуль и отдельные процедуры внутри него.', RIGHT_SOURCE_ID, selection.nodeId));
+    }
+  }
+  for (const selection of selectedExtensionModuleSelections) {
+    if ((selectedSemantic.get(selection.rowId) ?? []).length > 0) {
+      diagnostics.push(compareDiagnostic('Выберите перенос BSL-модуля отдельно от XML-изменений владельца.', RIGHT_SOURCE_ID, selection.nodeId));
     }
   }
   const selectedLinkedPackageIds = new Set([...selectedSemantic.values()].flat().map((selection) => selection.linkedPackageId).filter((value): value is string => Boolean(value)));
@@ -138,10 +167,20 @@ export async function materializeExtensionSelection(
     }
   }
   const requestedRows = [...selectedRowIds].map((rowId) => rowById.get(rowId));
+  const bslOnlyRowIds = new Set([
+    ...selectedExtensionRoutineSelections.map((selection) => selection.rowId),
+    ...selectedExtensionModuleSelections.map((selection) => selection.rowId),
+  ]);
   for (const row of requestedRows) {
     if (row && selectedSemantic.has(row.id)) {
       if (!row.incoming || !row.target) {
         diagnostics.push(compareDiagnostic(row.reason ?? 'Сопоставленный объект отсутствует в semantic compare snapshot.', RIGHT_SOURCE_ID, row.id));
+      }
+      continue;
+    }
+    if (row && bslOnlyRowIds.has(row.id) && !wholeTransferRowIds.has(row.id)) {
+      if (!row.target || !row.incoming) {
+        diagnostics.push(compareDiagnostic(row.reason ?? 'Для BSL-операции нужен однозначный paired owner row.', RIGHT_SOURCE_ID, row.id));
       }
       continue;
     }
@@ -155,6 +194,7 @@ export async function materializeExtensionSelection(
 
   const selected: ExtensionTransferRow[] = [];
   for (const row of requestedRows as ExtensionTransferRow[]) {
+    if (!wholeTransferRowIds.has(row.id) && !selectedSemantic.has(row.id)) {continue;}
     throwIfCompareCancelled(input.cancellation);
     const hydrated = await hydrateSelectedObjectSidecars(input.incoming, row, input.cancellation);
     if ('diagnostic' in hydrated) {diagnostics.push(hydrated.diagnostic);}
@@ -167,7 +207,7 @@ export async function materializeExtensionSelection(
     .map((row) => row.incoming!.qualifiedName);
 
   for (const row of selected) {
-    if (row.action !== 'adopted-cfe-copy') {continue;}
+    if (row.action !== 'adopted-cfe-copy' && row.action !== 'full-copy') {continue;}
     for (const file of row.incoming!.sidecarFiles) {
       if (path.extname(file.relativePath).toLowerCase() !== '.bsl') {continue;}
       if (!file.content) {
@@ -242,7 +282,8 @@ export async function materializeExtensionSelection(
     [input.target.sourceId, input.target],
     [input.incoming.sourceId, input.incoming],
   ]);
-  for (const row of selected) {
+  for (const row of requestedRows) {
+    if (!row) {continue;}
     if (row.targetBase) {
       sourceRootById.set(row.targetBase.sourceId, row.targetBase);
     }
@@ -269,28 +310,19 @@ export async function materializeExtensionSelection(
       }
     }
   }
-  if (selectedRoutineSelections.length > 0) {
-    const linkedContext = makeExtensionLinkedBslContext({
-      targetRootPath: input.target.canonicalRootPath ?? input.target.rootPath,
-      sourceRootPath: input.incoming.canonicalRootPath ?? input.incoming.rootPath,
-      targetSourceId: input.target.sourceId,
-      sourceId: input.incoming.sourceId,
-      rightSnapshotId: input.rightSnapshotId,
-      session: input.session,
-    }, input.linkedFormModules ?? []);
-    const routineCandidates: MergeCandidate[] = [];
-    for (const selection of selectedRoutineSelections) {
-      const result = await selection.candidateFactory();
-      if (!result.ok) {diagnostics.push(...result.diagnostics);}
-      else {routineCandidates.push(result.candidate);}
-    }
-    if (diagnostics.length === 0) {
-      const composed = await composeBslCandidates(linkedContext, routineCandidates);
-      if ('diagnostics' in composed) {diagnostics.push(...composed.diagnostics);}
-      else {candidates.push(...composed.candidates);}
-    }
-  }
-  if (registrationMutations.length > 0 || rootPurposeSelected) {
+  const bslCandidates = await materializeExtensionBslCandidates({
+    compare: input,
+    linkedRoutineSelections: selectedRoutineSelections,
+    extensionRoutineSelections: selectedExtensionRoutineSelections,
+    moduleSelections: selectedExtensionModuleSelections,
+    moduleSnapshots: input.extensionBslModuleSnapshots ?? [],
+    rows: rowById,
+    roots: sourceRootById,
+    allowLinkedComposition: diagnostics.length === 0,
+  });
+  diagnostics.push(...bslCandidates.diagnostics);
+  candidates.push(...bslCandidates.candidates);
+  if (registrationMutations.length > 0 || rootPurposeSelected || selectedRootProperties.length > 0) {
     const built = registrationMutations.length > 0
       ? buildRegistrationOutput(input.target, registrationMutations)
       : input.target.configurationContent ? { content: input.target.configurationContent } : { diagnostic: compareDiagnostic('Целевой Configuration.xml отсутствует.', input.target.sourceId) };
@@ -312,6 +344,15 @@ export async function materializeExtensionSelection(
         } else {
           content = rootPurpose.content;
           sourceWitnesses = [...sourceWitnesses, ...rootPurpose.sourceWitnesses];
+        }
+      }
+      if (selectedRootProperties.length > 0 && input.rootProperties && diagnostics.length === 0) {
+        const rootProperties = await applyRootPropertiesIfSelected(input, selectedRootProperties, nodeIds, content);
+        if ('diagnostic' in rootProperties) {
+          diagnostics.push(compareDiagnostic(rootProperties.diagnostic, input.incoming.sourceId));
+        } else {
+          content = rootProperties.content;
+          sourceWitnesses = [...sourceWitnesses, ...rootProperties.sourceWitnesses];
         }
       }
       if (diagnostics.length === 0) {
@@ -879,6 +920,12 @@ async function verifyCandidateWitnesses(
   const diagnostics: CompareMessage[] = [];
   const unique = new Map<string, MergeFileWitness>();
   for (const candidate of candidates) {
+    for (const witness of candidate.sourceWitnesses ?? []) {
+      unique.set(`${witness.sourceId}\0${witness.relativePath}\0${witness.kind ?? 'file'}`, witness);
+    }
+    for (const witness of candidate.xmlPatch?.sourceWitnesses ?? []) {
+      unique.set(`${witness.sourceId}\0${witness.relativePath}\0${witness.kind ?? 'file'}`, witness);
+    }
     for (const witness of candidate.fileWrite?.witnesses ?? []) {
       unique.set(`${witness.sourceId}\0${witness.relativePath}\0${witness.kind ?? 'file'}`, witness);
     }
@@ -928,19 +975,6 @@ function findOwnBaseObject(base: ExtensionMetadataIndex, type: string, uuid: str
     && object.metadataType === type && object.identity.uuid.toLowerCase() === uuid.toLowerCase());
 }
 
-function dedupeWitnesses(witnesses: readonly MergeFileWitness[]): MergeFileWitness[] {
-  const byKey = new Map<string, MergeFileWitness>();
-  for (const witness of witnesses) {
-    byKey.set(`${witness.sourceId}\\0${witness.relativePath}\\0${witness.kind ?? 'file'}`, { ...witness });
-  }
-  return [...byKey.values()];
-}
-
-function snapshotHashOrMissing(snapshot: MergePathSnapshot): string | undefined {
-  if (snapshot.state === 'missing') {return MISSING_TARGET_HASH;}
-  return snapshot.type === 'file' ? snapshot.hash : undefined;
-}
-
 function compareDiagnostic(message: string, sourceId: string, nodeId?: string): CompareMessage {
   return {
     severity: 'error',
@@ -962,16 +996,4 @@ function rootPurposeRow(input: ExtensionMaterializerInput): ExtensionTransferRow
     incomingRoot: input.incoming,
     mergeable: true,
   };
-}
-
-function decodeXml(content: Buffer): string {
-  return content.toString('utf8').replace(/^\\uFEFF/u, '');
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function isDefined<T>(value: T | undefined): value is T {
-  return value !== undefined;
 }

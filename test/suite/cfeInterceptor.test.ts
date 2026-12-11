@@ -8,6 +8,7 @@ import { elementChildren, parseXmlDocument, textContent, type XmlElement } from 
 import {
   buildCanonicalInterceptorBlock,
   findBslMethod,
+  scanBslInterceptorBlocks,
   scanBslMethods,
 } from '../../src/extensionSupport/cfeProject/bslInterceptorScanner';
 import { CfeInterceptorService } from '../../src/extensionSupport/cfeProject/interceptorService';
@@ -38,6 +39,39 @@ interface InterceptorHarness {
 }
 
 suite('CFE structural interceptors', () => {
+  test('keeps CR-only interceptor context, comments and routine line ranges atomic', () => {
+    const source = [
+      '#Область Outer',
+      '&НаСервере',
+      '&Перед("BaseHook")',
+      '// attached interceptor comment',
+      'Процедура Ext_Handle(Отказ)',
+      '  Сообщить(Отказ);',
+      'КонецПроцедуры',
+      '#КонецОбласти',
+    ].join('\r');
+    const blocks = scanBslInterceptorBlocks(source);
+
+    assert.strictEqual(blocks.length, 1);
+    const block = blocks[0]!;
+    assert.strictEqual(block.contextDirective, '&НаСервере');
+    assert.strictEqual(block.method.declarationLineIndex, 4);
+    assert.strictEqual(block.method.endLineIndex, 6);
+    assert.deepStrictEqual(block.method.wrappers, [{ kind: 'region', name: 'Outer' }]);
+    assert.deepStrictEqual(block.coreText.split('\n'), [
+      '&НаСервере',
+      '&Перед("BaseHook")',
+      '// attached interceptor comment',
+      'Процедура Ext_Handle(Отказ)',
+      '  Сообщить(Отказ);',
+      'КонецПроцедуры',
+    ]);
+    assert.strictEqual(
+      source.slice(block.method.declarationStartOffset, block.method.endOffset),
+      ['Процедура Ext_Handle(Отказ)', '  Сообщить(Отказ);', 'КонецПроцедуры'].join('\r'),
+    );
+  });
+
   test('structurally scans comments, strings, async multiline signatures, region and preprocessor placement', async () => {
     const source = await readFixture('complex-module.bsl');
     const methods = scanBslMethods(source);

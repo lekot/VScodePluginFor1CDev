@@ -7,12 +7,10 @@ import { captureBslRoutineSpan } from '../linkedDesignerRoutineSpan';
 import { validateBslRoutineLogicalMergePlan } from '../bsl/bslRoutineMergeExecutorGuard';
 import {
   hashText,
-  scanBslRoutineLogicalOutline,
   splitSourceLines,
 } from '../bsl/bslRoutineLogicalScanner';
+import { applyLogicalInsertBlocks, normalizeBslEol as normalizeEol } from '../bsl/bslRoutineLogicalApply';
 import type {
-  BslRoutineLogicalAnchor,
-  BslRoutineLogicalMergePlan,
   BslRoutineLogicalSnapshot,
 } from '../bsl/bslRoutineMergePlanTypes';
 import type { CompareMessage } from '../domain/compareContracts';
@@ -1503,80 +1501,6 @@ function currentSnapshotFor(
         routine,
       }
     : undefined;
-}
-
-function applyLogicalInsertBlocks(
-  current: BslRoutineLogicalSnapshot,
-  plan: BslRoutineLogicalMergePlan
-): string | undefined {
-  const scan = scanBslRoutineLogicalOutline(current);
-  const eol = scan.eol;
-  const insertions: { offset: number; text: string }[] = [];
-
-  for (const operation of plan.operations) {
-    if (operation.kind !== 'insertBlock') {
-      return undefined;
-    }
-
-    const afterLine = anchorEndLine(scan, operation.startAnchor);
-    if (afterLine === undefined) {
-      return undefined;
-    }
-
-    const offset = offsetAfterLine(current.source, afterLine);
-    if (offset === undefined) {
-      return undefined;
-    }
-
-    insertions.push({
-      offset,
-      text: ensureTrailingEol(normalizeEol(operation.sourceText, eol), eol),
-    });
-  }
-
-  let nextSource = current.source;
-  insertions.sort((left, right) => right.offset - left.offset);
-  for (const insertion of insertions) {
-    nextSource =
-      nextSource.slice(0, insertion.offset) + insertion.text + nextSource.slice(insertion.offset);
-  }
-
-  return nextSource;
-}
-
-function anchorEndLine(
-  scanResult: ReturnType<typeof scanBslRoutineLogicalOutline>,
-  anchor: BslRoutineLogicalAnchor
-): number | undefined {
-  if (anchor.kind === 'sentinel') {
-    const section = scanResult.outline.sections[anchor.sectionId];
-    return anchor.sentinel === 'section-start' ? section?.startLine - 1 : section?.endLine;
-  }
-
-  return scanResult.outline.nodesByPath[anchor.path]?.range.endLine;
-}
-
-function normalizeEol(text: string, eol: string): string {
-  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n/g, eol);
-}
-
-function ensureTrailingEol(text: string, eol: string): string {
-  return text.endsWith(eol) ? text : `${text}${eol}`;
-}
-
-function offsetAfterLine(source: string, lineNumber: number): number | undefined {
-  if (lineNumber === 0) {
-    return 0;
-  }
-
-  const lines = splitSourceLines(source);
-  if (lineNumber < 0 || lineNumber > lines.length) {
-    return undefined;
-  }
-
-  return lines
-    .slice(0, lineNumber)
-    .reduce((offset, line) => offset + line.text.length + line.eol.length, 0);
 }
 
 function uriToPath(uri: string): string | undefined {

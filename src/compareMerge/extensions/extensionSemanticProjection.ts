@@ -15,13 +15,12 @@ import { captureMergePath } from '../merge/mergeSnapshot';
 import { replaceRootUuid } from './extensionXmlOverlay';
 import type { ExtensionIndexedObject, ExtensionMetadataIndex } from './extensionMetadataIndex';
 import type { ExtensionSemanticSelection, ExtensionTransferRow } from './extensionTransfer';
-import { projectExtensionRootPurpose } from './extensionRootPurpose';
 import { indexExtensionLinkedDesignerPackages, linkedPackageForRegistrationNode, type ExtensionLinkedDesignerPackage } from './extensionLinkedDesignerPackages';
 import { collectExtensionEventDependencies, projectExtensionFormEventHandlers, type ExtensionLinkedRoutineSelection } from './extensionLinkedDesignerBsl';
 import { appendExtensionFormProjectionNodes } from './extensionAdoptedFormProjection';
 import { bindExtensionLinkedTemplateTransition, captureExtensionLinkedTemplateTransitions } from './extensionLinkedTemplateTransitions';
 import {
-  createExtensionAdoptedUuidSnapshot,
+  createExtensionAdoptedUuidSnapshotProvider,
   prepareExtensionAdoptedSemanticRow,
   type ExtensionAdoptedPreparedArtifact,
 } from './extensionAdoptedSemanticHost';
@@ -51,13 +50,21 @@ import {
   projectAdoptedTemplateCompareResult,
 } from './extensionAdoptedTemplateProjectionBinder';
 import { toExtensionSemanticInventory } from './extensionSemanticInventory';
+import { extensionSemanticRowNode } from './extensionSemanticRowProjection';
+import { projectExtensionStandardBslModules } from './extensionBslModules';
+import { createExtensionBslBaseOwnerLookupContext } from './extensionBslBaseOwnerLookup';
+import { appendExtensionBslProjection, createExtensionBslProjectionCollection } from './extensionBslProjectionCollector';
+import type { ExtensionBslModuleSnapshot, ExtensionBslProjection, ExtensionBslWholeModuleSelection } from './extensionBslModuleTypes';
+
+import type { ConfigurationRootPropertiesHostContext } from '../configurationRootPropertiesTypes';
+import { projectExtensionRootContexts } from './extensionRootProjectionContext';
 
 export { pairedXmlSidecars };
-
 export interface ExtensionSemanticProjectionInput {
   readonly target: ExtensionMetadataIndex;
   readonly incoming: ExtensionMetadataIndex;
   readonly rows: readonly ExtensionTransferRow[];
+  readonly targetBase?: ExtensionMetadataIndex;
   readonly session: CompareSession;
   readonly leftSnapshotId: string;
   readonly rightSnapshotId: string;
@@ -71,13 +78,18 @@ export interface ExtensionSemanticProjection {
   readonly mergeableNodeIds: readonly string[];
   readonly selections: ReadonlyMap<string, ExtensionSemanticSelection>;
   readonly rootPurposeSelection?: import('./extensionTransfer').ExtensionRootPurposeSelection;
+  readonly rootPropertiesNode?: CompareTreeNode;
+  readonly rootProperties?: ConfigurationRootPropertiesHostContext;
   readonly diagnostics: readonly CompareMessage[];
   readonly linkedDesignerPackages: ReadonlyMap<string, ExtensionLinkedDesignerPackage>;
   readonly linkedRoutineSelections: ReadonlyMap<string, ExtensionLinkedRoutineSelection>;
   readonly linkedFormModules: readonly LinkedFormModuleSnapshot[];
+  readonly extensionBslRoutineSelections: ReadonlyMap<string, ExtensionLinkedRoutineSelection>;
+  readonly extensionBslModuleSelections: ReadonlyMap<string, ExtensionBslWholeModuleSelection>;
+  readonly extensionBslModuleSnapshots: readonly ExtensionBslModuleSnapshot[];
+  readonly extensionBslComparisons: ReadonlyMap<string, import('../bsl/bslModuleComparison').BslModuleComparisonReference>;
   readonly linkedEventDependencies: ReadonlyMap<string, LinkedEventDependency>;
 }
-
 const XML_FILES = [
   { kind: 'formXml' as const, fileName: 'form.xml', adapter: formXmlAdapter, label: 'Форма' },
   { kind: 'predefinedXml' as const, fileName: 'predefined.xml', adapter: predefinedXmlAdapter, label: 'Предопределённые данные' },
@@ -98,12 +110,14 @@ export async function projectExtensionSemanticNodes(
   const linkedRoutineSelections = new Map<string, ExtensionLinkedRoutineSelection>();
   const linkedFormModules: LinkedFormModuleSnapshot[] = [];
   const linkedEventDependencies = new Map<string, LinkedEventDependency>();
-  const adoptedUuidSnapshot = await createExtensionAdoptedUuidSnapshot({ targetRoot: input.target, incomingRoot: input.incoming });
+  const extensionBslProjection = createExtensionBslProjectionCollection();
+  const extensionBslBaseOwnerLookup = createExtensionBslBaseOwnerLookupContext();
+  const adoptedUuidSnapshotProvider = createExtensionAdoptedUuidSnapshotProvider({ targetRoot: input.target, incomingRoot: input.incoming });
 
   for (const row of input.rows) {
     throwIfCompareCancelled(input.cancellation);
     if (!row.target || !row.incoming || !row.target.descriptorRelativePath || !row.incoming.descriptorRelativePath) {
-      nodes.push(rowNode(row, []));
+      nodes.push(extensionSemanticRowNode(row, []));
       continue;
     }
     const linkedIndex = await indexExtensionLinkedDesignerPackages({
@@ -116,7 +130,7 @@ export async function projectExtensionSemanticNodes(
       row,
       targetRoot: input.target,
       incomingRoot: input.incoming,
-      uuidSnapshot: adoptedUuidSnapshot,
+      uuidSnapshot: adoptedUuidSnapshotProvider,
       linkedPackages: linkedIndex.packages,
     });
     const hasAdoptedProjection = adoptedPreparation.applicable;
@@ -165,6 +179,11 @@ export async function projectExtensionSemanticNodes(
       : ordinaryReadonlyReason === undefined;
     const readonlyReason = hasAdoptedProjection ? adoptedReadonlyReason : ordinaryReadonlyReason;
     const childNodes: CompareTreeNode[] = [];
+    const standardBsl: ExtensionBslProjection = await projectExtensionStandardBslModules({
+      row, targetRoot: input.target, incomingRoot: input.incoming, rightSnapshotId: input.rightSnapshotId,
+      baseOwnerLookup: extensionBslBaseOwnerLookup,
+    });
+    childNodes.push(...appendExtensionBslProjection(extensionBslProjection, standardBsl, diagnostics));
     diagnostics.push(...linkedIndex.diagnostics.filter((diagnostic) =>
       !hasAdoptedProjection || !isUnscopedAdoptedTemplatePackageDiagnostic(diagnostic, row.id),
     ));
@@ -434,7 +453,7 @@ export async function projectExtensionSemanticNodes(
         rightSnapshotId: input.rightSnapshotId,
         cancellation: input.cancellation,
         forms: (adoptedPreparation.ownForms?.matchedForms ?? []).map((ownForm) => ({
-          payload: ownForm,
+          payload: ownForm, pairedOwnForm: allowed ? ownForm.recipe : undefined,
           targetRelativePath: ownForm.recipe.targetRelativePath,
           sourceRelativePath: ownForm.recipe.sourceRelativePath,
           targetHash: ownForm.recipe.targetHash,
@@ -455,39 +474,45 @@ export async function projectExtensionSemanticNodes(
         childNodes, diagnostics, linkedRoutineSelections, linkedFormModules, linkedEventDependencies,
       });
     }
-    nodes.push(rowNode(row, childNodes));
+    nodes.push(extensionSemanticRowNode(row, childNodes));
     if (row.mergeable) {mergeableNodeIds.push(row.id);}
     if (allowed) {
       for (const child of childNodes) {
         mergeableNodeIds.push(...collectMergeableIds(child));
       }
     }
+    for (const id of standardBsl.mergeableNodeIds) {
+      if (!mergeableNodeIds.includes(id)) {mergeableNodeIds.push(id);}
+    }
   }
 
-  const rootPurpose = await projectExtensionRootPurpose({
-    target: input.target,
-    incoming: input.incoming,
-    session: input.session,
-    globalBlockReason: input.globalBlockReason,
-    cancellation: input.cancellation,
-  });
+  const { rootPurpose, rootProperties: rootPropertiesProjection } = await projectExtensionRootContexts(input);
   throwIfCompareCancelled(input.cancellation);
   diagnostics.push(...rootPurpose.diagnostics);
   if (rootPurpose.node?.mergeable) {mergeableNodeIds.push(rootPurpose.node.id);}
+  diagnostics.push(...rootPropertiesProjection.diagnostics);
+  const rootProperties = rootPropertiesProjection.host;
+  const rootPropertiesNode = rootPropertiesProjection.node;
+  if (rootProperties) {mergeableNodeIds.push(...rootProperties.selectionsByNodeId.keys());}
   return {
     nodes,
     ...(rootPurpose.node ? { rootPurposeNode: rootPurpose.node } : {}),
     mergeableNodeIds,
     selections,
     ...(rootPurpose.selection ? { rootPurposeSelection: rootPurpose.selection } : {}),
+    ...(rootPropertiesNode ? { rootPropertiesNode } : {}),
+    ...(rootProperties ? { rootProperties } : {}),
     diagnostics,
     linkedDesignerPackages,
     linkedRoutineSelections,
     linkedFormModules,
+    extensionBslRoutineSelections: extensionBslProjection.routineSelections,
+    extensionBslModuleSelections: extensionBslProjection.moduleSelections,
+    extensionBslModuleSnapshots: extensionBslProjection.moduleSnapshots,
+    extensionBslComparisons: extensionBslProjection.comparisons,
     linkedEventDependencies,
   };
 }
-
 async function capturedSidecar(
   root: ExtensionMetadataIndex,
   file: ExtensionIndexedObject['sidecarFiles'][number],
@@ -850,23 +875,6 @@ function adoptedIssuesOnlyNode(
     conflict: { kind: 'unsupported', blocking: true, message: firstReason },
     mergeState: { state: 'blocked', reason: firstReason, targetFilePath: relativePath },
     children: issues.map((issue) => adoptedProjectionIssueNode(row, kind, relativePath, issue)),
-  };
-}
-
-function rowNode(row: ExtensionTransferRow, children: readonly CompareTreeNode[]): CompareTreeNode {
-  return {
-    id: row.id,
-    label: row.qualifiedName,
-    kind: 'extensionMetadataObject',
-    status: row.status,
-    leftValue: row.target?.descriptorRelativePath,
-    rightValue: row.incoming?.descriptorRelativePath,
-    mergeable: row.mergeable,
-    ...(row.reason ? { conflict: { kind: 'unsupported' as const, message: row.reason, blocking: true } } : {}),
-    mergeState: row.mergeable
-      ? { state: 'ready', targetFilePath: row.target?.descriptorRelativePath ?? row.incoming?.descriptorRelativePath }
-      : { state: 'blocked', reason: row.reason ?? 'Объект не отличается или перенос не предусмотрен.' },
-    children: [...children],
   };
 }
 

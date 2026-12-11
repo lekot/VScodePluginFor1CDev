@@ -11,7 +11,6 @@ import {
   elementChildren,
   parseXmlDocument,
   serializeXmlDocument,
-  textContent,
   type XmlChildNode,
   type XmlElement,
 } from '../../compareMerge/xml/xmlDom';
@@ -249,7 +248,7 @@ export class CfeInterceptorService {
       throw new CfeInterceptorError('CFE_INTERCEPTOR_CONFLICT', 'Для одного метода уже существует несколько перехватчиков этого типа.');
     }
 
-    const propertyState = ensureModulePropertyState(
+    const propertyState = ensureCfeModulePropertyState(
       objectFile.content,
       currentIdentity.type,
       request.moduleKind,
@@ -530,7 +529,7 @@ function appendInterceptorBlock(existing: string, block: string): string {
   return `${prefix}${body}${separator}${block}\r\n`;
 }
 
-function ensureModulePropertyState(
+export function ensureCfeModulePropertyState(
   objectXml: string,
   objectType: string,
   moduleKind: CfeModuleKind,
@@ -562,20 +561,32 @@ function ensureModulePropertyState(
 
   let internalInfo = internalInfos[0];
   if (internalInfo) {
-    const matchingStates = elementChildren(internalInfo).filter((element) => (
-      element.localName === 'PropertyState'
-      && namespaceUri(element) === XCF_READABLE_NAMESPACE
-      && elementChildren(element).some((child) => (
-        child.localName === 'Property'
-        && namespaceUri(child) === XCF_READABLE_NAMESPACE
-        && textContent(child).trim() === moduleKind
-      ))
-    ));
+    const matchingStates: XmlElement[] = [];
+    for (const element of elementChildren(internalInfo).filter((child) => child.localName === 'PropertyState')) {
+      const properties = elementChildren(element).filter((child) => child.localName === 'Property');
+      if (!properties.some((child) => simpleTextValue(child) === moduleKind)) {continue;}
+      if (namespaceUri(element) !== XCF_READABLE_NAMESPACE || properties.length !== 1
+        || namespaceUri(properties[0]!) !== XCF_READABLE_NAMESPACE) {
+        throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'PropertyState модуля имеет неверное пространство имён или неоднозначное свойство.');
+      }
+      const states = elementChildren(element).filter((child) => child.localName === 'State');
+      if (states.length !== 1 || elementChildren(element).length !== 2
+        || namespaceUri(states[0]!) !== XCF_READABLE_NAMESPACE) {
+        throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'PropertyState модуля должен содержать ровно xr:Property и xr:State.');
+      }
+      matchingStates.push(element);
+    }
     if (matchingStates.length > 1) {
       throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'У заимствованного объекта CFE повторяется PropertyState модуля.');
     }
     if (matchingStates.length === 1) {
-      return { content: objectXml, changed: false };
+      const states = elementChildren(matchingStates[0]!).filter((child) => child.localName === 'State');
+      if (states.length !== 1 || namespaceUri(states[0]!) !== XCF_READABLE_NAMESPACE) {
+        throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'PropertyState модуля не содержит единственный xr:State.');
+      }
+      const value = simpleTextValue(states[0]!);
+      if (value === 'Extended') {return { content: objectXml, changed: false };}
+      throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'PropertyState модуля имеет состояние, отличное от Extended.');
     }
   } else if (objectType !== 'CommonModule' || moduleKind !== 'Module') {
     throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'У заимствованного объекта CFE отсутствует InternalInfo для PropertyState.');
@@ -613,6 +624,74 @@ function ensureModulePropertyState(
     content: `${hasBom ? '\uFEFF' : ''}${serialized}`,
     changed: true,
   };
+}
+
+/** Validates an explicit adopted-module PropertyState while allowing the file-presence signal. */
+export function validateCfeModulePropertyState(
+  objectXml: string,
+  objectType: string,
+  moduleKind: CfeModuleKind,
+  formatVersion: string,
+): void {
+  if (formatRank(formatVersion) < 219) {return;}
+  const xml = objectXml.replace(/^\uFEFF/u, '');
+  let document;
+  try {
+    document = parseXmlDocument(xml);
+  } catch {
+    throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'Не удалось проверить PropertyState стандартного модуля CFE.');
+  }
+  const metadataObjects = elementChildren(document.root);
+  if (document.root.localName !== 'MetaDataObject' || metadataObjects.length !== 1
+    || metadataObjects[0]!.localName !== objectType) {
+    throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'Корневой объект CFE изменился при проверке PropertyState.');
+  }
+  const internalInfos = elementChildren(metadataObjects[0]!).filter((element) => element.localName === 'InternalInfo');
+  if (internalInfos.length > 1) {
+    throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'У заимствованного объекта CFE повторяется InternalInfo.');
+  }
+  if (internalInfos.length === 0) {return;}
+
+  const matchingStates: XmlElement[] = [];
+  for (const propertyState of elementChildren(internalInfos[0]!).filter((child) => child.localName === 'PropertyState')) {
+    const properties = elementChildren(propertyState).filter((child) => child.localName === 'Property');
+    if (properties.some((property) => simpleTextValue(property) === moduleKind)) {
+      if (namespaceUri(propertyState) !== XCF_READABLE_NAMESPACE || properties.length !== 1
+        || namespaceUri(properties[0]!) !== XCF_READABLE_NAMESPACE) {
+        throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'PropertyState модуля имеет неверное пространство имён или неоднозначное свойство.');
+      }
+      const states = elementChildren(propertyState).filter((child) => child.localName === 'State');
+      if (states.length !== 1 || elementChildren(propertyState).length !== 2
+        || namespaceUri(states[0]!) !== XCF_READABLE_NAMESPACE) {
+        throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'PropertyState модуля должен содержать ровно xr:Property и xr:State.');
+      }
+      matchingStates.push(propertyState);
+    }
+  }
+  if (matchingStates.length > 1) {
+    throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'У заимствованного объекта CFE повторяется PropertyState модуля.');
+  }
+  if (matchingStates.length === 0) {return;}
+  const states = elementChildren(matchingStates[0]!).filter((child) => child.localName === 'State');
+  if (states.length !== 1 || namespaceUri(states[0]!) !== XCF_READABLE_NAMESPACE) {
+    throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'PropertyState модуля не содержит единственный xr:State.');
+  }
+  const value = simpleTextValue(states[0]!);
+  if (value !== 'Extended') {
+    throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'PropertyState модуля имеет состояние, отличное от Extended.');
+  }
+}
+
+function simpleTextValue(element: XmlElement): string {
+  if (element.children.some((child) => child.kind !== 'text')) {
+    throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'PropertyState модуля содержит вложенную XML-структуру.');
+  }
+  const values = element.children.filter((child): child is Extract<XmlChildNode, { kind: 'text' }> => child.kind === 'text')
+    .filter((node) => node.text.trim().length > 0);
+  if (values.length !== 1) {
+    throw new CfeProjectError('CFE_OWNERSHIP_INVALID', 'Значение PropertyState модуля не является простым текстом.');
+  }
+  return values[0]!.text.trim();
 }
 
 function createPropertyState(prefix: string, property: CfeModuleKind, indent: string): XmlElement {

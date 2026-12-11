@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -8,10 +9,14 @@ import {
   type ConfigurationCompareInput,
   type ConfigurationCompareResult,
 } from '../../../src/compareMerge/configurationCompareService';
+import { toWebviewPayload } from '../../../src/compareMerge/configCompareProvider';
 import { pairedXmlSidecars } from '../../../src/compareMerge/extensions/extensionSemanticProjection';
 import { indexExtensionMetadataRoot, type ExtensionIndexedObject, type ExtensionMetadataIndex } from '../../../src/compareMerge/extensions/extensionMetadataIndex';
-import { analyzeExtensionTransfers } from '../../../src/compareMerge/extensions/extensionTransfer';
+import { createExtensionBslBaseOwnerLookupContext } from '../../../src/compareMerge/extensions/extensionBslBaseOwnerLookup';
+import { analyzeExtensionTransfers, type ExtensionTransferRow } from '../../../src/compareMerge/extensions/extensionTransfer';
+import { projectExtensionStandardBslModules } from '../../../src/compareMerge/extensions/extensionBslModules';
 import type { CompareTreeNode } from '../../../src/compareMerge/compareTreeTypes';
+import type { CompareDisplayNode } from '../../../src/compareMerge/projection/compareDisplayTree';
 import { elementChildren, parseXmlDocument, textContent, type XmlElement } from '../../../src/compareMerge/xml/xmlDom';
 import { namespaceUriForName } from '../../../src/compareMerge/adapters/semanticXml/semanticXmlIdentity';
 import { METADATA_TYPE_DESCRIPTORS } from '../../../src/constants/metadataTypeDescriptors';
@@ -55,6 +60,47 @@ const TARGET_LOCAL_UUID = 'b1020304-5060-4708-90ab-cdef01234567';
 const OTHER_LOCAL_UUID = 'c1020304-5060-4708-90ab-cdef01234567';
 
 suite('Extension-aware configuration compare', () => {
+  test('indexes adopted base owners once per compare, preserves ambiguity, and does not reuse stale indexes', () => {
+    const countedRoot = (objects: ExtensionIndexedObject[]) => {
+      const root = semanticIndex('same-base-path', 'left', 'cf', objects);
+      let iterations = 0;
+      Object.defineProperty(root, 'objects', { value: new Proxy(objects, {
+        get(target, property, receiver) {
+          if (property === Symbol.iterator || property === 'filter') {iterations += 1;}
+          return Reflect.get(target, property, receiver) as unknown;
+        },
+      }) });
+      return { root, iterations: () => iterations };
+    };
+    const ownerUuid = (index: number): string => `${String(index).padStart(8, '0')}-1111-4111-8111-111111111111`;
+    const owners = Array.from({ length: 12 }, (_, index) => semanticIndexedObject({
+      sourceId: 'same-base-source', side: 'left', ownership: 'own', uuid: ownerUuid(index + 1),
+      descriptorRelativePath: `Catalogs/Owner${index + 1}.xml`,
+    }));
+    owners.push(semanticIndexedObject({
+      sourceId: 'same-base-source', side: 'left', ownership: 'own', uuid: ownerUuid(1),
+      descriptorRelativePath: 'Catalogs/Duplicate.xml',
+    }));
+    const initial = countedRoot(owners);
+    const initialLookup = createExtensionBslBaseOwnerLookupContext();
+    for (let index = 2; index <= 12; index += 1) {
+      const uuid = index === 2 ? ownerUuid(index).toUpperCase() : ownerUuid(index);
+      assert.strictEqual(initialLookup.lookup(initial.root, 'Catalog', uuid).state, 'found');
+    }
+    assert.strictEqual(initialLookup.lookup(initial.root, 'Catalog', ownerUuid(1)).state, 'ambiguous');
+    assert.strictEqual(initialLookup.lookup(initial.root, 'catalog', ownerUuid(2)).state, 'missing', 'metadata type equality remains exact');
+    assert.strictEqual(initial.iterations(), 1, 'many adopted owner lookups share one root traversal');
+
+    const fresh = countedRoot([semanticIndexedObject({
+      sourceId: 'same-base-source', side: 'left', ownership: 'own', uuid: ownerUuid(99),
+      descriptorRelativePath: 'Catalogs/Owner99.xml',
+    })]);
+    const nextCompareLookup = createExtensionBslBaseOwnerLookupContext();
+    assert.strictEqual(nextCompareLookup.lookup(fresh.root, 'Catalog', ownerUuid(99)).state, 'found');
+    assert.strictEqual(nextCompareLookup.lookup(fresh.root, 'Catalog', ownerUuid(1)).state, 'missing');
+    assert.strictEqual(fresh.iterations(), 1, 'a later compare indexes the fresh base snapshot');
+  });
+
   test('pairs normalized owner-relative Form and Predefined sidecars without collapsing Linux case-distinct forms', async () => {
     const sidecarFiles = [
       'Forms/Main/Ext/Form.xml',
@@ -835,6 +881,33 @@ suite('Extension-aware configuration compare', () => {
         extensionBaseRoots: { left: base },
       });
       try {
+        const webviewPayload = toWebviewPayload(
+          compare.result.workspace.payload,
+          compare.result.workspace.listMergeableNodeIds(),
+          'Сравнение расширений'
+        );
+        const canonicalRows = collectNodes(compare.result.workspace.payload.root)
+          .filter((node) => node.kind === 'extensionMetadataObject');
+        const displayNodes = collectDisplayNodes(webviewPayload.root);
+        const canonicalDisplayCounts = new Map<string, number>();
+        for (const node of displayNodes) {
+          for (const canonicalId of node.canonicalNodeIds) {
+            canonicalDisplayCounts.set(canonicalId, (canonicalDisplayCounts.get(canonicalId) ?? 0) + 1);
+          }
+        }
+        assert.ok(canonicalRows.length > 0, 'the real CFE service projection should contain metadata object rows');
+        for (const row of canonicalRows) {
+          assert.strictEqual(canonicalDisplayCounts.get(row.id), 1, `${row.id} should appear exactly once in the display tree`);
+        }
+        const adoptedDisplayRow = displayNodes.find((node) =>
+          node.canonicalNodeIds.some((id) => canonicalRows.some((row) => row.id === id && row.label === 'CommonModule.Shared'))
+        );
+        assert.ok(adoptedDisplayRow, 'the actual adopted CommonModule should remain visible');
+        assert.ok(adoptedDisplayRow.identities.some((identity) =>
+          identity.side === 'left' && identity.ownership === 'adopted'
+          && identity.uuid === UUID.commonModuleLocal && identity.sourceUuid === UUID.commonModule
+        ), 'the display details should retain the target-local UUID, base UUID and ownership');
+
         const nodeId = onlyMergeableNodeId(compare.result);
         const preview = await createPreview(compare.result, [nodeId]);
         await execute(compare.result, preview.previewId);
@@ -2093,6 +2166,10 @@ suite('Extension-aware configuration compare', () => {
       }
       await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Existing/Ext/Form.xml', targetBody);
       await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Existing/Ext/Form.xml', sourceBody);
+      const targetModule = 'Procedure OnOpen()\n    Message("target");\nEndProcedure';
+      const sourceModule = 'Procedure OnOpen()\n    Message("source");\nEndProcedure';
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Existing/Ext/Form/Module.bsl', targetModule);
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Existing/Ext/Form/Module.bsl', sourceModule);
       const sourceOwnerBefore = await fs.readFile(path.join(paths.source, 'Catalogs/Products.xml'));
       const baseOwnerBefore = await fs.readFile(path.join(paths.targetBase, 'Catalogs/Products.xml'));
 
@@ -2101,6 +2178,19 @@ suite('Extension-aware configuration compare', () => {
         extensionBaseRoots: { left: paths.targetBase, right: paths.sourceBase },
       });
       try {
+        const moduleNode = collectNodes(compare.result.workspace.payload.root).find((node) => node.kind === 'bslModule');
+        assert.ok(moduleNode, 'the captured linked Form module should be wrapped as one canonical BSL module row');
+        assert.ok(compare.result.workspace.payload.bslModuleDiffNodeIds?.includes(moduleNode!.id),
+          'a verified paired linked Form snapshot should expose the native diff capability');
+        const moduleDiff = await compare.result.workspace.resolveBslModuleComparison(moduleNode!.id);
+        assert.strictEqual(moduleDiff.ok, true, moduleDiff.ok ? '' : moduleDiff.message);
+        if (moduleDiff.ok) {
+          assert.strictEqual(moduleDiff.snapshot.sourceSnapshotText, sourceModule);
+          assert.strictEqual(
+            moduleDiff.snapshot.targetFilePath,
+            await fs.realpath(path.join(paths.target, 'Catalogs/Products/Forms/Existing/Ext/Form/Module.bsl'))
+          );
+        }
         const owner = collectNodes(compare.result.projection.root).find((node) =>
           node.kind === 'extensionMetadataObject' && node.label === 'Catalog.Products');
         const formChange = owner && collectNodes(owner).find((node) => node.mergeable
@@ -2117,6 +2207,1004 @@ suite('Extension-aware configuration compare', () => {
         assert.strictEqual(await readUtf8(paths.target, 'Catalogs/Products/Forms/Existing.xml'), descriptor);
         assert.deepStrictEqual(await fs.readFile(path.join(paths.source, 'Catalogs/Products.xml')), sourceOwnerBefore);
         assert.deepStrictEqual(await fs.readFile(path.join(paths.targetBase, 'Catalogs/Products.xml')), baseOwnerBefore);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('nested own Form BSL deeply analyses a matched Form under adopted Catalog owners', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const paths = {
+        target: path.join(tempRoot, 'target-cfe'),
+        source: path.join(tempRoot, 'source-cfe'),
+        targetBase: path.join(tempRoot, 'target-base-cf'),
+        sourceBase: path.join(tempRoot, 'source-base-cf'),
+      };
+      const baseOwner: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Products', uuid: UUID.catalog,
+      };
+      const targetOwner: ExtensionCompareObjectFixture = {
+        ...baseOwner, uuid: UUID.catalogLocal, belonging: 'Adopted', anchorUuid: UUID.catalog,
+        childObjectsXml: '<Form>Nested</Form>',
+      };
+      const sourceOwner: ExtensionCompareObjectFixture = {
+        ...baseOwner, uuid: UUID.catalogOther, belonging: 'Adopted', anchorUuid: UUID.catalog,
+        childObjectsXml: '<Form>Nested</Form>',
+      };
+      const formUuid = '99999999-9999-4999-8999-999999999999';
+      const formDescriptor = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="${formUuid}"><Properties><Name>Nested</Name></Properties></Form></MetaDataObject>`;
+      const formXml = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+      const formPath = 'Catalogs/Products/Forms/Nested/Ext/Form.xml';
+      const modulePath = 'Catalogs/Products/Forms/Nested/Ext/Form/Module.bsl';
+      const targetModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n\nProcedure TargetOnly()\n  Keep = 1;\nEndProcedure\n';
+      const sourceModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n\nProcedure Added()\n  Incoming = 1;\nEndProcedure\n';
+
+      await writeAdoptedProjectionConfiguration(paths.targetBase, {
+        name: 'Shared configuration', objects: [mdClassesFixture(baseOwner)],
+      });
+      await writeAdoptedProjectionConfiguration(paths.sourceBase, {
+        name: 'Shared configuration', objects: [mdClassesFixture(baseOwner)],
+      });
+      await fs.copyFile(path.join(paths.targetBase, 'Configuration.xml'), path.join(paths.sourceBase, 'Configuration.xml'));
+      await fs.copyFile(path.join(paths.targetBase, 'Catalogs/Products.xml'), path.join(paths.sourceBase, 'Catalogs/Products.xml'));
+      await writeAdoptedProjectionConfiguration(paths.target, {
+        purpose: 'Customization', objects: [mdClassesFixture(targetOwner)],
+      });
+      await writeAdoptedProjectionConfiguration(paths.source, {
+        purpose: 'Customization', objects: [mdClassesFixture(sourceOwner)],
+      });
+      await fs.copyFile(path.join(paths.target, 'Configuration.xml'), path.join(paths.source, 'Configuration.xml'));
+      for (const root of [paths.target, paths.source]) {
+        await writeCompareBytes(root, 'Catalogs/Products/Forms/Nested.xml', formDescriptor);
+        await writeCompareBytes(root, formPath, formXml);
+      }
+      await writeCompareBytes(paths.target, modulePath, targetModule);
+      await writeCompareBytes(paths.source, modulePath, sourceModule);
+
+      const compare = await openCompare(tempRoot, paths.target, paths.source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: paths.targetBase, right: paths.sourceBase },
+      });
+      try {
+        const moduleId = 'Catalog.Products.Form.Nested.FormModule';
+        const module = collectNodes(compare.result.projection.root).find((node) => node.kind === 'bslModule'
+          && node.presentation?.qualifiedName === moduleId);
+        assert.ok(module, `the host-captured matched own Form must expose its canonical paired module ${moduleId}`);
+        assert.strictEqual(module!.presentation?.bslRoutineAnalysis, 'complete');
+        const added = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+        const targetOnly = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'TargetOnly');
+        assert.ok(added?.mergeable, 'the independent source-only nested Form procedure must be selectable');
+        assert.ok(targetOnly && !targetOnly.mergeable, 'the target-only nested Form procedure must remain visible and unselected');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('nested own Form BSL completes an equal adopted pair without routine candidates', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const equalModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n';
+      const fixture = await writeNestedOwnFormFixture(tempRoot, {
+        targetModule: equalModule,
+        sourceModule: equalModule,
+      });
+      const compare = await openCompare(tempRoot, fixture.target, fixture.source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+      });
+      try {
+        const moduleId = 'Catalog.Products.Form.Nested.FormModule';
+        const module = collectNodes(compare.result.projection.root).find((node) => node.kind === 'bslModule'
+          && node.presentation?.qualifiedName === moduleId);
+        assert.ok(module, 'an equal nested own Form pair remains represented');
+        assert.strictEqual(module!.presentation?.bslRoutineAnalysis, 'complete');
+        const existing = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Existing');
+        assert.ok(existing);
+        assert.strictEqual(existing!.status, 'equal');
+        assert.strictEqual(existing!.mergeable, false, 'equal routines are visible without a selection candidate');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('nested own Form BSL does not complete a paired module across CF and CFE roots', async function (this: Mocha.Context) {
+    this.timeout(20000);
+    await withTempRoot(async (tempRoot) => {
+      const cases = [
+        { id: 'cfe-to-cf', targetKind: 'cfe' as const, sourceKind: 'cf' as const, baseSide: 'left' as const },
+        { id: 'cf-to-cfe', targetKind: 'cf' as const, sourceKind: 'cfe' as const, baseSide: 'right' as const },
+      ];
+      const baseOwner: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Products', uuid: UUID.catalog, childObjectsXml: '<Form>Nested</Form>',
+      };
+      const formUuid = '99999999-9999-4999-8999-999999999999';
+      const formDescriptor = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="${formUuid}"><Properties><Name>Nested</Name></Properties></Form></MetaDataObject>`;
+      const formXml = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+      const targetModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n';
+      const sourceModule = `${targetModule}\nProcedure Added()\n  Value = 2;\nEndProcedure\n`;
+
+      for (const scenario of cases) {
+        const caseRoot = path.join(tempRoot, scenario.id);
+        const paths = {
+          base: path.join(caseRoot, 'base-cf'),
+          target: path.join(caseRoot, `target-${scenario.targetKind}`),
+          source: path.join(caseRoot, `source-${scenario.sourceKind}`),
+        };
+        const targetOwner: ExtensionCompareObjectFixture = scenario.targetKind === 'cfe'
+          ? { ...baseOwner, uuid: UUID.catalogLocal, belonging: 'Adopted', anchorUuid: UUID.catalog }
+          : baseOwner;
+        const sourceOwner: ExtensionCompareObjectFixture = scenario.sourceKind === 'cfe'
+          ? { ...baseOwner, uuid: UUID.catalogOther, belonging: 'Adopted', anchorUuid: UUID.catalog }
+          : baseOwner;
+        await writeAdoptedProjectionConfiguration(paths.base, {
+          name: 'Shared configuration', objects: [mdClassesFixture(baseOwner)],
+        });
+        await writeAdoptedProjectionConfiguration(paths.target, {
+          ...(scenario.targetKind === 'cfe' ? { purpose: 'Customization' } : {}),
+          name: 'Shared configuration', objects: [mdClassesFixture(targetOwner)],
+        });
+        await writeAdoptedProjectionConfiguration(paths.source, {
+          ...(scenario.sourceKind === 'cfe' ? { purpose: 'Customization' } : {}),
+          name: 'Shared configuration', objects: [mdClassesFixture(sourceOwner)],
+        });
+        if (scenario.targetKind === 'cf') {
+          await fs.copyFile(path.join(paths.base, 'Configuration.xml'), path.join(paths.target, 'Configuration.xml'));
+        }
+        if (scenario.sourceKind === 'cf') {
+          await fs.copyFile(path.join(paths.base, 'Configuration.xml'), path.join(paths.source, 'Configuration.xml'));
+        }
+        for (const root of [paths.target, paths.source]) {
+          await writeCompareBytes(root, 'Catalogs/Products/Forms/Nested.xml', formDescriptor);
+          await writeCompareBytes(root, 'Catalogs/Products/Forms/Nested/Ext/Form.xml', formXml);
+        }
+        await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Nested/Ext/Form/Module.bsl', targetModule);
+        await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Nested/Ext/Form/Module.bsl', sourceModule);
+
+        const compare = await openCompare(tempRoot, paths.target, paths.source, {
+          withRuntime: true,
+          extensionBaseRoots: scenario.baseSide === 'left' ? { left: paths.base } : { right: paths.base },
+        });
+        try {
+          const moduleId = 'Catalog.Products.Form.Nested.FormModule';
+          const nodes = collectNodes(compare.result.projection.root);
+          const module = nodes.find((node) => node.kind === 'bslModule' && node.presentation?.qualifiedName === moduleId);
+          assert.notStrictEqual(module?.presentation?.bslRoutineAnalysis, 'complete',
+            `${scenario.id}: mixed root kinds cannot authorize complete nested paired BSL`);
+          assert.ok(!nodes.some((node) => node.kind === 'bslRoutine'
+            && node.presentation?.qualifiedName === moduleId && node.label === 'Added' && node.mergeable),
+          `${scenario.id}: mixed roots cannot expose a paired nested routine candidate`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('nested own Form BSL supports adopted Document and DataProcessor owners', async function (this: Mocha.Context) {
+    this.timeout(20000);
+    await withTempRoot(async (tempRoot) => {
+      for (const parent of [
+        { type: 'Document' as const, name: 'Sales' },
+        { type: 'DataProcessor' as const, name: 'Worker' },
+      ]) {
+        const caseRoot = path.join(tempRoot, parent.type);
+        const fixture = await writeNestedOwnFormFixture(caseRoot, { parentType: parent.type, parentName: parent.name });
+        const compare = await openCompare(caseRoot, fixture.target, fixture.source, {
+          withRuntime: true,
+          extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+        });
+        try {
+          const moduleId = `${parent.type}.${parent.name}.Form.Nested.FormModule`;
+          const module = collectNodes(compare.result.projection.root).find((node) => node.kind === 'bslModule'
+            && node.presentation?.qualifiedName === moduleId);
+          assert.ok(module, `${parent.type}: matched own nested Form must use ${moduleId}`);
+          assert.strictEqual(module!.presentation?.bslRoutineAnalysis, 'complete', `${parent.type}: both modules are fully paired`);
+          assert.ok(module!.children.some((node) => node.kind === 'bslRoutine' && node.label === 'Added' && node.mergeable),
+            `${parent.type}: source-only procedure is selectable`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('nested own Form BSL composes logical, source-only and event edits into one module write', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const targetForm = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="Field" id="1"/></ChildItems></Form>';
+      const sourceForm = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="Field" id="1"><Events><Event name="OnOpen">HealthyHandler</Event></Events></InputField></ChildItems></Form>';
+      const targetText = [
+        'Procedure Existing()\r\n', '  If A Then\r\n', '    A = 1;\r\n', '  EndIf;\r\n', 'EndProcedure\r\n',
+        'Procedure TargetOnly()\r\n', '  Keep = 1;\r\n', 'EndProcedure\r\n',
+      ].join('');
+      const sourceText = [
+        'Procedure Existing()\r\n', '  If A Then\r\n', '    A = 1;\r\n', '  EndIf;\r\n',
+        '  Try\r\n', '    Incoming = 2;\r\n', '  Except\r\n', '    Incoming = 0;\r\n', '  EndTry;\r\n', 'EndProcedure\r\n',
+        'Procedure Added()\r\n', '  SourceOnly = 1;\r\n', 'EndProcedure\r\n',
+        'Procedure HealthyHandler()\r\n', '  Message("ok");\r\n', 'EndProcedure\r\n',
+      ].join('');
+      const fixture = await writeNestedOwnFormFixture(path.join(tempRoot, 'execute'), {
+        targetFormXml: targetForm,
+        sourceFormXml: sourceForm,
+        targetModule: Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from(targetText)]),
+        sourceModule: sourceText,
+      });
+      const sourceModuleBefore = await fs.readFile(path.join(fixture.source, fixture.module));
+      const sourceFormBefore = await fs.readFile(path.join(fixture.source, fixture.formXml));
+      const targetFormDescriptorBefore = await fs.readFile(path.join(fixture.target, fixture.formDescriptor));
+      const sourceOwnerBefore = await fs.readFile(path.join(fixture.source, fixture.ownerDescriptor));
+      const targetBaseOwnerBefore = await fs.readFile(path.join(fixture.targetBase, fixture.ownerDescriptor));
+      const sourceBaseOwnerBefore = await fs.readFile(path.join(fixture.sourceBase, fixture.ownerDescriptor));
+      const compare = await openCompare(path.join(tempRoot, 'execute'), fixture.target, fixture.source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+      });
+      try {
+        const nodes = collectNodes(compare.result.projection.root);
+        const moduleId = 'Catalog.Products.Form.Nested.FormModule';
+        const module = nodes.find((node) => node.kind === 'bslModule' && node.presentation?.qualifiedName === moduleId);
+        assert.ok(module);
+        assert.strictEqual(module!.presentation?.bslRoutineAnalysis, 'complete');
+        const selectedRoutines = ['Existing', 'Added', 'HealthyHandler'].map((name) => {
+          const node = module!.children.find((candidate) => candidate.kind === 'bslRoutine' && candidate.label === name);
+          assert.ok(node?.mergeable, `${name} must remain selectable under ${moduleId}`);
+          return node!.id;
+        });
+        assert.ok(module!.children.some((node) => node.kind === 'bslRoutine' && node.label === 'TargetOnly' && node.status === 'leftOnly'),
+          'target-only procedure remains visible in the canonical nested module group');
+        const event = nodes.find((node) => node.label.startsWith('Событие:') && node.rightValue?.includes('HealthyHandler'));
+        assert.ok(event?.mergeable, 'the nested Form event points to the complete paired module candidate');
+        const xml = nodes.find((node) => node.mergeable
+          && (node.mergeState?.targetFilePath ?? '').replace(/\\/gu, '/').endsWith(`/${fixture.formXml}`));
+        assert.ok(xml, 'the standalone nested Form XML remains a separate candidate');
+        const preview = await createPreview(compare.result, [...selectedRoutines, event!.id]);
+        assert.strictEqual(preview.items.filter((item) => item.previewPath?.replace(/\\/gu, '/').endsWith('/Form/Module.bsl')).length, 1,
+          'logical, source-only and event routine selections must coalesce into one Module.bsl write');
+        assert.strictEqual(preview.items.filter((item) => item.previewPath?.replace(/\\/gu, '/').endsWith('/Form.xml')).length, 1,
+          'the event pointer is one separate Form.xml write');
+        await execute(compare.result, preview.previewId);
+
+        const mergedBytes = await fs.readFile(path.join(fixture.target, fixture.module));
+        assert.deepStrictEqual(mergedBytes.subarray(0, 3), Buffer.from([0xEF, 0xBB, 0xBF]), 'the target BOM is preserved');
+        const mergedText = mergedBytes.subarray(3).toString('utf8');
+        assert.doesNotMatch(mergedText, /(^|[^\r])\n/u, 'the module keeps CRLF line endings');
+        assert.match(mergedText, /Procedure TargetOnly\(\)\r\n  Keep = 1;\r\nEndProcedure\r\n/u,
+          'the complete target-only routine and its original CRLF bytes survive');
+        assert.match(mergedText, /SourceOnly = 1;/u);
+        assert.match(mergedText, /Incoming = 2;/u);
+        assert.match(await readUtf8(fixture.target, fixture.formXml), /HealthyHandler/u);
+        assert.deepStrictEqual(await fs.readFile(path.join(fixture.source, fixture.module)), sourceModuleBefore);
+        assert.deepStrictEqual(await fs.readFile(path.join(fixture.source, fixture.formXml)), sourceFormBefore);
+        assert.deepStrictEqual(await fs.readFile(path.join(fixture.target, fixture.formDescriptor)), targetFormDescriptorBefore);
+        assert.deepStrictEqual(await fs.readFile(path.join(fixture.source, fixture.ownerDescriptor)), sourceOwnerBefore);
+        assert.deepStrictEqual(await fs.readFile(path.join(fixture.targetBase, fixture.ownerDescriptor)), targetBaseOwnerBefore);
+        assert.deepStrictEqual(await fs.readFile(path.join(fixture.sourceBase, fixture.ownerDescriptor)), sourceBaseOwnerBefore);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('nested own Form BSL previews a healthy routine while parent ObjectModule C&V blocks whole-owner copy', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const fixture = await writeNestedOwnFormFixture(path.join(tempRoot, 'parent-cv'), {
+        sourceParentObjectModule: '&ИзменениеИКонтроль("Commit")\nProcedure CheckCommit()\n  Value = 1;\nEndProcedure\n',
+      });
+      const compare = await openCompare(path.join(tempRoot, 'parent-cv'), fixture.target, fixture.source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+      });
+      try {
+        const nodes = collectNodes(compare.result.projection.root);
+        const owner = nodes.find((node) => node.kind === 'extensionMetadataObject' && node.label === 'Catalog.Products');
+        const module = nodes.find((node) => node.kind === 'bslModule'
+          && node.presentation?.qualifiedName === 'Catalog.Products.Form.Nested.FormModule');
+        const added = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+        assert.ok(owner, 'the adopted owner row remains visible for inspection');
+        assert.strictEqual(owner!.mergeable, true, 'the row itself remains eligible for full-copy preflight');
+        assert.ok(module?.presentation?.bslRoutineAnalysis === 'complete',
+          `the captured matched Form remains fully paired; owner=${JSON.stringify({ mergeable: owner?.mergeable, state: owner?.mergeState, conflict: owner?.conflict })}`);
+        assert.ok(added?.mergeable, 'the healthy Form procedure remains independently selectable');
+        const wholeOwnerPreview = await compare.result.workspace.createPreviewForNodeIds([owner!.id]);
+        assert.strictEqual(wholeOwnerPreview.ok, false, 'whole-owner copy must run the C&V preflight');
+        assert.ok(wholeOwnerPreview.diagnostics.some((diagnostic) => diagnostic.suggestedAction?.includes('доказательства базового BSL-модуля')),
+          `whole-owner C&V must report the proof gate: ${JSON.stringify(wholeOwnerPreview.diagnostics)}`);
+        const preview = await compare.result.workspace.createPreviewForNodeIds([added!.id]);
+        assert.strictEqual(preview.ok, true,
+          `routine-only preview should accept the proven child selection; owner=${JSON.stringify({ mergeable: owner?.mergeable, state: owner?.mergeState, conflict: owner?.conflict })}; diagnostics=${JSON.stringify(preview.diagnostics)}`);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('nested own Form BSL fails closed when child, registration, base, or module proof is incomplete', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const cases = [
+        { id: 'child-uuid-mismatch', options: { sourceFormUuid: '88888888-8888-4888-8888-888888888888' } },
+        { id: 'child-name-mismatch', options: { sourceFormName: 'Other' } },
+        { id: 'invalid-registration', options: { targetChildObjects: '<Form>Nested</Form><Form>Nested</Form>' } },
+        { id: 'invalid-standalone-descriptor', options: { sourceFormUuid: 'not-a-uuid' } },
+        { id: 'invalid-standalone-body', options: { sourceFormXml: '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><BaseForm>Inherited</BaseForm></Form>' } },
+        { id: 'base-form-registration', options: { baseChildObjects: '<Form>Nested</Form>' } },
+        { id: 'base-anchor-mismatch', options: { sourceAnchorUuid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' } },
+        { id: 'missing-target-module', options: { targetModule: null } },
+        { id: 'missing-source-module', options: { sourceModule: null } },
+      ] as const;
+      for (const scenario of cases) {
+        const caseRoot = path.join(tempRoot, scenario.id);
+        const fixture = await writeNestedOwnFormFixture(caseRoot, scenario.options);
+        const compare = await openCompare(caseRoot, fixture.target, fixture.source, {
+          withRuntime: true,
+          extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+        });
+        try {
+          const moduleId = `Catalog.Products.Form.${fixture.formName}.FormModule`;
+          const nodes = collectNodes(compare.result.projection.root);
+          const module = nodes.find((node) => node.kind === 'bslModule' && node.presentation?.qualifiedName === moduleId);
+          assert.notStrictEqual(module?.presentation?.bslRoutineAnalysis, 'complete',
+            `${scenario.id}: incomplete captured proof must not be presented as a complete paired module`);
+          assert.ok(!nodes.some((node) => node.kind === 'bslRoutine'
+            && node.presentation?.qualifiedName === moduleId && node.label === 'Added' && node.mergeable),
+          `${scenario.id}: source-only Form routines must not receive a paired candidate`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('nested own Form BSL keeps malformed, C&V, and conditional routines blocked beside a healthy Form sibling', async function (this: Mocha.Context) {
+    this.timeout(20000);
+    await withTempRoot(async (tempRoot) => {
+      const existing = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n';
+      const cases = [
+        {
+          id: 'change-and-validate',
+          sourceModule: `${existing}\n&ИзменениеИКонтроль("Commit")\nProcedure Guarded()\n  Value = 2;\nEndProcedure\n\nProcedure HealthyHandler()\n  Value = 3;\nEndProcedure\n`,
+          blockedRoutine: 'Guarded',
+          targetFormXml: '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="Field" id="1"/></ChildItems></Form>',
+          sourceFormXml: '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="Field" id="1"><Events><Event name="OnGuarded">Guarded</Event><Event name="OnHealthy">HealthyHandler</Event></Events></InputField></ChildItems></Form>',
+        },
+        {
+          id: 'conditional',
+          sourceModule: `${existing}\n#Если Сервер Тогда\nProcedure ConditionalAdded()\n  Value = 2;\nEndProcedure\n#КонецЕсли\n`,
+          blockedRoutine: 'ConditionalAdded',
+          targetFormXml: undefined,
+          sourceFormXml: undefined,
+        },
+        {
+          id: 'malformed',
+          sourceModule: 'Procedure Broken(\n',
+          blockedRoutine: undefined,
+          targetFormXml: undefined,
+          sourceFormXml: undefined,
+        },
+      ] as const;
+
+      for (const scenario of cases) {
+        const caseRoot = path.join(tempRoot, scenario.id);
+        const fixture = await writeNestedOwnFormFixture(caseRoot, {
+          targetModule: existing,
+          sourceModule: scenario.sourceModule,
+          ...(scenario.targetFormXml ? { targetFormXml: scenario.targetFormXml } : {}),
+          ...(scenario.sourceFormXml ? { sourceFormXml: scenario.sourceFormXml } : {}),
+        });
+        const healthyForm = await addNestedOwnFormSibling(fixture, 'Healthy');
+        const compare = await openCompare(caseRoot, fixture.target, fixture.source, {
+          withRuntime: true,
+          extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+        });
+        try {
+          const nodes = collectNodes(compare.result.projection.root);
+          const guardedModuleId = `Catalog.Products.Form.${fixture.formName}.FormModule`;
+          const guardedModule = nodes.find((node) => node.kind === 'bslModule'
+            && node.presentation?.qualifiedName === guardedModuleId);
+          const healthyModule = nodes.find((node) => node.kind === 'bslModule'
+            && node.presentation?.qualifiedName === healthyForm.moduleId);
+          assert.ok(guardedModule, `${scenario.id}: the unsafe nested module remains visible`);
+          if (scenario.blockedRoutine) {
+            const blocked = guardedModule!.children.find((node) => node.kind === 'bslRoutine' && node.label === scenario.blockedRoutine);
+            assert.ok(blocked, `${scenario.id}: the unsafe routine remains visible`);
+            assert.strictEqual(blocked!.mergeable, false, `${scenario.id}: the unsafe routine must be blocked`);
+            assert.ok(blocked!.mergeState?.state === 'blocked' || blocked!.conflict?.blocking,
+              `${scenario.id}: the routine blocker must be visible`);
+            if (scenario.id === 'change-and-validate') {
+              const guardedEvent = nodes.find((node) => node.label.startsWith('Событие:') && node.rightValue?.includes('Guarded'));
+              const healthyEvent = nodes.find((node) => node.label.startsWith('Событие:') && node.rightValue?.includes('HealthyHandler'));
+              const healthyHandler = guardedModule!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'HealthyHandler');
+              assert.ok(guardedEvent && !guardedEvent.mergeable,
+                'an event whose C&V handler lacks a candidate must remain blocked');
+              assert.ok(healthyEvent?.mergeable && healthyHandler?.mergeable,
+                'an independent healthy event handler remains selectable in the same nested Form');
+              const rejectedEventPreview = await compare.result.workspace.createPreviewForNodeIds([guardedEvent!.id]);
+              assert.strictEqual(rejectedEventPreview.ok, false,
+                'selecting a Form event without a safe C&V handler must not preview');
+            }
+          } else {
+            assert.notStrictEqual(guardedModule!.presentation?.bslRoutineAnalysis, 'complete',
+              'a malformed paired module cannot claim complete BSL analysis');
+            assert.ok(guardedModule!.children.some((node) => node.kind === 'diagnostic' && !node.mergeable),
+              'malformed BSL must surface a visible blocking diagnostic');
+          }
+
+          assert.strictEqual(healthyModule?.presentation?.bslRoutineAnalysis, 'complete',
+            `${scenario.id}: the independent healthy Form remains fully paired`);
+          const healthy = healthyModule!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'HealthyAdded');
+          assert.ok(healthy?.mergeable, `${scenario.id}: healthy sibling Form routine remains selectable`);
+          const preview = await compare.result.workspace.createPreviewForNodeIds([healthy!.id]);
+          assert.strictEqual(preview.ok, true,
+            `${scenario.id}: healthy sibling Form routine preview remains independent: ${JSON.stringify(preview.diagnostics)}`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('nested own Form BSL rejects target and source proof drift before preview', async function (this: Mocha.Context) {
+    this.timeout(20000);
+    await withTempRoot(async (tempRoot) => {
+      for (const driftId of [
+        'target-form-descriptor', 'source-form-descriptor',
+        'target-owner-descriptor', 'source-owner-descriptor',
+        'target-base-owner', 'source-base-owner',
+        'target-base-form-appears', 'source-base-form-appears',
+        'target-config', 'source-config', 'target-base-config', 'source-base-config',
+        'target-module', 'source-module',
+      ] as const) {
+        const fixture = await writeNestedOwnFormFixture(path.join(tempRoot, driftId));
+        const compare = await openCompare(path.join(tempRoot, driftId), fixture.target, fixture.source, {
+          withRuntime: true,
+          extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+        });
+        try {
+          const moduleId = 'Catalog.Products.Form.Nested.FormModule';
+          const module = collectNodes(compare.result.projection.root).find((node) => node.kind === 'bslModule'
+            && node.presentation?.qualifiedName === moduleId);
+          const added = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+          assert.ok(added?.mergeable, `${driftId}: the source-only procedure has a public candidate`);
+          const drift = nestedOwnFormDriftCase(fixture, driftId);
+          const driftRoot = fixture[drift.root];
+          const driftPath = path.join(driftRoot, drift.relativePath);
+          if (drift.appears) {
+            const descriptor = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"><Properties><Name>${fixture.formName}</Name></Properties></Form></MetaDataObject>`;
+            await writeCompareBytes(driftRoot, drift.relativePath, descriptor);
+          } else {
+            await fs.appendFile(driftPath, driftId.endsWith('module') ? '\n// drift after compare' : '\n<!-- drift after compare -->', 'utf8');
+          }
+          const targetModuleAfterDrift = await fs.readFile(path.join(fixture.target, fixture.module));
+          const rejected = await compare.result.workspace.createPreviewForNodeIds([added!.id]);
+          assert.strictEqual(rejected.ok, false, `${driftId}: stale proof must be rejected before preview`);
+          const targetModuleAfter = await fs.readFile(path.join(fixture.target, fixture.module));
+          assert.deepStrictEqual(targetModuleAfter, targetModuleAfterDrift, `${driftId}: target module remains unwritten`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('nested own Form BSL rejects target and source proof drift after approval', async function (this: Mocha.Context) {
+    this.timeout(20000);
+    await withTempRoot(async (tempRoot) => {
+      for (const driftId of [
+        'target-form-descriptor', 'source-form-descriptor',
+        'target-owner-descriptor', 'source-owner-descriptor',
+        'target-base-owner', 'source-base-owner',
+        'target-base-form-appears', 'source-base-form-appears',
+        'target-config', 'source-config', 'target-base-config', 'source-base-config',
+        'target-module', 'source-module',
+      ] as const) {
+        const fixture = await writeNestedOwnFormFixture(path.join(tempRoot, driftId));
+        const compare = await openCompare(path.join(tempRoot, driftId), fixture.target, fixture.source, {
+          withRuntime: true,
+          extensionBaseRoots: { left: fixture.targetBase, right: fixture.sourceBase },
+        });
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) => node.kind === 'bslModule'
+            && node.presentation?.qualifiedName === 'Catalog.Products.Form.Nested.FormModule');
+          const added = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+          assert.ok(added?.mergeable, `${driftId}: the source-only procedure has a public candidate`);
+          const targetModuleBefore = await fs.readFile(path.join(fixture.target, fixture.module));
+          const preview = await createPreview(compare.result, [added!.id]);
+          assert.strictEqual(compare.result.workspace.approvePreview(preview.previewId).ok, true);
+          const drift = nestedOwnFormDriftCase(fixture, driftId);
+          const driftRoot = fixture[drift.root];
+          const driftPath = path.join(driftRoot, drift.relativePath);
+          if (drift.appears) {
+            const descriptor = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"><Properties><Name>${fixture.formName}</Name></Properties></Form></MetaDataObject>`;
+            await writeCompareBytes(driftRoot, drift.relativePath, descriptor);
+          } else {
+            await fs.appendFile(driftPath, driftId.endsWith('module') ? '\n// drift after approval' : '\n<!-- drift after approval -->', 'utf8');
+          }
+          const driftedTargetModule = await fs.readFile(path.join(fixture.target, fixture.module));
+          const execution = await compare.result.workspace.executeApprovedPreview(preview.previewId, { destructiveConfirmed: true });
+          assert.strictEqual(execution.ok, false, `${driftId}: execution must recheck the same captured proof`);
+          assert.ok(execution.result?.failed.some((item) => item.code === 'MERGE_WITNESS_MISMATCH'),
+            `${driftId}: witness drift must be reported: ${JSON.stringify(execution.result?.failed)}`);
+          assert.deepStrictEqual(await fs.readFile(path.join(fixture.target, fixture.module)),
+            driftId === 'target-module' ? driftedTargetModule : targetModuleBefore,
+            `${driftId}: rejected execution must not write the target module`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('blocks an added FormEvent handler inside #Если while keeping a healthy sibling selectable', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const formObject: ExtensionCompareObjectFixture = {
+        type: 'CommonForm',
+        name: 'Ext_EventForm',
+        uuid: '99999999-9999-4999-8999-999999999999',
+        belonging: 'Own',
+      };
+      await writeDesignerConfiguration(target, {
+        purpose: 'Customization',
+        namePrefix: 'Ext_',
+        objects: [formObject],
+      });
+      await writeDesignerConfiguration(source, {
+        purpose: 'Customization',
+        namePrefix: 'Ext_',
+        objects: [formObject],
+      });
+      const formRelativePath = 'CommonForms/Ext_EventForm/Ext/Form.xml';
+      const moduleRelativePath = 'CommonForms/Ext_EventForm/Ext/Form/Module.bsl';
+      const targetForm = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="Field" id="1"><Title>Source</Title></InputField></ChildItems></Form>';
+      const sourceForm = [
+        '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20">',
+        '<Attributes/><Commands/><Parameters/><ChildItems>',
+        '<InputField name="Field" id="1"><Title>Source</Title><Events>',
+        '<Event name="OnGuarded">GuardedHandler</Event>',
+        '<Event name="OnHealthy">HealthyHandler</Event>',
+        '</Events></InputField>',
+        '</ChildItems>',
+        '</Form>',
+      ].join('');
+      const targetModule = [
+        'Procedure ExistingHandler()',
+        '  Value = 1;',
+        'EndProcedure',
+      ].join('\n');
+      const sourceModule = [
+        'Procedure ExistingHandler()',
+        '  Value = 1;',
+        'EndProcedure',
+        '',
+        '#Если Сервер Тогда',
+        'Procedure GuardedHandler()',
+        '  Value = 2;',
+        'EndProcedure',
+        '#КонецЕсли',
+        '',
+        'Procedure HealthyHandler()',
+        '  Value = 3;',
+        'EndProcedure',
+      ].join('\n');
+      await writeCompareBytes(target, formRelativePath, targetForm);
+      await writeCompareBytes(source, formRelativePath, sourceForm);
+      await writeCompareBytes(target, moduleRelativePath, targetModule);
+      await writeCompareBytes(source, moduleRelativePath, sourceModule);
+      const sourceFormBefore = await fs.readFile(path.join(source, formRelativePath));
+      const sourceModuleBefore = await fs.readFile(path.join(source, moduleRelativePath));
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const nodes = collectNodes(compare.result.projection.root);
+        const guarded = nodes.find((node) => node.kind === 'bslRoutine' && node.label.includes('GuardedHandler'));
+        const healthy = nodes.find((node) => node.kind === 'bslRoutine' && node.label.includes('HealthyHandler'));
+        const guardedEvent = nodes.find((node) => node.label.startsWith('Событие:') && node.rightValue?.includes('GuardedHandler'));
+        const healthyEvent = nodes.find((node) => node.label.startsWith('Событие:') && node.rightValue?.includes('HealthyHandler'));
+        assert.ok(guarded, 'the guarded source handler should remain visible with its blocking reason');
+        assert.strictEqual(guarded!.mergeable, false);
+        assert.strictEqual(guarded!.mergeState?.state, 'blocked');
+        assert.match(guarded!.conflict?.message ?? '', /условн/i);
+        assert.ok(healthy && healthy.mergeable, 'the unguarded handler should remain selectable');
+        assert.ok(guardedEvent, 'the incoming FormEvent pointer should remain visible');
+        assert.strictEqual(guardedEvent!.mergeable, false);
+        assert.ok(healthyEvent && healthyEvent.mergeable, 'the healthy FormEvent pointer should have a linked candidate');
+
+        const guardedPreview = await compare.result.workspace.createPreviewForNodeIds([guardedEvent!.id]);
+        assert.strictEqual(guardedPreview.ok, false, 'an event reference without a safe handler must not preview');
+        const healthyPreview = await compare.result.workspace.createPreviewForNodeIds([healthy!.id, healthyEvent!.id]);
+        assert.strictEqual(healthyPreview.ok, true, JSON.stringify(healthyPreview));
+        if (!healthyPreview.ok) { return; }
+        const approval = compare.result.workspace.approvePreview(healthyPreview.preview.previewId);
+        assert.strictEqual(approval.ok, true, JSON.stringify(approval));
+        const execution = await compare.result.workspace.executeApprovedPreview(healthyPreview.preview.previewId, { destructiveConfirmed: true });
+        assert.strictEqual(execution.ok, true, JSON.stringify(execution));
+
+        const mergedModule = await readUtf8(target, moduleRelativePath);
+        const mergedForm = await readUtf8(target, formRelativePath);
+        assert.match(mergedModule, /Procedure ExistingHandler\(\)/u);
+        assert.match(mergedModule, /Procedure HealthyHandler\(\)/u);
+        assert.doesNotMatch(mergedModule, /Procedure GuardedHandler\(\)/u);
+        assert.match(mergedForm, /<Event name="OnHealthy"[^>]*>HealthyHandler<\/Event>/u);
+        assert.doesNotMatch(mergedForm, /GuardedHandler/u);
+        assert.deepStrictEqual(await fs.readFile(path.join(source, formRelativePath)), sourceFormBefore);
+        assert.deepStrictEqual(await fs.readFile(path.join(source, moduleRelativePath)), sourceModuleBefore);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('deeply analyses a paired own CommonForm module and exposes complete routine projection', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const formObject: ExtensionCompareObjectFixture = {
+        type: 'CommonForm', name: 'Ext_PairedForm',
+        uuid: '99999999-9999-4999-8999-999999999999', belonging: 'Own',
+      };
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [formObject] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [formObject] });
+      const formPath = 'CommonForms/Ext_PairedForm/Ext/Form.xml';
+      const modulePath = 'CommonForms/Ext_PairedForm/Ext/Form/Module.bsl';
+      const formXml = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+      await writeCompareBytes(target, formPath, formXml);
+      await writeCompareBytes(source, formPath, formXml);
+      await writeCompareBytes(target, modulePath, 'Procedure Existing()\nEndProcedure\n');
+      await writeCompareBytes(source, modulePath, 'Procedure Existing()\nEndProcedure\n\nProcedure Added()\nEndProcedure\n');
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const nodes = collectNodes(compare.result.projection.root);
+        const module = nodes.find((node) => node.kind === 'bslModule'
+          && node.presentation?.qualifiedName?.includes('Ext_PairedForm'));
+        assert.ok(module, 'paired CommonForm module must be visible');
+        assert.strictEqual(module!.presentation?.bslRoutineAnalysis, 'complete');
+        assert.strictEqual(module!.status, 'changed');
+        const added = module!.children.find((node) => node.kind === 'bslRoutine' && node.label.includes('Added'));
+        assert.ok(added?.mergeable, 'the independent paired CommonForm routine must be selectable');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('executes CommonForm XML, logical, event and standalone selections as one preserved module write', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const formObject: ExtensionCompareObjectFixture = {
+        type: 'CommonForm', name: 'Ext_PairedWrite', uuid: '99999999-9999-4999-8999-999999999999', belonging: 'Own',
+      };
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [formObject] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [formObject] });
+      const formPath = 'CommonForms/Ext_PairedWrite/Ext/Form.xml';
+      const modulePath = 'CommonForms/Ext_PairedWrite/Ext/Form/Module.bsl';
+      const targetForm = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="TargetOnly" id="1"/></ChildItems></Form>';
+      const sourceForm = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="TargetOnly" id="1"><Events><Event name="OnOpen">HealthyHandler</Event></Events></InputField></ChildItems></Form>';
+      const targetText = [
+        'Procedure Existing()\r\n', '  If A Then\r\n', '    A = 1;\r\n', '  EndIf;\r\n', 'EndProcedure\r\n',
+        'Procedure TargetOnly()\r\n', '  Keep = 1;\r\n', 'EndProcedure\r\n',
+      ].join('');
+      const sourceText = [
+        'Procedure Existing()\r\n', '  If A Then\r\n', '    A = 1;\r\n', '  EndIf;\r\n',
+        '  Try\r\n', '    Incoming = 2;\r\n', '  Except\r\n', '    Incoming = 0;\r\n', '  EndTry;\r\n', 'EndProcedure\r\n',
+        'Procedure SourceOnly()\r\n', '  Added = 1;\r\n', 'EndProcedure\r\n',
+        'Procedure HealthyHandler()\r\n', '  Message("ok");\r\n', 'EndProcedure\r\n',
+      ].join('');
+      await writeCompareBytes(target, formPath, targetForm);
+      await writeCompareBytes(source, formPath, sourceForm);
+      await writeCompareBytes(target, modulePath, Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from(targetText)]));
+      await writeCompareBytes(source, modulePath, sourceText);
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const nodes = collectNodes(compare.result.projection.root);
+        const module = nodes.find((node) => node.kind === 'bslModule' && node.presentation?.qualifiedName?.includes('Ext_PairedWrite'));
+        assert.ok(module);
+        const names = ['Existing', 'SourceOnly', 'HealthyHandler'];
+        const selections = names.map((name) => {
+          const node = module!.children.find((item) => item.kind === 'bslRoutine' && item.label === name);
+          assert.ok(node?.mergeable, `${name} should be selectable: ${JSON.stringify(node)}`);
+          return node!.id;
+        });
+        assert.ok(module!.children.some((item) => item.label === 'Existing'), 'equal/changed routine must remain grouped under the module');
+        assert.ok(module!.children.some((item) => item.label === 'TargetOnly' && item.status === 'leftOnly'),
+          'target-only routine must remain grouped and visible');
+        const sourceFormBefore = await fs.readFile(path.join(source, formPath));
+        const event = nodes.find((node) => node.label.startsWith('Событие:') && node.rightValue?.includes('HealthyHandler'));
+        assert.ok(event?.mergeable);
+        const xml = nodes.find((node) => node.mergeable && (node.mergeState?.targetFilePath ?? '').replace(/\\/gu, '/').endsWith('/CommonForms/Ext_PairedWrite/Ext/Form.xml'));
+        assert.ok(xml, 'Form.xml must remain a separate selectable candidate');
+        const preview = await createPreview(compare.result, [...selections, event!.id]);
+        const moduleWrites = preview.items.filter((item) => item.previewPath?.replace(/\\/gu, '/').endsWith('/Form/Module.bsl'));
+        const xmlWrites = preview.items.filter((item) => item.previewPath?.replace(/\\/gu, '/').endsWith('/Form.xml'));
+        assert.strictEqual(moduleWrites.length, 1, 'all selected BSL edits must compose into one physical module write');
+        assert.strictEqual(xmlWrites.length, 1, 'event selection must produce one separate Form.xml write');
+        await execute(compare.result, preview.previewId);
+        const mergedBytes = await fs.readFile(path.join(target, modulePath));
+        assert.deepStrictEqual(mergedBytes.subarray(0, 3), Buffer.from([0xEF, 0xBB, 0xBF]), 'the complete target BOM must survive');
+        const mergedText = mergedBytes.subarray(3).toString('utf8');
+        assert.doesNotMatch(mergedText, /(^|[^\r])\n/u, 'the composed module must not introduce lone LF bytes');
+        assert.match(mergedText, /Procedure TargetOnly\(\)\r\n  Keep = 1;\r\nEndProcedure\r\n/u,
+          'the complete target-only procedure, including its CRLF boundaries, must survive');
+        assert.match(mergedText, /Procedure SourceOnly\(\)/u);
+        assert.match(mergedText, /Incoming = 2;/u);
+        assert.match(await readUtf8(target, formPath), /HealthyHandler/u);
+        assert.deepStrictEqual(await fs.readFile(path.join(source, modulePath)), Buffer.from(sourceText));
+        assert.deepStrictEqual(await fs.readFile(path.join(source, formPath)), sourceFormBefore);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('rejects paired CommonForm routine preview after target, source, owner or Form.xml drift', async () => {
+    await withTempRoot(async (tempRoot) => {
+      for (const drift of ['target-module', 'source-module', 'owner-descriptor', 'form-xml'] as const) {
+        const caseRoot = path.join(tempRoot, drift);
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        const owner: ExtensionCompareObjectFixture = {
+          type: 'CommonForm', name: 'Ext_DriftForm', uuid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', belonging: 'Own',
+        };
+        const formPath = 'CommonForms/Ext_DriftForm/Ext/Form.xml';
+        const modulePath = 'CommonForms/Ext_DriftForm/Ext/Form/Module.bsl';
+        await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        const form = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+        await writeCompareBytes(target, formPath, form);
+        await writeCompareBytes(source, formPath, form);
+        await writeCompareBytes(target, modulePath, 'Procedure Existing()\nEndProcedure\n');
+        await writeCompareBytes(source, modulePath, 'Procedure Existing()\nEndProcedure\n\nProcedure Added()\nEndProcedure\n');
+        const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) => node.kind === 'bslModule'
+            && node.presentation?.qualifiedName?.includes('Ext_DriftForm'));
+          const routine = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+          assert.ok(routine?.mergeable, `${drift}: candidate must be selectable before drift`);
+          if (drift === 'target-module') {
+            await writeCompareBytes(target, modulePath, 'Procedure Existing()\nChanged = 1;\nEndProcedure\n');
+          } else if (drift === 'source-module') {
+            await fs.appendFile(path.join(source, modulePath), '\n// changed after compare\n', 'utf8');
+          } else if (drift === 'owner-descriptor') {
+            await fs.appendFile(path.join(target, 'CommonForms/Ext_DriftForm.xml'), '\n<!-- changed after compare -->', 'utf8');
+          } else {
+            await fs.appendFile(path.join(target, formPath), '\n<!-- changed after compare -->', 'utf8');
+          }
+          const preview = await compare.result.workspace.createPreviewForNodeIds([routine!.id]);
+          assert.strictEqual(preview.ok, false, `${drift}: raw witness drift must reject preview`);
+          assert.ok(preview.diagnostics.some((diagnostic) => diagnostic.blocking));
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('rejects approved CommonForm routine execution after every paired witness drifts', async function (this: Mocha.Context) {
+    this.timeout(120000);
+    await withTempRoot(async (tempRoot) => {
+      const drifts = ['target-module', 'source-module', 'target-owner', 'source-owner', 'target-form', 'source-form'] as const;
+      for (const drift of drifts) {
+        const caseRoot = path.join(tempRoot, drift);
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        const owner: ExtensionCompareObjectFixture = {
+          type: 'CommonForm', name: 'Ext_ApprovedDrift', uuid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', belonging: 'Own',
+        };
+        const formPath = 'CommonForms/Ext_ApprovedDrift/Ext/Form.xml';
+        const modulePath = 'CommonForms/Ext_ApprovedDrift/Ext/Form/Module.bsl';
+        const form = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+        await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        await writeCompareBytes(target, formPath, form);
+        await writeCompareBytes(source, formPath, form);
+        await writeCompareBytes(target, modulePath, 'Procedure Existing()\nEndProcedure\n');
+        await writeCompareBytes(source, modulePath, 'Procedure Existing()\nEndProcedure\n\nProcedure Added()\nEndProcedure\n');
+        const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) => node.kind === 'bslModule'
+            && node.presentation?.qualifiedName?.includes('Ext_ApprovedDrift'));
+          const routine = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+          assert.ok(routine?.mergeable, `${drift}: candidate must be selectable before approval`);
+          const preview = await createPreview(compare.result, [routine!.id]);
+          const approved = compare.result.workspace.approvePreview(preview.previewId);
+          assert.strictEqual(approved.ok, true, `${drift}: preview must approve before induced drift`);
+          const targetModuleBefore = await fs.readFile(path.join(target, modulePath));
+          const targetFormBefore = await fs.readFile(path.join(target, formPath));
+          const mutate = async (root: string, relative: string, suffix: string): Promise<void> => {
+            await fs.appendFile(path.join(root, relative), suffix, 'utf8');
+          };
+          if (drift === 'target-module') { await mutate(target, modulePath, '// target drift\n'); }
+          else if (drift === 'source-module') { await mutate(source, modulePath, '// source drift\n'); }
+          else if (drift === 'target-owner') { await mutate(target, 'CommonForms/Ext_ApprovedDrift.xml', '<!-- target owner drift -->'); }
+          else if (drift === 'source-owner') { await mutate(source, 'CommonForms/Ext_ApprovedDrift.xml', '<!-- source owner drift -->'); }
+          else if (drift === 'target-form') { await mutate(target, formPath, '<!-- target form drift -->'); }
+          else { await mutate(source, formPath, '<!-- source form drift -->'); }
+          const executed = await compare.result.workspace.executeApprovedPreview(preview.previewId, { destructiveConfirmed: true });
+          assert.strictEqual(executed.ok, false, `${drift}: stale approved preview must be rejected`);
+          assert.deepStrictEqual(await fs.readFile(path.join(target, modulePath)),
+            drift === 'target-module' ? Buffer.concat([targetModuleBefore, Buffer.from('// target drift\n')]) : targetModuleBefore,
+            `${drift}: rejected execution must not overwrite target module bytes`);
+          assert.deepStrictEqual(await fs.readFile(path.join(target, formPath)),
+            drift === 'target-form' ? Buffer.concat([targetFormBefore, Buffer.from('<!-- target form drift -->')]) : targetFormBefore,
+            `${drift}: rejected execution must not write Form.xml collateral`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('keeps equal paired own CommonForm modules deeply compared under their module node', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'CommonForm', name: 'Ext_EqualForm', uuid: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', belonging: 'Own',
+      };
+      const formPath = 'CommonForms/Ext_EqualForm/Ext/Form.xml';
+      const modulePath = 'CommonForms/Ext_EqualForm/Ext/Form/Module.bsl';
+      const form = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+      const moduleText = Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from('Procedure Existing()\r\nEndProcedure\r\n')]);
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeCompareBytes(target, formPath, form); await writeCompareBytes(source, formPath, form);
+      await writeCompareBytes(target, modulePath, moduleText); await writeCompareBytes(source, modulePath, moduleText);
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) => node.kind === 'bslModule'
+          && node.presentation?.qualifiedName?.includes('Ext_EqualForm'));
+        assert.ok(module, 'equal paired CommonForm module remains visible');
+        assert.strictEqual(module!.status, 'equal');
+        assert.strictEqual(module!.presentation?.bslRoutineAnalysis, 'complete');
+        const routine = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Existing');
+        assert.ok(routine, 'routine is nested below the module, not projected at object root');
+        assert.strictEqual(collectNodes(compare.result.projection.root).filter((node) => node.kind === 'bslRoutine' && node.label === 'Existing').length, 1);
+        assert.strictEqual(module!.children.includes(routine!), true);
+      } finally { await compare.dispose(); }
+    });
+  });
+
+  test('does not admit unsupported CommonForm pairings as complete routine candidates', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const cases = [
+        { name: 'own-uuid-mismatch', target: { type: 'CommonForm', name: 'Ext_Invalid', uuid: UUID.commonModule, belonging: 'Own' }, source: { type: 'CommonForm', name: 'Ext_Invalid', uuid: UUID.commonModuleLocal, belonging: 'Own' } },
+        { name: 'adopted-adopted', target: { type: 'CommonForm', name: 'Ext_Invalid', uuid: UUID.commonModuleLocal, belonging: 'Adopted', anchorUuid: UUID.commonModule }, source: { type: 'CommonForm', name: 'Ext_Invalid', uuid: UUID.catalogOther, belonging: 'Adopted', anchorUuid: UUID.commonModule } },
+        { name: 'mixed-ownership', target: { type: 'CommonForm', name: 'Ext_Invalid', uuid: UUID.commonModule, belonging: 'Own' }, source: { type: 'CommonForm', name: 'Ext_Invalid', uuid: UUID.commonModuleLocal, belonging: 'Adopted', anchorUuid: UUID.commonModule } },
+        { name: 'source-module-missing', target: { type: 'CommonForm', name: 'Ext_Invalid', uuid: UUID.commonModule, belonging: 'Own' }, source: { type: 'CommonForm', name: 'Ext_Invalid', uuid: UUID.commonModule, belonging: 'Own' }, sourceModule: false },
+        { name: 'nested-form-under-own-catalog', target: { type: 'Catalog', name: 'Products', uuid: UUID.catalog, belonging: 'Own', childObjectsXml: '<Form>Nested</Form>' }, source: { type: 'Catalog', name: 'Products', uuid: UUID.catalog, belonging: 'Own', childObjectsXml: '<Form>Nested</Form>' }, nested: true },
+      ] as const;
+      for (const item of cases) {
+        const caseRoot = path.join(tempRoot, item.name);
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [item.target as ExtensionCompareObjectFixture] });
+        await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [item.source as ExtensionCompareObjectFixture] });
+        const nested = 'nested' in item && item.nested === true;
+        const modulePath = nested ? 'Catalogs/Products/Forms/Nested/Ext/Form/Module.bsl' : 'CommonForms/Ext_Invalid/Ext/Form/Module.bsl';
+        const formPath = nested ? 'Catalogs/Products/Forms/Nested/Ext/Form.xml' : 'CommonForms/Ext_Invalid/Ext/Form.xml';
+        if (!nested) {
+          const form = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+          await writeCompareBytes(target, formPath, form); await writeCompareBytes(source, formPath, form);
+        } else {
+          const nestedDescriptor = '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="99999999-9999-4999-8999-999999999999"><Properties><Name>Nested</Name></Properties></Form></MetaDataObject>';
+          await writeCompareBytes(target, 'Catalogs/Products/Forms/Nested.xml', nestedDescriptor); await writeCompareBytes(source, 'Catalogs/Products/Forms/Nested.xml', nestedDescriptor);
+          await writeCompareBytes(target, formPath, '<Form version="2.20"><ChildItems/></Form>'); await writeCompareBytes(source, formPath, '<Form version="2.20"><ChildItems/></Form>');
+        }
+        await writeCompareBytes(target, modulePath, 'Procedure Existing()\nEndProcedure\n');
+        if (!('sourceModule' in item) || item.sourceModule !== false) await writeCompareBytes(source, modulePath, 'Procedure Existing()\nEndProcedure\n\nProcedure Added()\nEndProcedure\n');
+        const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+        try {
+          const nodes = collectNodes(compare.result.projection.root);
+          assert.ok(!nodes.some((node) => node.kind === 'bslModule' && node.presentation?.bslRoutineAnalysis === 'complete'), `${item.name}: invalid pair must not be complete`);
+          assert.ok(!nodes.some((node) => node.kind === 'bslRoutine' && node.label === 'Added'), `${item.name}: invalid pair must not expose standalone Added`);
+        } finally { await compare.dispose(); }
+      }
+    });
+  });
+
+  test('keeps malformed paired BSL and non-routine module differences visibly blocked while healthy routes remain selectable', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const scenarios = [
+        { name: 'malformed-with-healthy-form', firstSource: 'Procedure Broken(\n', second: true },
+        { name: 'non-routine-difference', firstSource: '// source header\nProcedure Existing()\nEndProcedure\n\nProcedure SourceOnly()\nEndProcedure\n', second: false },
+      ] as const;
+      for (const scenario of scenarios) {
+        const caseRoot = path.join(tempRoot, scenario.name);
+        const target = path.join(caseRoot, 'target-cfe'); const source = path.join(caseRoot, 'source-cfe');
+        const first: ExtensionCompareObjectFixture = { type: 'CommonForm', name: 'Ext_First', uuid: UUID.commonModule, belonging: 'Own' };
+        const second: ExtensionCompareObjectFixture = { type: 'CommonForm', name: 'Ext_Second', uuid: UUID.commonModuleLocal, belonging: 'Own' };
+        await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: scenario.second ? [first, second] : [first] });
+        await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: scenario.second ? [first, second] : [first] });
+        for (const name of scenario.second ? ['First', 'Second'] : ['First']) {
+          const formPath = `CommonForms/Ext_${name}/Ext/Form.xml`; const modulePath = `CommonForms/Ext_${name}/Ext/Form/Module.bsl`;
+          const form = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+          await writeCompareBytes(target, formPath, form); await writeCompareBytes(source, formPath, form);
+          await writeCompareBytes(target, modulePath, 'Procedure Existing()\nEndProcedure\n');
+          await writeCompareBytes(source, modulePath, name === 'First' ? scenario.firstSource : 'Procedure Existing()\nEndProcedure\n\nProcedure Healthy()\nEndProcedure\n');
+        }
+        const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+        try {
+          const nodes = collectNodes(compare.result.projection.root);
+          const firstModule = nodes.find((node) => node.kind === 'bslModule' && node.presentation?.qualifiedName?.includes('Ext_First'));
+          assert.ok(firstModule, `${scenario.name}: first module remains visible`);
+          assert.notStrictEqual(firstModule!.mergeable, true, `${scenario.name}: unsafe module is not mergeable`);
+          assert.ok(firstModule!.conflict || firstModule!.mergeState?.state === 'blocked' || firstModule!.mergeState?.reason
+            || firstModule!.children.some((node) => node.kind === 'diagnostic'),
+            `${scenario.name}: unsafe module has a visible blocking diagnostic`);
+          if (scenario.name === 'non-routine-difference') {
+            assert.ok(firstModule!.children.some((node) => node.kind === 'diagnostic'),
+              'non-routine module changes must have a visible manual diagnostic row');
+          }
+          if (scenario.second) {
+            const healthy = nodes.find((node) => node.kind === 'bslRoutine' && node.label === 'Healthy');
+            assert.ok(healthy?.mergeable, `${scenario.name}: healthy sibling routine remains selectable`);
+          } else {
+            const ordinary = nodes.find((node) => node.kind === 'bslRoutine' && node.label === 'SourceOnly');
+            assert.ok(ordinary?.mergeable, `${scenario.name}: ordinary SourceOnly routine remains selectable`);
+          }
+        } finally { await compare.dispose(); }
+      }
+    });
+  });
+
+  test('does not bypass ChangeAndValidate blocking when an own CommonForm target module is missing', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'CommonForm', name: 'Ext_MissingTargetModule', uuid: UUID.commonModule, belonging: 'Own',
+      };
+      const formPath = 'CommonForms/Ext_MissingTargetModule/Ext/Form.xml';
+      const modulePath = 'CommonForms/Ext_MissingTargetModule/Ext/Form/Module.bsl';
+      const targetForm = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+      const sourceForm = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="Field" id="1"><Events><Event name="OnGuarded">Guarded</Event><Event name="OnHealthy">Healthy</Event></Events></InputField></ChildItems></Form>';
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeCompareBytes(target, formPath, targetForm); await writeCompareBytes(source, formPath, sourceForm);
+      await writeCompareBytes(source, modulePath, '&ИзменениеИКонтроль("Commit")\nProcedure Guarded()\nEndProcedure\n\nProcedure Healthy()\nEndProcedure\n');
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const nodes = collectNodes(compare.result.projection.root);
+        const guarded = nodes.find((node) => node.kind === 'bslRoutine' && node.label.endsWith(': Guarded'));
+        const healthy = nodes.find((node) => node.kind === 'bslRoutine' && node.label.endsWith(': Healthy'));
+        assert.ok(guarded, 'the guarded handler remains visible');
+        assert.strictEqual(guarded!.mergeable, false, 'ChangeAndValidate handler stays blocked without target BSL proof');
+        assert.match(`${guarded!.conflict?.message ?? ''} ${guarded!.mergeState?.reason ?? ''}`, /доказательств|контрол/u);
+        assert.ok(healthy?.mergeable, 'the healthy sibling remains independently selectable');
+      } finally { await compare.dispose(); }
+    });
+  });
+
+  test('keeps CommonForm ChangeAndValidate event handlers blocked without fallback insertion', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'CommonForm', name: 'Ext_CvForm', uuid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', belonging: 'Own',
+      };
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      const formPath = 'CommonForms/Ext_CvForm/Ext/Form.xml';
+      const modulePath = 'CommonForms/Ext_CvForm/Ext/Form/Module.bsl';
+      const targetForm = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+      const sourceForm = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="Field" id="1"><Title>Source</Title><Events><Event name="OnGuarded">Guarded</Event><Event name="OnHealthy">Healthy</Event></Events></InputField></ChildItems></Form>';
+      await writeCompareBytes(target, formPath, targetForm);
+      await writeCompareBytes(source, formPath, sourceForm);
+      await writeCompareBytes(target, modulePath, 'Procedure Existing()\nEndProcedure\n');
+      await writeCompareBytes(source, modulePath, '&ИзменениеИКонтроль("Commit")\nProcedure Guarded()\nEndProcedure\n\nProcedure Healthy()\nEndProcedure\n');
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const nodes = collectNodes(compare.result.projection.root);
+        const guarded = nodes.find((node) => node.kind === 'bslRoutine' && node.label === 'Guarded');
+        const guardedEvent = nodes.find((node) => node.label.startsWith('Событие:') && node.rightValue?.includes('Guarded'));
+        const healthy = nodes.find((node) => node.kind === 'bslRoutine' && node.label === 'Healthy');
+        assert.ok(guarded && !guarded.mergeable, 'C&V routine must be visible but blocked');
+        assert.ok(!guardedEvent || !guardedEvent.mergeable,
+          `C&V event must not fall back to an unguarded candidate: ${JSON.stringify(guardedEvent)}`);
+        assert.ok(healthy?.mergeable, 'healthy sibling remains independently selectable');
       } finally {
         await compare.dispose();
       }
@@ -2289,15 +3377,26 @@ suite('Extension-aware configuration compare', () => {
         uuid: UUID.catalog,
         propertiesXml: '<Comment>target version</Comment>',
       };
+      const attributes = (name: string, uuid: string): string =>
+        `<Attribute uuid="${uuid}"><Properties><Name>${name}</Name></Properties></Attribute>`;
+      const targetObject: ExtensionCompareObjectFixture = {
+        ...own,
+        childObjectsXml: attributes('Rekv1', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+      };
+      const incomingObject: ExtensionCompareObjectFixture = {
+        ...own,
+        propertiesXml: '<Comment>source version</Comment>',
+        childObjectsXml: attributes('Rekv2', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'),
+      };
       await writeDesignerConfiguration(target, {
         purpose: 'Customization',
         namePrefix: 'Ext_',
-        objects: [own],
+        objects: [targetObject],
       });
       await writeDesignerConfiguration(source, {
         purpose: 'Customization',
         namePrefix: 'Ext_',
-        objects: [{ ...own, propertiesXml: '<Comment>source version</Comment>' }],
+        objects: [incomingObject],
       });
       const sidecar = Buffer.from([0x4f, 0x77, 0x6e, 0x00, 0xff]);
       await writeCompareBytes(source, 'Catalogs/Ext_Orders/Ext/opaque.bin', sidecar);
@@ -2305,12 +3404,89 @@ suite('Extension-aware configuration compare', () => {
       const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
       try {
         const nodeId = onlyMergeableNodeId(compare.result);
+        const canonicalNode = collectNodes(compare.result.workspace.payload.root).find((node) => node.id === nodeId);
+        assert.strictEqual(canonicalNode?.replacement, true, 'paired CFE full-copy row must require explicit replacement intent');
+        assert.strictEqual(canonicalNode?.destructive, true, 'the canonical full-copy row must remain destructive');
+        const executableIds = compare.result.workspace.listMergeableNodeIds();
+        const dto = toWebviewPayload(compare.result.workspace.payload, executableIds, 'CFE compare');
+        assert.deepStrictEqual(dto.replacementNodeIds, [nodeId]);
+
+        const deletionIds = new Set(dto.deletionNodeIds ?? []);
+        const semanticIds = executableIds.filter((id) => id !== nodeId && !deletionIds.has(id));
+        assert.ok(semanticIds.length > 0, 'granular semantic candidates should remain available beside the whole-object replacement');
+        const canonicalNodes = collectNodes(compare.result.workspace.payload.root);
+        assert.ok(semanticIds.some((id) => canonicalNodes.find((node) => node.id === id)?.label.includes('Rekv2')),
+          'the incoming Rekv2 candidate must remain available for a granular union');
+        const semanticPreview = await compare.result.workspace.createPreviewForNodeIds(semanticIds);
+        assert.strictEqual(semanticPreview.ok, true, semanticPreview.ok ? '' : JSON.stringify(semanticPreview.diagnostics));
+
         const preview = await createPreview(compare.result, [nodeId]);
-        await execute(compare.result, preview.previewId);
+        assert.ok(preview.items.some((item) => item.nodeId === nodeId && item.previewEffect === 'replace' && item.destructive),
+          'replacing the paired descriptor must be marked destructive even without orphan sidecars');
+        compare.result.workspace.approvePreview(preview.previewId);
+        const withoutConfirmation = await compare.result.workspace.executeApprovedPreview(preview.previewId);
+        assert.strictEqual(withoutConfirmation.ok, false);
+        if (!withoutConfirmation.ok) {
+          assert.strictEqual(withoutConfirmation.diagnostics[0]?.code, 'CONFIG_COMPARE_DESTRUCTIVE_CONFIRMATION_REQUIRED');
+        }
+        assert.match(await readUtf8(target, 'Catalogs/Ext_Orders.xml'), /<Comment>target version<\/Comment>/u,
+          'missing destructive confirmation must leave the existing CFE descriptor untouched');
+        const confirmed = await compare.result.workspace.executeApprovedPreview(preview.previewId, { destructiveConfirmed: true });
+        assert.strictEqual(confirmed.ok, true);
         const xml = await readUtf8(target, 'Catalogs/Ext_Orders.xml');
         assert.match(xml, new RegExp(`<Catalog uuid="${UUID.catalog}"`, 'u'));
         assert.match(xml, /<Comment>source version<\/Comment>/u);
+        assert.match(xml, /<Name>Rekv2<\/Name>/u);
         assert.deepStrictEqual(await fs.readFile(path.join(target, 'Catalogs/Ext_Orders/Ext/opaque.bin')), sidecar);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('CFE granular selection keeps target Rekv1 while adding incoming Rekv2 without selecting whole-object replacement', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const attribute = (name: string, uuid: string): string =>
+        `<Attribute uuid="${uuid}"><Properties><Name>${name}</Name></Properties></Attribute>`;
+      const targetObject: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Ext_Item', uuid: UUID.catalog,
+        childObjectsXml: attribute('Rekv1', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+      };
+      const sourceObject: ExtensionCompareObjectFixture = {
+        ...targetObject,
+        childObjectsXml: attribute('Rekv2', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'),
+      };
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [targetObject] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [sourceObject] });
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const canonicalNodes = collectNodes(compare.result.workspace.payload.root);
+        const replacement = canonicalNodes.find((node) => node.kind === 'extensionMetadataObject' && node.mergeable);
+        assert.ok(replacement);
+        assert.strictEqual(replacement!.replacement, true);
+        const executableIds = compare.result.workspace.listMergeableNodeIds();
+        const dto = toWebviewPayload(compare.result.workspace.payload, executableIds, 'CFE compare');
+        const deletions = new Set(dto.deletionNodeIds ?? []);
+        const replacementIds = new Set(dto.replacementNodeIds ?? []);
+        const healthySemanticIds = executableIds.filter((id) => id !== replacement!.id
+          && !deletions.has(id) && !replacementIds.has(id));
+        const incomingAttribute = canonicalNodes.find((node) => node.mergeable && node.label.includes('Rekv2'));
+        assert.ok(incomingAttribute, `incoming Rekv2 must be a healthy granular candidate: ${JSON.stringify(canonicalNodes.map((node) => ({ id: node.id, label: node.label, kind: node.kind, mergeable: node.mergeable })))}`);
+        assert.ok(healthySemanticIds.includes(incomingAttribute!.id));
+        assert.ok(!healthySemanticIds.includes(replacement!.id), 'global healthy selection must exclude the paired whole-object replacement');
+
+        const preview = await compare.result.workspace.createPreviewForNodeIds(healthySemanticIds);
+        assert.strictEqual(preview.ok, true, preview.ok ? '' : JSON.stringify(preview.diagnostics));
+        const approved = compare.result.workspace.approvePreview(preview.preview.previewId);
+        assert.strictEqual(approved.ok, true);
+        const executed = await compare.result.workspace.executeApprovedPreview(preview.preview.previewId, { destructiveConfirmed: true });
+        assert.strictEqual(executed.ok, true, JSON.stringify({ diagnostics: executed.diagnostics, failed: executed.result?.failed }));
+
+        const output = metadataChildSnapshot(await readUtf8(target, 'Catalogs/Ext_Item.xml'), 'Catalog');
+        assert.deepStrictEqual(output.children.map((child) => child.name).sort(), ['Rekv1', 'Rekv2']);
       } finally {
         await compare.dispose();
       }
@@ -3177,6 +4353,1199 @@ suite('Extension-aware configuration compare', () => {
     });
   });
 
+  test('deep-parses equal paired standard CFE modules and exposes equal routine children', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const object: ExtensionCompareObjectFixture = {
+        type: 'CommonModule', name: 'Ext_Shared', uuid: UUID.commonModule, belonging: 'Own',
+      };
+      const moduleText = 'Процедура Same()\n    Value = 1;\nКонецПроцедуры\n';
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeCompareBytes(target, 'CommonModules/Ext_Shared/Ext/Module.bsl', moduleText);
+      await writeCompareBytes(source, 'CommonModules/Ext_Shared/Ext/Module.bsl', moduleText);
+
+      const compare = await openCompare(tempRoot, target, source);
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('CommonModule'),
+        );
+        assert.ok(module, 'a paired CommonModule must be parsed even when owner and file snapshots are equal');
+        assert.strictEqual(module!.status, 'equal');
+        const routine = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Same');
+        assert.ok(routine, 'the equal routine must remain visible in the deep projection');
+        assert.strictEqual(routine!.status, 'equal');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('deep-parses equal paired CommonCommand CommandModule routines', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own',
+      };
+      const moduleText = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n';
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeCompareBytes(target, 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl', moduleText);
+      await writeCompareBytes(source, 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl', moduleText);
+
+      const compare = await openCompare(tempRoot, target, source);
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.presentation?.moduleKind === 'CommandModule',
+        );
+        assert.ok(module, 'a paired CommonCommand CommandModule must be parsed even when owner and file snapshots are equal');
+        assert.strictEqual(module!.status, 'equal');
+        const routine = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Existing');
+        assert.ok(routine, 'the equal command routine must remain visible in the deep projection');
+        assert.strictEqual(routine!.status, 'equal');
+        assert.strictEqual(module!.presentation?.moduleKind, 'CommandModule', 'the command module must keep its actual metadata kind');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('merges paired CommonCommand logical changes and insertions while preserving target bytes', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own',
+      };
+      const modulePath = 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl';
+      const targetText = [
+        'Procedure Existing()', '  If A Then', '    A = 1;', '  EndIf;',
+        '  If B Then', '    B = 1;', '  EndIf;', 'EndProcedure',
+        'Procedure TargetOnly()', '  TargetValue = 1;', 'EndProcedure', '',
+      ].join('\r\n');
+      const sourceText = [
+        'Procedure Existing()', '  If A Then', '    A = 1;', '  EndIf;',
+        '  Try', '    IncomingValue = 2;', '  Except', '    IncomingValue = 0;', '  EndTry;',
+        '  If B Then', '    B = 1;', '  EndIf;', 'EndProcedure',
+        'Procedure SourceOnly()', '  SourceValue = 1;', 'EndProcedure', '',
+      ].join('\r\n');
+      const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+      const targetBytes = Buffer.concat([bom, Buffer.from(targetText, 'utf8')]);
+      const sourceBytes = Buffer.concat([bom, Buffer.from(sourceText, 'utf8')]);
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeCompareBytes(target, modulePath, targetBytes);
+      await writeCompareBytes(source, modulePath, sourceBytes);
+      const targetDescriptor = await fs.readFile(path.join(target, 'CommonCommands/Ext_Refresh.xml'));
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.presentation?.moduleKind === 'CommandModule',
+        );
+        assert.ok(module, 'the paired CommonCommand module must expose routine candidates');
+        const existing = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Existing');
+        const sourceOnly = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'SourceOnly');
+        const targetOnly = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'TargetOnly');
+        assert.ok(existing?.mergeable, `the safe logical command routine edit must be selectable: ${JSON.stringify(existing)}`);
+        assert.ok(sourceOnly?.mergeable, 'an independent source command routine must be selectable');
+        assert.strictEqual(targetOnly?.mergeable, false, 'the target-only command routine remains unselected');
+
+        const preview = await createPreview(compare.result, [existing!.id, sourceOnly!.id]);
+        await execute(compare.result, preview.previewId);
+        const output = await fs.readFile(path.join(target, modulePath));
+        assert.strictEqual(output.subarray(0, 3).equals(bom), true, 'target BOM is preserved');
+        const outputText = output.toString('utf8');
+        assert.ok(outputText.includes('\r\n') && !/(^|[^\r])\n|\r(?!\n)/u.test(outputText), 'target CRLF line endings are preserved');
+        assert.match(outputText, /IncomingValue = 2;/u, 'the selected logical insertion is applied');
+        assert.match(outputText, /Procedure SourceOnly\(\)/u, 'the selected source-only routine is appended');
+        assert.ok(outputText.includes('Procedure TargetOnly()\r\n  TargetValue = 1;\r\nEndProcedure'),
+          'the unselected target-only routine keeps its complete target byte span');
+        assert.deepStrictEqual(await fs.readFile(path.join(source, modulePath)), sourceBytes, 'source bytes stay unchanged');
+        assert.deepStrictEqual(await fs.readFile(path.join(target, 'CommonCommands/Ext_Refresh.xml')), targetDescriptor,
+          'routine edits do not replace the target owner descriptor');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('binds paired CommonCommand routine candidates to raw target, source, and owner snapshots', async () => {
+    await withTempRoot(async (tempRoot) => {
+      for (const drift of ['target-module', 'source-module', 'owner-descriptor'] as const) {
+        const caseRoot = path.join(tempRoot, drift);
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        const owner: ExtensionCompareObjectFixture = {
+          type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own',
+        };
+        const modulePath = 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl';
+        const targetText = 'Procedure Existing()\n  If A Then\n    A = 1;\n  EndIf;\n  If B Then\n    B = 1;\n  EndIf;\nEndProcedure\n';
+        const sourceText = 'Procedure Existing()\n  If A Then\n    A = 1;\n  EndIf;\n  Try\n    IncomingValue = 2;\n  Except\n    IncomingValue = 0;\n  EndTry;\n  If B Then\n    B = 1;\n  EndIf;\nEndProcedure\n';
+        await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        await writeCompareBytes(target, modulePath, targetText);
+        await writeCompareBytes(source, modulePath, sourceText);
+
+        const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) =>
+            node.kind === 'bslModule' && node.presentation?.moduleKind === 'CommandModule',
+          );
+          const routine = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Existing');
+          assert.ok(routine?.mergeable, `${drift}: the candidate must exist before mutating a witness`);
+          if (drift === 'target-module') {
+            await writeCompareBytes(target, modulePath, targetText.replace('A = 1;', 'A = 9;'));
+          } else if (drift === 'source-module') {
+            await writeCompareBytes(source, modulePath, `${sourceText}\n// changed after compare\n`);
+          } else {
+            await fs.appendFile(path.join(target, 'CommonCommands/Ext_Refresh.xml'), '\n<!-- changed after compare -->', 'utf8');
+          }
+
+          const preview = await compare.result.workspace.createPreviewForNodeIds([routine!.id]);
+          assert.strictEqual(preview.ok, false, `${drift}: changed raw compare witness must reject preview`);
+          assert.ok(preview.diagnostics.some((diagnostic) => diagnostic.blocking),
+            `${drift}: witness rejection must be reported: ${JSON.stringify(preview.diagnostics)}`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('does not project CommonCommand routines for absent files or unproven owner identity', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const cases = [
+        {
+          name: 'source-only command module', target: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own' },
+          source: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own' }, targetFile: false, sourceFile: true,
+        },
+        {
+          name: 'target-only command module', target: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own' },
+          source: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own' }, targetFile: true, sourceFile: false,
+        },
+        {
+          name: 'different own UUIDs', target: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own' },
+          source: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModuleLocal, belonging: 'Own' }, targetFile: true, sourceFile: true,
+        },
+        {
+          name: 'mixed ownership', target: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own' },
+          source: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModuleLocal, belonging: 'Adopted', anchorUuid: UUID.commonModule }, targetFile: true, sourceFile: true,
+        },
+        {
+          name: 'adopted owners with distinct local UUIDs',
+          target: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModuleLocal, belonging: 'Adopted', anchorUuid: UUID.commonModule },
+          source: { type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.catalogOther, belonging: 'Adopted', anchorUuid: UUID.commonModule }, targetFile: true, sourceFile: true,
+        },
+      ] as const;
+      for (const [index, scenario] of cases.entries()) {
+        const caseRoot = path.join(tempRoot, String(index));
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [scenario.target] });
+        await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [scenario.source] });
+        if (scenario.targetFile) {
+          await writeCompareBytes(target, 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl', 'Procedure Existing()\nEndProcedure\n');
+        }
+        if (scenario.sourceFile) {
+          await writeCompareBytes(source, 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl', 'Procedure SourceOnly()\nEndProcedure\n');
+        }
+
+        const compare = await openCompare(tempRoot, target, source);
+        try {
+          const commandNodes = collectNodes(compare.result.projection.root).filter((node) =>
+            (node.kind === 'bslModule' || node.kind === 'bslRoutine') && node.presentation?.moduleKind === 'CommandModule',
+          );
+          assert.deepStrictEqual(commandNodes, [], `${scenario.name}: command routines require both exact own/own snapshots`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('rejects simultaneous CommonCommand owner and child routine selection before preview', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'CommonCommand', name: 'Ext_Refresh', uuid: UUID.commonModule, belonging: 'Own',
+      };
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeCompareBytes(target, 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl', 'Procedure Existing()\nEndProcedure\n');
+      await writeCompareBytes(source, 'CommonCommands/Ext_Refresh/Ext/CommandModule.bsl', 'Procedure Existing()\nEndProcedure\nProcedure SourceOnly()\nEndProcedure\n');
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const ownerNode = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'extensionMetadataObject' && node.label === 'CommonCommand.Ext_Refresh',
+        );
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.presentation?.moduleKind === 'CommandModule',
+        );
+        const routine = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'SourceOnly');
+        assert.ok(ownerNode, 'the paired CommonCommand full-copy row must remain selectable');
+        assert.ok(routine?.mergeable, 'the independent command routine must be selectable');
+        const preview = await compare.result.workspace.createPreviewForNodeIds([ownerNode!.id, routine!.id]);
+        assert.strictEqual(preview.ok, false, 'owner copy and child routine must not produce overlapping writes');
+        assert.ok(preview.diagnostics.some((diagnostic) => diagnostic.suggestedAction?.includes('Нельзя одновременно выбрать полный перенос объекта')),
+          JSON.stringify(preview.diagnostics));
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('keeps common CF owners out of the base proof for own/own CFE modules', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const base = path.join(tempRoot, 'base-cf');
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'CommonModule', name: 'Ext_Shared', uuid: UUID.commonModule, belonging: 'Own',
+      };
+      await writeDesignerConfiguration(base, { name: 'Shared configuration', objects: [owner] });
+      await writeDesignerConfiguration(target, { name: 'Shared configuration', purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      await writeDesignerConfiguration(source, { name: 'Shared configuration', purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+      const relativePath = 'CommonModules/Ext_Shared/Ext/Module.bsl';
+      await writeCompareBytes(base, relativePath, 'Procedure Existing()\n  BaseImplementation = 1;\nEndProcedure\n');
+      await writeCompareBytes(target, relativePath, 'Procedure Existing()\n  If A Then\n    A = 1;\n  EndIf;\nEndProcedure\n');
+      await writeCompareBytes(source, relativePath, 'Procedure Existing()\n  If A Then\n    A = 1;\n  EndIf;\n  Try\n    SourceValue = 2;\n  Except\n    SourceValue = 0;\n  EndTry;\nEndProcedure\nProcedure SourceOnly()\nEndProcedure\n');
+      const [targetRoot, incomingRoot, baseRoot] = await Promise.all([
+        indexExtensionMetadataRoot({ rootPath: target, sourceId: 'left-cfe', side: 'left' }),
+        indexExtensionMetadataRoot({ rootPath: source, sourceId: 'right-cfe', side: 'right' }),
+        indexExtensionMetadataRoot({ rootPath: base, sourceId: 'base-cf', side: 'left' }),
+      ]);
+      const targetOwner = targetRoot.objects[0];
+      const sourceOwner = incomingRoot.objects[0];
+      assert.ok(targetOwner && sourceOwner, 'both own CommonModule descriptors must be indexed');
+      let traversals = 0;
+      Object.defineProperty(baseRoot, 'objects', { value: new Proxy(baseRoot.objects, {
+        get(objects, property, receiver) {
+          if (property === Symbol.iterator || property === 'filter') {traversals += 1;}
+          return Reflect.get(objects, property, receiver) as unknown;
+        },
+      }) });
+      const row: ExtensionTransferRow = {
+        id: 'own-common-module', qualifiedName: 'CommonModule.Ext_Shared', status: 'changed',
+        target: targetOwner, incoming: sourceOwner, targetRoot, incomingRoot,
+        targetBase: baseRoot, incomingBase: baseRoot, action: 'full-copy', mergeable: true,
+      };
+      const projection = await projectExtensionStandardBslModules({
+        row, targetRoot, incomingRoot, rightSnapshotId: 'right-snapshot',
+        baseOwnerLookup: createExtensionBslBaseOwnerLookupContext(),
+      });
+      assert.strictEqual(traversals, 0, 'own/own CFE comparison never indexes matching CF owner UUIDs');
+      const module = projection.nodes[0];
+      const existing = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Existing');
+      assert.ok(existing?.mergeable, 'the target CFE module remains the logical merge baseline');
+      const witnesses = projection.moduleSnapshots[0]?.sourceWitnesses ?? [];
+      assert.ok(witnesses.some((witness) => witness.sourceId === 'left-cfe' && witness.relativePath === 'Configuration.xml'));
+      assert.ok(witnesses.some((witness) => witness.sourceId === 'right-cfe' && witness.relativePath === 'Configuration.xml'));
+      assert.ok(witnesses.every((witness) => witness.sourceId !== 'base-cf'),
+        'own/own module candidates carry CFE roots and owner/module witnesses, without unrelated CF base witnesses');
+    });
+  });
+  test('deep-parses paired identity conflicts for read-only diff without creating candidates', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const cases = [
+        {
+          name: 'same qualified name with different own UUIDs',
+          target: { type: 'Catalog', name: 'Products', uuid: UUID.catalog, belonging: 'Own' } as ExtensionCompareObjectFixture,
+          source: { type: 'Catalog', name: 'Products', uuid: UUID.secondCatalog, belonging: 'Own' } as ExtensionCompareObjectFixture,
+        },
+        {
+          name: 'own target and adopted source',
+          target: { type: 'Catalog', name: 'Products', uuid: UUID.catalog, belonging: 'Own' } as ExtensionCompareObjectFixture,
+          source: { type: 'Catalog', name: 'Products', uuid: UUID.secondCatalog, belonging: 'Adopted', anchorUuid: UUID.catalogOther } as ExtensionCompareObjectFixture,
+        },
+        {
+          name: 'adopted target and own source',
+          target: { type: 'Catalog', name: 'Products', uuid: UUID.catalogLocal, belonging: 'Adopted', anchorUuid: UUID.catalog } as ExtensionCompareObjectFixture,
+          source: { type: 'Catalog', name: 'Products', uuid: UUID.secondCatalog, belonging: 'Own' } as ExtensionCompareObjectFixture,
+        },
+      ] as const;
+      for (const item of cases) {
+        const caseRoot = path.join(tempRoot, item.name.replace(/ /gu, '-'));
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        await writeDesignerConfiguration(target, { purpose: 'Customization', objects: [item.target] });
+        await writeDesignerConfiguration(source, { purpose: 'Customization', objects: [item.source] });
+        const moduleText = 'Procedure SharedRoutine()\n  Value = 1;\nEndProcedure\n';
+        await writeCompareBytes(target, 'Catalogs/Products/Ext/ObjectModule.bsl', moduleText);
+        await writeCompareBytes(source, 'Catalogs/Products/Ext/ObjectModule.bsl', moduleText);
+
+        const compare = await openCompare(tempRoot, target, source);
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) =>
+            node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+          );
+          const routine = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'SharedRoutine');
+          assert.ok(module && routine, `${item.name}: paired BSL files must still be deeply compared`);
+          assert.strictEqual(routine!.status, 'equal');
+          assert.strictEqual(routine!.mergeable, false, `${item.name}: identity proof is required for writes`);
+          assert.strictEqual(module!.mergeable, false);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('merges a safe logical routine insertion with an independent source routine while retaining target-only routines', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const object: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own',
+      };
+      const targetText = [
+        'Procedure Existing()', '  If A Then', '    A = 1;', '  EndIf;',
+        '  If B Then', '    B = 1;', '  EndIf;', 'EndProcedure',
+        'Procedure Unsafe()', '  UnsafeValue = 1;', 'EndProcedure',
+        'Procedure TargetOnly()', '  TargetValue = 1;', 'EndProcedure', '',
+      ].join('\n');
+      const sourceText = [
+        'Procedure Existing()', '  If A Then', '    A = 1;', '  EndIf;',
+        '  Try', '    IncomingValue = 2;', '  Except', '    IncomingValue = 0;',
+        '  EndTry;', '  If B Then', '    B = 1;', '  EndIf;', 'EndProcedure',
+        'Procedure Unsafe()', '  UnsafeValue = 2;', 'EndProcedure',
+        'Procedure SourceOnly()', '  SourceValue = 1;', 'EndProcedure', '',
+      ].join('\n');
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeCompareBytes(target, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', targetText);
+      await writeCompareBytes(source, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', sourceText);
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Ext_Products'),
+        );
+        assert.ok(module, 'a paired ObjectModule must expose parsed routine-level choices');
+        const selections = ['Existing', 'SourceOnly'].map((name) => {
+          const node = module!.children.find((item) => item.kind === 'bslRoutine' && item.label === name);
+          assert.ok(node?.mergeable, `${name} should have a safe routine candidate: ${JSON.stringify(node)}`);
+          return node!.id;
+        });
+        const unsafe = module!.children.find((item) => item.kind === 'bslRoutine' && item.label === 'Unsafe');
+        assert.ok(unsafe, 'the changed existing routine should remain visible');
+        assert.strictEqual(unsafe!.mergeable, false, 'changing an existing literal remains manual');
+        assert.match(unsafe!.conflict?.message ?? '', /Изменена существующая логика/u);
+        const preview = await createPreview(compare.result, selections);
+        await execute(compare.result, preview.previewId);
+        const materialized = await readUtf8(target, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl');
+        assert.match(materialized, /IncomingValue = 2;/u);
+        assert.match(materialized, /Procedure SourceOnly\(\)/u);
+        assert.match(materialized, /Procedure TargetOnly\(\)/u,
+          'independent target routine must survive both selected source edits');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  for (const kind of ['CF', 'CFE'] as const) {
+    test(`public ${kind} preview preserves bytes with a long CRLF blank run before EndProcedure`, async function () {
+      this.timeout(15_000);
+      await withTempRoot(async (tempRoot) => {
+        const target = path.join(tempRoot, 'target');
+        const source = path.join(tempRoot, 'source');
+        const isCfe = kind === 'CFE';
+        const object: ExtensionCompareObjectFixture = isCfe
+          ? { type: 'CommonModule', name: 'Ext_Shared', uuid: UUID.commonModule, belonging: 'Own' }
+          : { type: 'CommonForm', name: 'Chooser', uuid: UUID.commonModule };
+        await writeDesignerConfiguration(target, isCfe
+          ? { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] }
+          : { objects: [object] });
+        await writeDesignerConfiguration(source, isCfe
+          ? { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] }
+          : { objects: [object] });
+
+        const moduleRelativePath = isCfe
+          ? 'CommonModules/Ext_Shared/Ext/Module.bsl'
+          : 'CommonForms/Chooser/Ext/Form/Module.bsl';
+        const targetText = `Procedure Existing()\r\n  Value = 1;\r\n${'\r\n'.repeat(isCfe ? 2048 : 100_000)}EndProcedure`;
+        const routineLabel = isCfe ? 'AddedRoutine' : 'HealthyHandler';
+        const addedRoutine = `Procedure ${routineLabel}()\r\n  Value = 2;\r\nEndProcedure`;
+        const sourceText = `${targetText}\r\n${addedRoutine}`;
+        await writeCompareBytes(target, moduleRelativePath, targetText);
+        await writeCompareBytes(source, moduleRelativePath, sourceText);
+        if (!isCfe) {
+          const formRelativePath = 'CommonForms/Chooser/Ext/Form.xml';
+          const targetForm = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="Field" id="1"><Title>Target</Title></InputField></ChildItems></Form>';
+          const sourceForm = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems><InputField name="Field" id="1"><Title>Target</Title><Events><Event name="OnOpen">HealthyHandler</Event></Events></InputField></ChildItems></Form>';
+          await writeCompareBytes(target, formRelativePath, targetForm);
+          await writeCompareBytes(source, formRelativePath, sourceForm);
+        }
+
+        const requestPath = path.join(tempRoot, 'stress-request.json');
+        const progressPath = path.join(tempRoot, 'stress-progress.json');
+        await fs.writeFile(requestPath, JSON.stringify({
+          tempRoot,
+          leftRootPath: target,
+          rightRootPath: source,
+          routineLabel,
+          progressPath,
+          ...(isCfe ? {} : { eventHandlerName: routineLabel }),
+        }), 'utf8');
+        const workerPath = path.resolve(__dirname, '../../helpers/mergeNewlineStressWorker.js');
+        const vscodeStubPath = path.resolve(__dirname, '../../helpers/vscodeStubRegister.js');
+        const worker = spawnSync(process.execPath, ['--require', vscodeStubPath, workerPath, requestPath], {
+          encoding: 'utf8',
+          timeout: 8000,
+          maxBuffer: 1024 * 1024,
+          windowsHide: true,
+        });
+        let progress = '(worker did not write a checkpoint)';
+        try {progress = await fs.readFile(progressPath, 'utf8');} catch { /* no worker checkpoint yet */ }
+        assert.strictEqual(worker.error, undefined,
+          `public ${kind} child must finish within the bound: ${worker.error?.message ?? ''}\n${progress}\n${worker.stderr || worker.stdout}`);
+        assert.strictEqual(worker.status, 0,
+          `public ${kind} compare/preview/execute failed: ${progress}\n${worker.stderr || worker.stdout}`);
+        assert.deepStrictEqual(
+          await fs.readFile(path.join(target, moduleRelativePath)),
+          Buffer.from(`${targetText}\r\n${addedRoutine}`, 'utf8'),
+          `public ${kind} composition must preserve the exact CRLF bytes around the blank run`,
+        );
+        assert.deepStrictEqual(await fs.readFile(path.join(source, moduleRelativePath)), Buffer.from(sourceText, 'utf8'),
+          'source bytes must remain unchanged');
+        if (!isCfe) {
+          assert.match(await readUtf8(target, 'CommonForms/Chooser/Ext/Form.xml'), /HealthyHandler/u,
+            'the selected Form event pointer must be applied with the handler');
+        }
+      });
+    });
+  }
+
+  test('uses the target CFE module as routine base when CF proves only the adopted owner', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const base = path.join(tempRoot, 'base-cf');
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const baseOwner: ExtensionCompareObjectFixture = { type: 'CommonModule', name: 'Shared', uuid: UUID.commonModule };
+      const adopted = (uuid: string): ExtensionCompareObjectFixture => {
+        const fixture: ExtensionCompareObjectFixture = {
+          type: 'CommonModule', name: 'Shared', uuid, belonging: 'Adopted', anchorUuid: UUID.commonModule,
+        };
+        return {
+          ...fixture,
+          descriptorXml: metadataObjectXml(fixture, '2.20').replace('</InternalInfo>',
+            '<xr:PropertyState><xr:Property>Module</xr:Property><xr:State>Extended</xr:State></xr:PropertyState></InternalInfo>'),
+        };
+      };
+      const targetModule = [
+        'Function LocalFeature() Export', '  If A Then', '    A = 1;', '  EndIf;',
+        '  If B Then', '    B = 1;', '  EndIf;', '  Return 336;', 'EndFunction', '',
+        'Procedure TargetOnly()', '  TargetValue = 1;', 'EndProcedure', '',
+      ].join('\n');
+      const sourceModule = [
+        'Function LocalFeature() Export', '  If A Then', '    A = 1;', '  EndIf;',
+        '  Try', '    LocalValue = 336;', '  Except', '    LocalValue = 0;', '  EndTry;',
+        '  If B Then', '    B = 1;', '  EndIf;', '  Return 336;', 'EndFunction', '',
+        '&После("BaseHook")', 'Procedure AddedAfter()', '  LocalValue = 1;', 'EndProcedure', '',
+      ].join('\n');
+      const baseScenarios = [
+        {
+          name: 'base method absent by CFE routine name',
+          baseModule: [
+            'Procedure Before()', '  BaseValue = -1;', 'EndProcedure',
+            'Procedure BaseHook()', '  BaseValue = 1;', 'EndProcedure',
+            'Procedure After()', '  BaseValue = 2;', 'EndProcedure', '',
+          ].join('\n'),
+        },
+        {
+          name: 'same-named CF routine is unrelated',
+          baseModule: [
+            'Procedure Before()', '  BaseValue = -1;', 'EndProcedure',
+            'Function LocalFeature() Export', '  Return -1;', 'EndFunction',
+            'Procedure BaseHook()', '  BaseValue = 1;', 'EndProcedure',
+            'Procedure After()', '  BaseValue = 2;', 'EndProcedure', '',
+          ].join('\n'),
+        },
+      ] as const;
+
+      for (const scenario of baseScenarios) {
+        const caseRoot = path.join(tempRoot, scenario.name.replace(/ /gu, '-'));
+        const baseRoot = path.join(caseRoot, 'base-cf');
+        const targetRoot = path.join(caseRoot, 'target-cfe');
+        const sourceRoot = path.join(caseRoot, 'source-cfe');
+        await writeDesignerConfiguration(baseRoot, { name: 'Shared', objects: [baseOwner] });
+        await writeDesignerConfiguration(targetRoot, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.commonModuleLocal)] });
+        await writeDesignerConfiguration(sourceRoot, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.catalogOther)] });
+        const modulePath = 'CommonModules/Shared/Ext/Module.bsl';
+        await writeCompareBytes(baseRoot, modulePath, scenario.baseModule);
+        await writeCompareBytes(targetRoot, modulePath, targetModule);
+        await writeCompareBytes(sourceRoot, modulePath, sourceModule);
+
+        const compare = await openCompare(tempRoot, targetRoot, sourceRoot, {
+          withRuntime: true,
+          extensionBaseRoots: { left: baseRoot, right: baseRoot },
+        });
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) =>
+            node.kind === 'bslModule' && node.id.includes('CommonModule.Shared'),
+          );
+          assert.ok(module, `${scenario.name}: paired adopted module must be projected`);
+          const localFeature = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'LocalFeature');
+          const targetOnly = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'TargetOnly');
+          const addedAfter = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'AddedAfter');
+          assert.ok(localFeature?.mergeable,
+            `${scenario.name}: a safe insertion in a CFE-local routine must use the target CFE routine as its base: ${JSON.stringify(localFeature)}`);
+          assert.strictEqual(targetOnly?.mergeable, false, 'an unselected target-only routine remains manual and retained');
+          assert.ok(addedAfter?.mergeable, 'the independent interceptor still proves its real inherited CF method');
+
+          const targetDescriptorBefore = await fs.readFile(path.join(targetRoot, 'CommonModules/Shared.xml'));
+          const preview = await createPreview(compare.result, [localFeature!.id, addedAfter!.id]);
+          await execute(compare.result, preview.previewId);
+          const output = await readUtf8(targetRoot, modulePath);
+          assert.match(output, /Try[\s\S]*LocalValue = 336;[\s\S]*Return 336;/u);
+          assert.match(output, /Procedure TargetOnly\(\)/u, 'the target-only procedure is preserved');
+          assert.match(output, /&После\("BaseHook"\)\s*Procedure AddedAfter\(\)/u);
+          assert.deepStrictEqual(await fs.readFile(path.join(targetRoot, 'CommonModules/Shared.xml')), targetDescriptorBefore,
+            'the adopted target UUID, anchor, and Extended state remain byte-identical');
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  for (const lineEnding of [
+    { name: 'LF', value: '\n' },
+    { name: 'CRLF', value: '\r\n' },
+    { name: 'CR', value: '\r' },
+  ]) {
+    for (const withBom of [false, true]) {
+      test(`keeps paired CFE routine candidates valid with ${lineEnding.name}${withBom ? ' and BOM' : ''}`, async () => {
+        await withTempRoot((tempRoot) => runCfePairedRoutineEolScenario(tempRoot, lineEnding.value, withBom));
+      });
+    }
+  }
+
+  test('blocks a real target byte change after CFE routine comparison', async () => {
+    await withTempRoot((tempRoot) => runCfePairedRoutineEolScenario(tempRoot, '\n', false, true));
+  });
+
+  test('copies an unpaired standard module as exact bytes without requiring routine parsing', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const object: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own',
+      };
+      const rawBytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('Процедура Broken(\n', 'utf8')]);
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeCompareBytes(source, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', rawBytes);
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Ext_Products'),
+        );
+        assert.ok(module?.mergeable, 'the source-only module should be selectable as a whole-file copy');
+        assert.strictEqual(module!.children.length, 0, 'an unpaired file must not be passed to the routine parser');
+        const preview = await createPreview(compare.result, [module!.id]);
+        await execute(compare.result, preview.previewId);
+        const written = await fs.readFile(path.join(target, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl'));
+        assert.deepStrictEqual(written, rawBytes, 'whole-file module copy must preserve BOM and invalid source bytes exactly');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('copies an unpaired adopted module with an atomic Extended PropertyState update', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const base = path.join(tempRoot, 'base-cf');
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const baseObject: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Products', uuid: UUID.catalog };
+      const targetObject: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Products', uuid: UUID.catalogLocal, belonging: 'Adopted', anchorUuid: UUID.catalog,
+      };
+      const sourceObject: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Products', uuid: UUID.secondCatalog, belonging: 'Adopted', anchorUuid: UUID.catalog,
+      };
+      const moduleBytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('Procedure NewRoutine()\r\n  Value = 7;\r\nEndProcedure\r\n', 'utf8')]);
+      await writeDesignerConfiguration(base, { name: 'Shared', objects: [baseObject] });
+      await writeDesignerConfiguration(target, { name: 'Shared', purpose: 'Customization', objects: [targetObject] });
+      await writeDesignerConfiguration(source, { name: 'Shared', purpose: 'Customization', objects: [sourceObject] });
+      await writeCompareBytes(source, 'Catalogs/Products/Ext/ObjectModule.bsl', moduleBytes);
+      const sourceDescriptorBefore = await fs.readFile(path.join(source, 'Catalogs/Products.xml'));
+
+      const compare = await openCompare(tempRoot, target, source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: base, right: base },
+      });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+        );
+        assert.ok(module?.mergeable, 'a source-only adopted module is active when its file exists even without an Extended marker');
+        assert.strictEqual(module!.children.length, 0, 'unpaired adopted modules stay module-only');
+        const preview = await createPreview(compare.result, [module!.id]);
+        assert.strictEqual(preview.items.length, 2, 'module and target PropertyState are one preview transaction');
+        await execute(compare.result, preview.previewId);
+
+        const copied = await fs.readFile(path.join(target, 'Catalogs/Products/Ext/ObjectModule.bsl'));
+        assert.deepStrictEqual(copied, moduleBytes, 'module bytes, including BOM and CRLF, are copied exactly');
+        assert.deepStrictEqual(await fs.readFile(path.join(source, 'Catalogs/Products.xml')), sourceDescriptorBefore,
+          'the source owner descriptor is never rewritten');
+        const descriptor = await readUtf8(target, 'Catalogs/Products.xml');
+        assert.match(descriptor, new RegExp(`<Catalog uuid="${UUID.catalogLocal}"`, 'u'));
+        assert.match(descriptor, new RegExp(`<ExtendedConfigurationObject>${UUID.catalog}</ExtendedConfigurationObject>`, 'u'));
+        const descriptorRoot = parseXmlDocument(descriptor).root;
+        const descriptorObject = elementChildren(descriptorRoot).find((element) => element.localName === 'Catalog');
+        const internalInfo = descriptorObject && elementChildren(descriptorObject).find((element) => element.localName === 'InternalInfo');
+        const propertyState = internalInfo && elementChildren(internalInfo).find((element) => element.localName === 'PropertyState');
+        assert.ok(propertyState, 'target owner gains one module PropertyState');
+        const property = elementChildren(propertyState).find((element) => element.localName === 'Property');
+        const state = elementChildren(propertyState).find((element) => element.localName === 'State');
+        assert.strictEqual(property && textContent(property), 'ObjectModule');
+        assert.strictEqual(state && textContent(state), 'Extended');
+        assert.doesNotMatch(descriptor, new RegExp(UUID.secondCatalog, 'u'), 'source local UUID never replaces target identity');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('keeps ChangeAndValidate proof-gated for routine and whole-owner selection', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const object: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own',
+      };
+      const targetText = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n';
+      const sourceText = [
+        'Procedure Existing()', '  Value = 1;', 'EndProcedure', '',
+        '&ИзменениеИКонтроль("Commit")', 'Procedure CheckCommit()', '  Value = 2;', 'EndProcedure', '',
+      ].join('\n');
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeCompareBytes(target, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', targetText);
+      await writeCompareBytes(source, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', sourceText);
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Ext_Products'),
+        );
+        const check = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'CheckCommit');
+        assert.ok(check, 'ChangeAndValidate must still be represented for review');
+        assert.strictEqual(check!.mergeable, false);
+        assert.match(check!.mergeState?.reason ?? '', /доказательства базового BSL-модуля/u);
+        const ownerId = mergeableTransferRowIds(compare.result)[0];
+        assert.ok(ownerId, 'ordinary whole-owner route remains visible');
+        const wholeOwner = await compare.result.workspace.createPreviewForNodeIds([ownerId]);
+        assert.strictEqual(wholeOwner.ok, false, 'whole-owner transfer retains the global C&V preflight');
+        if (!wholeOwner.ok) {
+          assert.ok(wholeOwner.diagnostics.some((item) => item.suggestedAction?.includes('доказательства базового BSL-модуля')));
+        }
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('detects unpaired C&V in LF, CRLF and CR files while ignoring string and comment lookalikes', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const lineEndings = [
+        { name: 'lf', value: '\n' },
+        { name: 'crlf', value: '\r\n' },
+        { name: 'cr', value: '\r' },
+      ] as const;
+      for (const lineEnding of lineEndings) {
+        for (const hasRealDecorator of [true, false]) {
+          const caseRoot = path.join(tempRoot, `${lineEnding.name}-${hasRealDecorator ? 'real' : 'fake'}`);
+          const target = path.join(caseRoot, 'target-cfe');
+          const source = path.join(caseRoot, 'source-cfe');
+          const owner = (comment: string): ExtensionCompareObjectFixture => ({
+            type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own',
+            propertiesXml: `<Comment>${comment}</Comment>`,
+          });
+          await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner('target')] });
+          await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner('source')] });
+          const eol = lineEnding.value;
+          const sourceText = hasRealDecorator
+            ? [
+              'Procedure Existing()', '  Value = 1;', 'EndProcedure',
+              '// C&V follows an ordinary routine and line comment',
+              '&ИзменениеИКонтроль("Commit")', 'Procedure CheckCommit()', '  Value = 2;', 'EndProcedure', '',
+            ].join(eol)
+            : [
+              'Procedure Existing()', '  Value = "&ИзменениеИКонтроль(""Fake"")";', 'EndProcedure',
+              '// &ИзменениеИКонтроль("Comment")', '',
+            ].join(eol);
+          await writeCompareBytes(source, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', Buffer.from(sourceText, 'utf8'));
+
+          const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+          try {
+            const module = collectNodes(compare.result.projection.root).find((node) =>
+              node.kind === 'bslModule' && node.id.includes('Catalog.Ext_Products'),
+            );
+            assert.ok(module, `${lineEnding.name}: unpaired module remains visible`);
+            assert.strictEqual(module!.children.length, 0, `${lineEnding.name}: unpaired bytes must not invoke the routine parser`);
+            assert.strictEqual(module!.mergeable, !hasRealDecorator,
+              `${lineEnding.name}/${hasRealDecorator ? 'real C&V' : 'fake text'} must have the expected module-only gate`);
+            const ownerId = mergeableTransferRowIds(compare.result).find((id) => id.includes('Catalog.Ext_Products'));
+            assert.ok(ownerId, `${lineEnding.name}: the full-owner route remains available for preflight`);
+            const wholeOwner = await compare.result.workspace.createPreviewForNodeIds([ownerId!]);
+            assert.strictEqual(wholeOwner.ok, !hasRealDecorator,
+              `${lineEnding.name}/${hasRealDecorator ? 'real C&V' : 'fake text'} must have the expected whole-owner gate`);
+            if (hasRealDecorator && !wholeOwner.ok) {
+              assert.ok(wholeOwner.diagnostics.some((item) => item.suggestedAction?.includes('доказательства базового BSL-модуля')));
+            }
+          } finally {
+            await compare.dispose();
+          }
+        }
+      }
+    });
+  });
+
+  test('blocks malformed, duplicate, and foreign explicit PropertyState for an adopted module', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const states = [
+        {
+          name: 'source-foreign', side: 'source' as const,
+          xml: '<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>Notify</xr:State></xr:PropertyState>',
+          reason: /состояние, отличное от Extended|PropertyState/u,
+        },
+        {
+          name: 'source-duplicate', side: 'source' as const,
+          xml: '<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>Extended</xr:State></xr:PropertyState>'
+            + '<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>Extended</xr:State></xr:PropertyState>',
+          reason: /PropertyState/u,
+        },
+        {
+          name: 'target-malformed', side: 'target' as const,
+          xml: '<xr:PropertyState><xr:Property>ObjectModule</xr:Property></xr:PropertyState>',
+          reason: /PropertyState/u,
+        },
+      ];
+      const baseObject: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Products', uuid: UUID.catalog };
+      const adopted = (uuid: string, stateXml?: string): ExtensionCompareObjectFixture => {
+        const fixture: ExtensionCompareObjectFixture = {
+          type: 'Catalog', name: 'Products', uuid, belonging: 'Adopted', anchorUuid: UUID.catalog,
+        };
+        return stateXml ? {
+          ...fixture,
+          descriptorXml: metadataObjectXml(fixture, '2.20').replace('</InternalInfo>', `${stateXml}</InternalInfo>`),
+        } : fixture;
+      };
+
+      for (const testCase of states) {
+        const caseRoot = path.join(tempRoot, testCase.name);
+        const base = path.join(caseRoot, 'base-cf');
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        const targetObject = adopted(UUID.catalogLocal, testCase.side === 'target' ? testCase.xml : undefined);
+        const sourceObject = adopted(UUID.secondCatalog, testCase.side === 'source' ? testCase.xml : undefined);
+        await writeDesignerConfiguration(base, { name: 'Shared', objects: [baseObject] });
+        await writeDesignerConfiguration(target, { name: 'Shared', purpose: 'Customization', objects: [targetObject] });
+        await writeDesignerConfiguration(source, { name: 'Shared', purpose: 'Customization', objects: [sourceObject] });
+        await writeCompareBytes(source, 'Catalogs/Products/Ext/ObjectModule.bsl', 'Procedure NewRoutine()\nEndProcedure\n');
+
+        const compare = await openCompare(tempRoot, target, source, {
+          extensionBaseRoots: { left: base, right: base },
+        });
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) =>
+            node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+          );
+          assert.ok(module, `${testCase.name}: unpaired module remains visible for diagnosis`);
+          assert.strictEqual(module!.mergeable, false, `${testCase.name}: invalid explicit state must block transfer`);
+          assert.match(module!.mergeState?.reason ?? '', testCase.reason, testCase.name);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('does not auto-add a second adopted interceptor for the same kind and base method', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const base = path.join(tempRoot, 'base-cf');
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const baseObject: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Products', uuid: UUID.catalog };
+      const adopted = (uuid: string): ExtensionCompareObjectFixture => ({
+        type: 'Catalog', name: 'Products', uuid, belonging: 'Adopted', anchorUuid: UUID.catalog,
+      });
+      await writeDesignerConfiguration(base, { name: 'Shared', objects: [baseObject] });
+      await writeDesignerConfiguration(target, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.catalogLocal)] });
+      await writeDesignerConfiguration(source, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.secondCatalog)] });
+      await writeCompareBytes(target, 'Catalogs/Products/Ext/ObjectModule.bsl',
+        '&Перед("Open")\nProcedure ExtA_Before()\n  Value = 1;\nEndProcedure\n');
+      await writeCompareBytes(source, 'Catalogs/Products/Ext/ObjectModule.bsl',
+        '&Перед("Open")\nProcedure ExtB_Before()\n  Value = 1;\nEndProcedure\n');
+
+      const compare = await openCompare(tempRoot, target, source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: base, right: base },
+      });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+        );
+        const incoming = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'ExtB_Before');
+        assert.ok(incoming, 'incoming adopted interceptor remains visible for manual review');
+        assert.strictEqual(incoming!.mergeable, false, 'same target method and decorator kind cannot create a second automatic interceptor');
+        assert.match(incoming!.conflict?.message ?? '', /того же типа для этого базового метода/u);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('blocks ambiguous source, target and bilateral interceptor identities independently', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'CommonModule', name: 'Ext_Shared', uuid: UUID.commonModule, belonging: 'Own',
+      };
+      const eol = '\n';
+      const safeTargetRoutine = [
+        '&Перед("Open")', 'Procedure ExtA_Before()', '  If A Then', '    A = 1;', '  EndIf;', 'EndProcedure',
+      ].join(eol);
+      const ambiguousTargetRoutine = [
+        '&Перед("Open")', 'Procedure ExtB_Before()', '  B = 1;', 'EndProcedure',
+      ].join(eol);
+      const safeIncomingInsertion = [
+        '&Перед("Open")', 'Procedure ExtA_Before()', '  If A Then', '    A = 1;', '  EndIf;',
+        '  Try', '    SourceValue = 2;', '  Except', '    SourceValue = 0;', '  EndTry;', 'EndProcedure',
+      ].join(eol);
+      const duplicateIncomingRoutine = [
+        '&Перед("Open")', 'Procedure ExtB_Before()', '  IncomingValue = 2;', 'EndProcedure',
+      ].join(eol);
+      const independentIncomingRoutine = [
+        '&После("Close")', 'Procedure ExtC_After()', '  IndependentValue = 3;', 'EndProcedure',
+      ].join(eol);
+      const cases = [
+        {
+          name: 'source', targetText: '',
+          sourceText: [
+            '&Перед("Open")', 'Procedure ExtA_Before()', '  A = 1;', 'EndProcedure',
+            duplicateIncomingRoutine, independentIncomingRoutine, '',
+          ].join(eol),
+          blockedRoutines: ['ExtA_Before', 'ExtB_Before'],
+        },
+        {
+          name: 'target', targetText: [safeTargetRoutine, ambiguousTargetRoutine, ''].join(eol),
+          sourceText: [safeIncomingInsertion, independentIncomingRoutine, ''].join(eol),
+          blockedRoutines: ['ExtA_Before'],
+          matchedRoutineMustBeChanged: true,
+        },
+        {
+          name: 'both', targetText: [safeTargetRoutine, ambiguousTargetRoutine, ''].join(eol),
+          sourceText: [safeIncomingInsertion, duplicateIncomingRoutine, independentIncomingRoutine, ''].join(eol),
+          blockedRoutines: ['ExtA_Before', 'ExtB_Before'],
+        },
+        {
+          name: 'target conditional retained handler',
+          targetText: [
+            '#If Client Then', '&Перед("Open")', 'Procedure ExistingConditional()', '  ExistingValue = 1;',
+            'EndProcedure', '#EndIf', '',
+          ].join(eol),
+          sourceText: [duplicateIncomingRoutine, independentIncomingRoutine, ''].join(eol),
+          blockedRoutines: ['ExtB_Before'],
+        },
+      ] as const;
+
+      for (const scenario of cases) {
+        const caseRoot = path.join(tempRoot, scenario.name);
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        await writeCompareBytes(target, 'CommonModules/Ext_Shared/Ext/Module.bsl', scenario.targetText);
+        await writeCompareBytes(source, 'CommonModules/Ext_Shared/Ext/Module.bsl', scenario.sourceText);
+
+        const compare = await openCompare(tempRoot, target, source);
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) =>
+            node.kind === 'bslModule' && node.id.includes('CommonModule'),
+          );
+          assert.ok(module, `${scenario.name}: paired CommonModule remains deeply compared`);
+          for (const name of scenario.blockedRoutines) {
+            const node: CompareTreeNode | undefined = module!.children.find((item) => item.kind === 'bslRoutine' && item.label === name);
+            assert.ok(node, `${scenario.name}/${name} remains visible for manual resolution`);
+            if ('matchedRoutineMustBeChanged' in scenario && scenario.matchedRoutineMustBeChanged && name === 'ExtA_Before') {
+              assert.strictEqual(node!.status, 'changed', 'the target-side ambiguity covers a matched changed routine with a safe source insertion');
+            }
+            assert.strictEqual(node!.mergeable, false, `${scenario.name}/${name} must not auto-select an ambiguous semantic key`);
+            assert.match(node!.conflict?.message ?? '', /перехватчик/u);
+          }
+          const independent = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'ExtC_After');
+          assert.ok(independent?.mergeable, `${scenario.name}: an interceptor for another method stays independently selectable`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('does not logically merge changed interceptor routines from conditional contexts', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'CommonModule', name: 'Ext_Shared', uuid: UUID.commonModule, belonging: 'Own',
+      };
+      const ordinaryRoutine = [
+        '&Перед("Open")', 'Procedure ExtA_Before()', '  If A Then', '    A = 1;', '  EndIf;', 'EndProcedure',
+      ];
+      const incomingRoutine = [
+        '&Перед("Open")', 'Procedure ExtA_Before()', '  If A Then', '    A = 1;', '  EndIf;',
+        '  Try', '    SourceValue = 2;', '  Except', '    SourceValue = 0;', '  EndTry;', 'EndProcedure',
+      ];
+      const cases = [
+        { name: 'same context', targetContext: 'Client', sourceContext: 'Client' },
+        { name: 'changed context', targetContext: 'Server', sourceContext: 'Client' },
+      ] as const;
+
+      for (const scenario of cases) {
+        const caseRoot = path.join(tempRoot, scenario.name.replace(/ /gu, '-'));
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        const targetText = [
+          `#If ${scenario.targetContext} Then`, ...ordinaryRoutine, '#EndIf', '',
+        ].join('\n');
+        const sourceText = [
+          `#If ${scenario.sourceContext} Then`, ...incomingRoutine, '#EndIf', '',
+          'Procedure PlainAdded()', '  Value = 2;', 'EndProcedure', '',
+        ].join('\n');
+        await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [owner] });
+        await writeCompareBytes(target, 'CommonModules/Ext_Shared/Ext/Module.bsl', targetText);
+        await writeCompareBytes(source, 'CommonModules/Ext_Shared/Ext/Module.bsl', sourceText);
+
+        const compare = await openCompare(tempRoot, target, source);
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) =>
+            node.kind === 'bslModule' && node.id.includes('CommonModule'),
+          );
+          assert.ok(module, `${scenario.name}: paired module remains compared`);
+          const changed = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'ExtA_Before');
+          const independent = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'PlainAdded');
+          assert.strictEqual(changed?.status, 'changed', `${scenario.name}: logical insertion is a changed matched routine`);
+          assert.strictEqual(changed?.mergeable, false,
+            `${scenario.name}: a changed interceptor inside conditional directives remains manual`);
+          assert.ok(independent?.mergeable, `${scenario.name}: an ordinary routine outside directives remains selectable`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('adds an adopted ordinary routine with symmetric missing base modules and preserves target UUID', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const base = path.join(tempRoot, 'base-cf');
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const baseObject: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Products', uuid: UUID.catalog };
+      const adopted = (uuid: string): ExtensionCompareObjectFixture => {
+        const fixture: ExtensionCompareObjectFixture = {
+          type: 'Catalog', name: 'Products', uuid, belonging: 'Adopted', anchorUuid: UUID.catalog,
+        };
+        return {
+          ...fixture,
+          descriptorXml: metadataObjectXml(fixture, '2.20').replace('</InternalInfo>',
+            '<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>Extended</xr:State></xr:PropertyState></InternalInfo>'),
+        };
+      };
+      await writeDesignerConfiguration(base, { name: 'Shared', objects: [baseObject] });
+      await writeDesignerConfiguration(target, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.catalogLocal)] });
+      await writeDesignerConfiguration(source, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.secondCatalog)] });
+      await writeCompareBytes(target, 'Catalogs/Products/Ext/ObjectModule.bsl',
+        'Procedure TargetOnly()\n  Value = 1;\nEndProcedure\n');
+      await writeCompareBytes(source, 'Catalogs/Products/Ext/ObjectModule.bsl',
+        'Procedure SourceAdded()\n  Value = 2;\nEndProcedure\n');
+
+      const compare = await openCompare(tempRoot, target, source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: base, right: base },
+      });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+        );
+        const targetDescriptorBefore = await fs.readFile(path.join(target, 'Catalogs/Products.xml'));
+        const sourceRoutine = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'SourceAdded');
+        assert.ok(sourceRoutine?.mergeable,
+          `ordinary source routine is allowed when both common-base module files are missing: ${JSON.stringify({ moduleConflict: module?.conflict, moduleState: module?.mergeState, routineConflict: sourceRoutine?.conflict, routineState: sourceRoutine?.mergeState })}`);
+
+        const oneSidedBase = path.join(tempRoot, 'base-with-module');
+        await fs.cp(base, oneSidedBase, { recursive: true, errorOnExist: true, force: false });
+        await writeCompareBytes(oneSidedBase, 'Catalogs/Products/Ext/ObjectModule.bsl', 'Procedure BaseOnly()\nEndProcedure\n');
+        const asymmetric = await openCompare(tempRoot, target, source, {
+          extensionBaseRoots: { left: oneSidedBase, right: base },
+        });
+        try {
+          const asymmetricModule = collectNodes(asymmetric.result.projection.root).find((node) =>
+            node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+          );
+          const asymmetricRoutine = asymmetricModule?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'SourceAdded');
+          assert.strictEqual(asymmetricRoutine?.mergeable, false,
+            'one base module present and the other missing is not a symmetric missing-file proof');
+          assert.match(asymmetricRoutine?.mergeState?.reason ?? '', /только в одной версии общей base/u);
+        } finally {
+          await asymmetric.dispose();
+        }
+
+        const preview = await createPreview(compare.result, [sourceRoutine!.id]);
+        await execute(compare.result, preview.previewId);
+
+        const output = await readUtf8(target, 'Catalogs/Products/Ext/ObjectModule.bsl');
+        assert.match(output, /Procedure SourceAdded\(\)/u);
+        assert.match(output, /Procedure TargetOnly\(\)/u);
+        const descriptor = await readUtf8(target, 'Catalogs/Products.xml');
+        assert.match(descriptor, new RegExp(`<Catalog uuid="${UUID.catalogLocal}"`, 'u'));
+        assert.deepStrictEqual(await fs.readFile(path.join(target, 'Catalogs/Products.xml')), targetDescriptorBefore,
+          'a paired module with existing Extended state leaves target owner XML byte-identical');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('rejects stale CFE BSL root, owner, base-module, source-module and target-module witnesses at both stages', async function (this: Mocha.Context) {
+    this.timeout(180000);
+    await withTempRoot(async (tempRoot) => {
+      const driftKinds = ['root', 'owner', 'baseModule', 'sourceModule', 'targetModule'] as const;
+      for (const stage of ['beforePreview', 'afterApproval'] as const) {
+        for (const drift of driftKinds) {
+          const caseRoot = path.join(tempRoot, `${stage}-${drift}`);
+          const base = path.join(caseRoot, 'base-cf');
+          const target = path.join(caseRoot, 'target-cfe');
+          const source = path.join(caseRoot, 'source-cfe');
+          const baseObject: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Products', uuid: UUID.catalog };
+          const adopted = (uuid: string): ExtensionCompareObjectFixture => {
+            const fixture: ExtensionCompareObjectFixture = {
+              type: 'Catalog', name: 'Products', uuid, belonging: 'Adopted', anchorUuid: UUID.catalog,
+            };
+            return {
+              ...fixture,
+              descriptorXml: metadataObjectXml(fixture, '2.20').replace('</InternalInfo>',
+                '<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>Extended</xr:State></xr:PropertyState></InternalInfo>'),
+            };
+          };
+          await writeDesignerConfiguration(base, { name: 'Shared', objects: [baseObject] });
+          await writeDesignerConfiguration(target, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.catalogLocal)] });
+          await writeDesignerConfiguration(source, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.secondCatalog)] });
+          await writeCompareBytes(base, 'Catalogs/Products/Ext/ObjectModule.bsl', 'Procedure BaseRoutine()\nEndProcedure\n');
+          await writeCompareBytes(target, 'Catalogs/Products/Ext/ObjectModule.bsl', 'Procedure TargetOnly()\nEndProcedure\n');
+          await writeCompareBytes(source, 'Catalogs/Products/Ext/ObjectModule.bsl', 'Procedure SourceAdded()\nEndProcedure\n');
+
+          const compare = await openCompare(tempRoot, target, source, {
+            withRuntime: true,
+            extensionBaseRoots: { left: base, right: base },
+          });
+          try {
+            const module = collectNodes(compare.result.projection.root).find((node) =>
+              node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+            );
+            const routine = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'SourceAdded');
+            assert.ok(routine?.mergeable, `${drift}/${stage} fixture must produce a routine candidate`);
+
+            let previewId: string | undefined;
+            if (stage === 'afterApproval') {
+              const preview = await createPreview(compare.result, [routine!.id]);
+              previewId = preview.previewId;
+              const approved = compare.result.workspace.approvePreview(previewId);
+              assert.strictEqual(approved.ok, true, `${drift} preview should approve before the induced drift`);
+            }
+            const relativePath = drift === 'root' ? 'Configuration.xml'
+              : drift === 'owner' ? 'Catalogs/Products.xml'
+                : 'Catalogs/Products/Ext/ObjectModule.bsl';
+            const rootPath = drift === 'baseModule' ? base
+              : drift === 'sourceModule' ? source
+                : target;
+            const previous = await readUtf8(rootPath, relativePath);
+            await writeCompareBytes(rootPath, relativePath, `${previous}\n`);
+
+            if (stage === 'beforePreview') {
+              const created = await compare.result.workspace.createPreviewForNodeIds([routine!.id]);
+              assert.strictEqual(created.ok, false, `${drift} drift before preview must invalidate the candidate`);
+            } else {
+              const executed = await compare.result.workspace.executeApprovedPreview(previewId!);
+              assert.strictEqual(executed.ok, false, `${drift} drift after approval must invalidate execution`);
+            }
+          } finally {
+            await compare.dispose();
+          }
+        }
+      }
+    });
+  });
+
+  test('keeps decorator and procedure atomic, blocks conditional additions, and ignores fake decorator text', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const object: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own',
+      };
+      const targetText = ['Procedure Existing()', '  Value = 1;', 'EndProcedure', ''].join('\n');
+      const sourceText = [
+        '// &Перед("FakeComment")',
+        'Procedure Existing()', '  Value = 1;', 'EndProcedure', '',
+        'Procedure PlainAdded()', '  Value = "&После(""FakeString"")";', 'EndProcedure', '',
+        '&Перед("Commit")', '// &После("FakeBetween")',
+        'Procedure DecoratedAdded()', '  Value = 2;', 'EndProcedure', '',
+        '&После("Commit")', 'Procedure AfterAdded()', '  Value = 4;', 'EndProcedure', '',
+        '&Вместо("Commit")', 'Procedure InsteadAdded()', '  Value = 5;', 'EndProcedure', '',
+        '#If Client Then', '&После("Commit")',
+        'Procedure ConditionalAdded()', '  Value = 3;', 'EndProcedure', '#EndIf', '',
+      ].join('\n');
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [object] });
+      await writeCompareBytes(target, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', targetText);
+      await writeCompareBytes(source, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl', sourceText);
+
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Ext_Products'),
+        );
+        assert.ok(module, 'paired ObjectModule should expose all routine choices');
+        const plain = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'PlainAdded');
+        const decorated = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'DecoratedAdded');
+        const after = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'AfterAdded');
+        const instead = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'InsteadAdded');
+        const conditional = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'ConditionalAdded');
+        assert.ok(plain?.mergeable, 'ordinary independent procedure remains selectable');
+        assert.ok(decorated?.mergeable && after?.mergeable && instead?.mergeable,
+          `Before, After, and Instead decorators are selected with their procedures as atomic ranges: ${JSON.stringify({
+            decorated: { mergeable: decorated?.mergeable, conflict: decorated?.conflict },
+            after: { mergeable: after?.mergeable, conflict: after?.conflict },
+            instead: { mergeable: instead?.mergeable, conflict: instead?.conflict },
+          })}`);
+        assert.strictEqual(conditional?.mergeable, false, 'conditional routine cannot be copied without its wrapper');
+
+        const preview = await createPreview(compare.result, [plain!.id, decorated!.id, after!.id, instead!.id]);
+        await execute(compare.result, preview.previewId);
+        const materialized = await readUtf8(target, 'Catalogs/Ext_Products/Ext/ObjectModule.bsl');
+        assert.match(materialized, /&Перед\("Commit"\)\s*\/\/ &После\("FakeBetween"\)\s*Procedure DecoratedAdded\(\)/u);
+        assert.match(materialized, /&После\("Commit"\)\s*Procedure AfterAdded\(\)/u);
+        assert.match(materialized, /&Вместо\("Commit"\)\s*Procedure InsteadAdded\(\)/u);
+        assert.match(materialized, /Value = "&После\(""FakeString""\)";/u,
+          'string text remains part of the selected routine body');
+        assert.match(materialized, /\/\/ &После\("FakeBetween"\)/u,
+          'the intervening comment remains inside the copied decorator/procedure envelope');
+        assert.doesNotMatch(materialized, /FakeComment/u,
+          'a comment before an existing procedure is not treated as a new decorator range');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
   test('unsupported CFE markers, markerless manifest-known roots and unknown formats never fall back to CF merge', async () => {
     await withTempRoot(async (tempRoot) => {
       const cases: Array<{
@@ -3274,6 +5643,106 @@ interface OpenCompareHandle {
   dispose(): Promise<void>;
 }
 
+async function runCfePairedRoutineEolScenario(
+  tempRoot: string,
+  eol: string,
+  withBom: boolean,
+  mutateTargetAfterCompare = false,
+): Promise<void> {
+  const baseRoot = path.join(tempRoot, 'base-cf');
+  const targetRoot = path.join(tempRoot, 'target-cfe');
+  const sourceRoot = path.join(tempRoot, 'source-cfe');
+  const baseOwner: ExtensionCompareObjectFixture = { type: 'CommonModule', name: 'Shared', uuid: UUID.commonModule };
+  const adopted = (uuid: string): ExtensionCompareObjectFixture => {
+    const fixture: ExtensionCompareObjectFixture = {
+      type: 'CommonModule', name: 'Shared', uuid, belonging: 'Adopted', anchorUuid: UUID.commonModule,
+    };
+    return {
+      ...fixture,
+      descriptorXml: metadataObjectXml(fixture, '2.20').replace('</InternalInfo>',
+        '<xr:PropertyState><xr:Property>Module</xr:Property><xr:State>Extended</xr:State></xr:PropertyState></InternalInfo>'),
+    };
+  };
+  const targetText = [
+    'Function LocalFeature() Export', '  If A Then', '    A = 1;', '  EndIf;',
+    '  If B Then', '    B = 1;', '  EndIf;', '  Return 336;', 'EndFunction', '',
+    'Procedure TargetOnly()', '  TargetValue = 1;', 'EndProcedure', '',
+  ].join('\n');
+  const sourceText = [
+    'Function LocalFeature() Export', '  If A Then', '    A = 1;', '  EndIf;',
+    '  Try', '    LocalValue = 336;', '  Except', '    LocalValue = 0;', '  EndTry;',
+    '  If B Then', '    B = 1;', '  EndIf;', '  Return 336;', 'EndFunction', '',
+    '&После("BaseHook")', '// attached interceptor comment', 'Procedure AddedAfter()', '  LocalValue = 1;', 'EndProcedure', '',
+  ].join('\n');
+  const baseText = [
+    'Procedure BaseHook() Export', '  BaseValue = 1;', 'EndProcedure', '',
+  ].join('\n');
+  const toBytes = (source: string): Buffer => {
+    const encoded = Buffer.from(source.replace(/\n/gu, eol), 'utf8');
+    return withBom ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), encoded]) : encoded;
+  };
+  const modulePath = 'CommonModules/Shared/Ext/Module.bsl';
+  await writeDesignerConfiguration(baseRoot, { name: 'Shared', objects: [baseOwner] });
+  await writeDesignerConfiguration(targetRoot, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.commonModuleLocal)] });
+  await writeDesignerConfiguration(sourceRoot, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.catalogOther)] });
+  await writeCompareBytes(baseRoot, modulePath, toBytes(baseText));
+  await writeCompareBytes(targetRoot, modulePath, toBytes(targetText));
+  await writeCompareBytes(sourceRoot, modulePath, toBytes(sourceText));
+
+  const compare = await openCompare(tempRoot, targetRoot, sourceRoot, {
+    withRuntime: true,
+    extensionBaseRoots: { left: baseRoot, right: baseRoot },
+  });
+  try {
+    const module = collectNodes(compare.result.projection.root).find((node) =>
+      node.kind === 'bslModule' && node.id.includes('CommonModule.Shared'),
+    );
+    assert.ok(module, 'paired adopted module must be projected');
+    const localFeature = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'LocalFeature');
+    const targetOnly = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'TargetOnly');
+    const addedAfter = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'AddedAfter');
+    assert.ok(localFeature?.mergeable,
+      `${eol === '\r' ? 'CR' : eol === '\r\n' ? 'CRLF' : 'LF'}${withBom ? '+BOM' : ''}: CFE logical insertion must remain selectable: ${JSON.stringify(localFeature)}`);
+    assert.strictEqual(targetOnly?.mergeable, false, 'target-only routine remains a manual, retained row');
+    assert.ok(addedAfter?.mergeable, 'independent interceptor to the proven inherited method is selectable');
+
+    if (mutateTargetAfterCompare) {
+      await writeCompareBytes(targetRoot, modulePath, toBytes(targetText.replace('A = 1;', 'A = 9;')));
+      const preview = await compare.result.workspace.createPreviewForNodeIds([localFeature!.id, addedAfter!.id]);
+      assert.strictEqual(preview.ok, false, 'a real target byte change after compare must block preview');
+      if (!preview.ok) {
+        assert.ok(preview.diagnostics.some((item) => item.code === 'EXTENSION_BSL_PREVIEW_BLOCKED'
+          && item.suggestedAction?.includes('Целевой BSL-модуль изменился после сравнения')),
+        JSON.stringify(preview.diagnostics));
+      }
+      return;
+    }
+
+    const targetDescriptorBefore = await fs.readFile(path.join(targetRoot, 'CommonModules/Shared.xml'));
+    const preview = await createPreview(compare.result, [localFeature!.id, addedAfter!.id]);
+    await execute(compare.result, preview.previewId);
+    const outputBytes = await fs.readFile(path.join(targetRoot, modulePath));
+    const output = outputBytes.toString('utf8');
+    assert.strictEqual(outputBytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])), withBom, 'BOM state must be preserved.');
+    const withoutCrlf = output.replace(/\r\n/gu, '');
+    if (eol === '\r') {
+      assert.ok(output.includes('\r') && !output.includes('\n'), 'CR-only target line endings must be preserved.');
+    } else if (eol === '\n') {
+      assert.ok(output.includes('\n') && !output.includes('\r'), 'LF target line endings must be preserved.');
+    } else {
+      assert.ok(output.includes('\r\n') && !withoutCrlf.includes('\r') && !withoutCrlf.includes('\n'), 'CRLF target line endings must be preserved.');
+    }
+    assert.match(output, /Try[\s\S]*LocalValue = 336;[\s\S]*Return 336;/u, 'safe logical insertion survives composition');
+    assert.match(output, /Procedure TargetOnly\(\)/u, 'target-only routine is preserved');
+    assert.match(output, /&После\("BaseHook"\)[\s\S]*Procedure AddedAfter\(\)/u, 'independent interceptor is added');
+    assert.match(output, /&После\("BaseHook"\)[\s\S]*\/\/ attached interceptor comment/u, 'comment inside the interceptor envelope is retained atomically');
+    assert.deepStrictEqual(await fs.readFile(path.join(targetRoot, 'CommonModules/Shared.xml')), targetDescriptorBefore,
+      'adopted target UUID, anchor, and Extended state remain unchanged');
+  } finally {
+    await compare.dispose();
+  }
+}
+
 async function openCompare(
   tempRoot: string,
   leftRootPath: string,
@@ -3320,6 +5789,204 @@ async function writeAdoptedProjectionConfiguration(
   const qualified = xml.replace('<MetaDataObject ', '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" ');
   assert.notStrictEqual(qualified, xml, 'the adopted projection fixture must qualify Configuration.xml in MDClasses');
   await fs.writeFile(configurationPath, qualified, 'utf8');
+}
+
+interface NestedOwnFormFixtureOptions {
+  readonly parentType?: 'Catalog' | 'Document' | 'DataProcessor';
+  readonly parentName?: string;
+  readonly formName?: string;
+  readonly targetFormName?: string;
+  readonly sourceFormName?: string;
+  readonly targetFormUuid?: string;
+  readonly sourceFormUuid?: string;
+  readonly targetAnchorUuid?: string;
+  readonly sourceAnchorUuid?: string;
+  readonly targetChildObjects?: string;
+  readonly sourceChildObjects?: string;
+  readonly baseChildObjects?: string;
+  readonly targetFormXml?: string;
+  readonly sourceFormXml?: string;
+  readonly targetModule?: string | Buffer | null;
+  readonly sourceModule?: string | Buffer | null;
+  readonly sourceParentObjectModule?: string | Buffer;
+}
+
+interface NestedOwnFormFixturePaths {
+  readonly target: string;
+  readonly source: string;
+  readonly targetBase: string;
+  readonly sourceBase: string;
+  readonly ownerFolder: string;
+  readonly ownerDescriptor: string;
+  readonly formName: string;
+  readonly formDescriptor: string;
+  readonly formXml: string;
+  readonly module: string;
+  readonly sourceFormDescriptor: string;
+  readonly sourceFormXml: string;
+  readonly sourceModule: string;
+  readonly baseFormDescriptor: string;
+}
+
+async function writeNestedOwnFormFixture(
+  caseRoot: string,
+  options: NestedOwnFormFixtureOptions = {},
+): Promise<NestedOwnFormFixturePaths> {
+  const parentType = options.parentType ?? 'Catalog';
+  const parentName = options.parentName ?? (parentType === 'Catalog' ? 'Products' : parentType === 'Document' ? 'Sales' : 'Worker');
+  const formName = options.formName ?? 'Nested';
+  const targetFormName = options.targetFormName ?? formName;
+  const sourceFormName = options.sourceFormName ?? formName;
+  const folderName = parentType === 'Catalog' ? 'Catalogs' : parentType === 'Document' ? 'Documents' : 'DataProcessors';
+  const ownerFolder = `${folderName}/${parentName}`;
+  const paths = {
+    target: path.join(caseRoot, 'target-cfe'),
+    source: path.join(caseRoot, 'source-cfe'),
+    targetBase: path.join(caseRoot, 'target-base-cf'),
+    sourceBase: path.join(caseRoot, 'source-base-cf'),
+  };
+  const baseUuid = UUID.catalog;
+  const targetUuid = UUID.catalogLocal;
+  const sourceUuid = UUID.catalogOther;
+  const targetRegistration = `<Form>${targetFormName}</Form>`;
+  const sourceRegistration = `<Form>${sourceFormName}</Form>`;
+  const baseOwner: ExtensionCompareObjectFixture = {
+    type: parentType, name: parentName, uuid: baseUuid, childObjectsXml: options.baseChildObjects ?? '',
+  };
+  const targetOwner: ExtensionCompareObjectFixture = {
+    ...baseOwner, uuid: targetUuid, belonging: 'Adopted', anchorUuid: options.targetAnchorUuid ?? baseUuid,
+    childObjectsXml: options.targetChildObjects ?? targetRegistration,
+  };
+  const sourceOwner: ExtensionCompareObjectFixture = {
+    ...baseOwner, uuid: sourceUuid, belonging: 'Adopted', anchorUuid: options.sourceAnchorUuid ?? baseUuid,
+    childObjectsXml: options.sourceChildObjects ?? sourceRegistration,
+  };
+  const descriptor = (uuid: string, name: string): string =>
+    `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="${uuid}"><Properties><Name>${name}</Name></Properties></Form></MetaDataObject>`;
+  const formXml = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+  const modulePath = `${ownerFolder}/Forms/${targetFormName}/Ext/Form/Module.bsl`;
+  const sourceModulePath = `${ownerFolder}/Forms/${sourceFormName}/Ext/Form/Module.bsl`;
+  const targetModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n\nProcedure TargetOnly()\n  Keep = 1;\nEndProcedure\n';
+  const sourceModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n\nProcedure Added()\n  Incoming = 1;\nEndProcedure\n';
+
+  await writeAdoptedProjectionConfiguration(paths.targetBase, {
+    name: 'Shared configuration', objects: [mdClassesFixture(baseOwner)],
+  });
+  await writeAdoptedProjectionConfiguration(paths.sourceBase, {
+    name: 'Shared configuration', objects: [mdClassesFixture(baseOwner)],
+  });
+  await fs.copyFile(path.join(paths.targetBase, 'Configuration.xml'), path.join(paths.sourceBase, 'Configuration.xml'));
+  await fs.copyFile(path.join(paths.targetBase, `${ownerFolder}.xml`), path.join(paths.sourceBase, `${ownerFolder}.xml`));
+  await writeAdoptedProjectionConfiguration(paths.target, {
+    purpose: 'Customization', objects: [
+      mdClassesFixture(targetOwner),
+    ],
+  });
+  await writeAdoptedProjectionConfiguration(paths.source, {
+    purpose: 'Customization', objects: [mdClassesFixture(sourceOwner)],
+  });
+  await fs.copyFile(path.join(paths.target, 'Configuration.xml'), path.join(paths.source, 'Configuration.xml'));
+  const formDescriptor = `${ownerFolder}/Forms/${targetFormName}.xml`;
+  const sourceFormDescriptor = `${ownerFolder}/Forms/${sourceFormName}.xml`;
+  const formXmlPath = `${ownerFolder}/Forms/${targetFormName}/Ext/Form.xml`;
+  const sourceFormXmlPath = `${ownerFolder}/Forms/${sourceFormName}/Ext/Form.xml`;
+  await writeCompareBytes(paths.target, formDescriptor, descriptor(
+    options.targetFormUuid ?? '99999999-9999-4999-8999-999999999999', targetFormName,
+  ));
+  await writeCompareBytes(paths.source, sourceFormDescriptor, descriptor(
+    options.sourceFormUuid ?? '99999999-9999-4999-8999-999999999999', sourceFormName,
+  ));
+  await writeCompareBytes(paths.target, formXmlPath, options.targetFormXml ?? formXml);
+  await writeCompareBytes(paths.source, sourceFormXmlPath, options.sourceFormXml ?? formXml);
+  if (options.targetModule !== null) {
+    await writeCompareBytes(paths.target, modulePath, options.targetModule ?? targetModule);
+  }
+  if (options.sourceModule !== null) {
+    await writeCompareBytes(paths.source, sourceModulePath, options.sourceModule ?? sourceModule);
+  }
+  if (options.sourceParentObjectModule !== undefined) {
+    await writeCompareBytes(paths.source, `${ownerFolder}/Ext/ObjectModule.bsl`, options.sourceParentObjectModule);
+  }
+  if (options.baseChildObjects?.includes(`<Form>${formName}</Form>`)) {
+    const baseFormDescriptor = `${ownerFolder}/Forms/${formName}.xml`;
+    const baseFormXml = `${ownerFolder}/Forms/${formName}/Ext/Form.xml`;
+    const baseForm = descriptor('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', formName);
+    await writeCompareBytes(paths.targetBase, baseFormDescriptor, baseForm);
+    await writeCompareBytes(paths.targetBase, baseFormXml, formXml);
+    await writeCompareBytes(paths.sourceBase, baseFormDescriptor, baseForm);
+    await writeCompareBytes(paths.sourceBase, baseFormXml, formXml);
+  }
+  return {
+    ...paths,
+    ownerFolder,
+    ownerDescriptor: `${ownerFolder}.xml`,
+    formName: targetFormName,
+    formDescriptor,
+    formXml: formXmlPath,
+    module: modulePath,
+    sourceFormDescriptor,
+    sourceFormXml: sourceFormXmlPath,
+    sourceModule: sourceModulePath,
+    baseFormDescriptor: `${ownerFolder}/Forms/${formName}.xml`,
+  };
+}
+
+async function addNestedOwnFormSibling(
+  fixture: NestedOwnFormFixturePaths,
+  formName: string,
+): Promise<{ readonly module: string; readonly moduleId: string }> {
+  for (const root of [fixture.target, fixture.source]) {
+    const ownerPath = path.join(root, fixture.ownerDescriptor);
+    const ownerXml = await fs.readFile(ownerPath, 'utf8');
+    const updatedOwnerXml = ownerXml.replace('</ChildObjects>', `<Form>${formName}</Form></ChildObjects>`);
+    assert.notStrictEqual(updatedOwnerXml, ownerXml, `${root}: owner descriptor must contain ChildObjects`);
+    await fs.writeFile(ownerPath, updatedOwnerXml, 'utf8');
+  }
+
+  const descriptorPath = `${fixture.ownerFolder}/Forms/${formName}.xml`;
+  const formXmlPath = `${fixture.ownerFolder}/Forms/${formName}/Ext/Form.xml`;
+  const modulePath = `${fixture.ownerFolder}/Forms/${formName}/Ext/Form/Module.bsl`;
+  const formDescriptor = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="88888888-8888-4888-8888-888888888888"><Properties><Name>${formName}</Name></Properties></Form></MetaDataObject>`;
+  const formXml = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><Parameters/><ChildItems/></Form>';
+  const targetModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n';
+  const sourceModule = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n\nProcedure HealthyAdded()\n  Value = 2;\nEndProcedure\n';
+  for (const root of [fixture.target, fixture.source]) {
+    await writeCompareBytes(root, descriptorPath, formDescriptor);
+    await writeCompareBytes(root, formXmlPath, formXml);
+  }
+  await writeCompareBytes(fixture.target, modulePath, targetModule);
+  await writeCompareBytes(fixture.source, modulePath, sourceModule);
+  return { module: modulePath, moduleId: `Catalog.Products.Form.${formName}.FormModule` };
+}
+
+type NestedOwnFormDriftId =
+  | 'target-form-descriptor' | 'source-form-descriptor'
+  | 'target-owner-descriptor' | 'source-owner-descriptor'
+  | 'target-base-owner' | 'source-base-owner'
+  | 'target-base-form-appears' | 'source-base-form-appears'
+  | 'target-config' | 'source-config' | 'target-base-config' | 'source-base-config'
+  | 'target-module' | 'source-module';
+
+function nestedOwnFormDriftCase(
+  fixture: NestedOwnFormFixturePaths,
+  driftId: NestedOwnFormDriftId,
+): { readonly root: 'target' | 'source' | 'targetBase' | 'sourceBase'; readonly relativePath: string; readonly appears?: true } {
+  switch (driftId) {
+    case 'target-form-descriptor': return { root: 'target', relativePath: fixture.formDescriptor };
+    case 'source-form-descriptor': return { root: 'source', relativePath: fixture.formDescriptor };
+    case 'target-owner-descriptor': return { root: 'target', relativePath: fixture.ownerDescriptor };
+    case 'source-owner-descriptor': return { root: 'source', relativePath: fixture.ownerDescriptor };
+    case 'target-base-owner': return { root: 'targetBase', relativePath: fixture.ownerDescriptor };
+    case 'source-base-owner': return { root: 'sourceBase', relativePath: fixture.ownerDescriptor };
+    case 'target-base-form-appears': return { root: 'targetBase', relativePath: fixture.baseFormDescriptor, appears: true };
+    case 'source-base-form-appears': return { root: 'sourceBase', relativePath: fixture.baseFormDescriptor, appears: true };
+    case 'target-config': return { root: 'target', relativePath: 'Configuration.xml' };
+    case 'source-config': return { root: 'source', relativePath: 'Configuration.xml' };
+    case 'target-base-config': return { root: 'targetBase', relativePath: 'Configuration.xml' };
+    case 'source-base-config': return { root: 'sourceBase', relativePath: 'Configuration.xml' };
+    case 'target-module': return { root: 'target', relativePath: fixture.module };
+    case 'source-module': return { root: 'source', relativePath: fixture.module };
+  }
 }
 
 async function withTempRoot<T>(callback: (tempRoot: string) => Promise<T>): Promise<T> {
@@ -3523,6 +6190,10 @@ function assertBlocked(result: ConfigurationCompareResult, context: string): voi
 
 function collectNodes(root: CompareTreeNode): CompareTreeNode[] {
   return [root, ...root.children.flatMap(collectNodes)];
+}
+
+function collectDisplayNodes(root: CompareDisplayNode): CompareDisplayNode[] {
+  return [root, ...root.children.flatMap(collectDisplayNodes)];
 }
 
 function metadataChildSnapshot(xml: string, ownerType: string): {
