@@ -36,6 +36,7 @@ docs/design/*
 !docs/design/metadata-header-discovery.md
 !docs/design/configuration-root-modules.md
 !docs/design/cfe-bsl-paired-modules.md
+!docs/design/cfe-own-parent-form-bsl.md
 !docs/design/http-web-service-module-compare.md
 !docs/design/configuration-root-properties.md
 !docs/design/configuration-manifest-membership-indexes.md
