@@ -225,4 +225,3 @@ function attribute(element: ReturnType<typeof parseXmlDocument>['root'], name: s
 
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 function normalizeHash(value: string): string { return value.replace(/^sha256:/iu, '').toLowerCase(); }
-
