@@ -69,7 +69,8 @@ export function propertyNode(input: {
   })));
   return {
     id,
-    label: isFormEventElement(input.element) ? elementDisplayName(input.element) : input.element.name,
+    label: input.context.options.elementLabel?.({ element: input.element, parent: input.element.parent, depth: 0 }) ??
+      (isFormEventElement(input.element) ? elementDisplayName(input.element) : input.element.name),
     kind: 'xmlProperty',
     status: input.status,
     leftValue: input.leftValue,
@@ -91,7 +92,7 @@ export function readOnlyPropertyNode(
 ): CompareTreeNode {
   return {
     id: context.options.nodeIdPrefix + ':property:' + encodeURIComponent(location.pointer),
-    label: element.name,
+    label: context.options.elementLabel?.({ element, parent: element.parent, depth: 0 }) ?? element.name,
     kind: 'xmlProperty',
     status,
     leftValue: status === 'leftOnly' ? element.text ?? '' : '',
@@ -119,7 +120,8 @@ export function subtreeNode(
   })));
   return {
     id,
-    label: linkedRegistration ? metadataRegistrationLabel(element) : elementDisplayName(element),
+    label: context.options.elementLabel?.({ element, parent, depth }) ??
+      (linkedRegistration ? metadataRegistrationLabel(element) : elementDisplayName(element)),
     kind: elementKind(context, element, parent, depth),
     status,
     leftValue: linkedRegistration && status === 'leftOnly' ? captureXmlSubtree(element.dom) : undefined,
@@ -143,9 +145,10 @@ export function readOnlyNode(
 ): CompareTreeNode {
   return {
     id: context.options.nodeIdPrefix + ':element:' + encodeURIComponent(location.pointer),
-    label: isFileBackedMetadataRegistration(context.kind, right, right.parent ?? right)
-      ? metadataRegistrationLabel(right)
-      : elementDisplayName(right),
+    label: context.options.elementLabel?.({ element: right, parent: right.parent, depth }) ??
+      (isFileBackedMetadataRegistration(context.kind, right, right.parent ?? right)
+        ? metadataRegistrationLabel(right)
+        : elementDisplayName(right)),
     kind: elementKind(context, right, right.parent, depth),
     status,
     leftValue: left ? captureXmlSubtree(left.dom) : '',

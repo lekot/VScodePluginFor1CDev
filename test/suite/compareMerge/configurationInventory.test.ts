@@ -1,13 +1,894 @@
 import * as assert from 'assert';
+import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
+import fsPromises = require('fs/promises');
 import * as os from 'os';
 import * as path from 'path';
 
-import { buildConfigurationInventory } from '../../../src/compareMerge/inventory/configurationInventory';
+import {
+  appendHashedBslArtifacts,
+  buildConfigurationInventory,
+} from '../../../src/compareMerge/inventory/configurationInventory';
 import { createArtifactUnit } from '../../../src/compareMerge/inventory/configurationArtifacts';
+import { buildConfigurationFileManifest } from '../../../src/compareMerge/inventory/configurationFileManifest';
+import { appendCanonicalDirectoryEntryPath } from '../../../src/compareMerge/inventory/canonicalPathAppend';
+import { createManifestRelativePathProjector } from '../../../src/compareMerge/inventory/manifestRelativePath';
+import { buildSubtreePathCountViews } from '../../../src/compareMerge/inventory/subtreePathCountViews';
+import { hydrateConfigurationInventoryFromManifest } from '../../../src/compareMerge/inventory/configurationInventory';
+import {
+  findInventoryObjectByDescriptor,
+  metadataDescriptorPathKey,
+  metadataManifestRelativePathKey,
+} from '../../../src/compareMerge/metadataObjectLookup';
+import type { MetadataIdentity } from '../../../src/compareMerge/domain/compareContracts';
 
 suite('ConfigurationInventory', () => {
+  test('appends canonical directory entries with exact path semantics for supported path flavors', () => {
+    const cases: Array<{ api: typeof path.posix; parent: string; name: string } | { api: typeof path.win32; parent: string; name: string }> = [
+      { api: path.posix, parent: '/', name: 'Пакеты\\Модуль.xml' },
+      { api: path.posix, parent: '/tmp/MiXeD/Пакеты', name: 'Файл.xml' },
+      { api: path.posix, parent: '.', name: 'Файл.xml' },
+      { api: path.posix, parent: './', name: 'Файл.xml' },
+      { api: path.win32, parent: 'C:\\', name: 'Пакеты.xml' },
+      { api: path.win32, parent: 'C:\\MiXeD\\Пакеты', name: 'Файл.xml' },
+      { api: path.win32, parent: '.', name: 'Файл.xml' },
+      { api: path.win32, parent: '.\\', name: 'Файл.xml' },
+      { api: path.win32, parent: 'C:.', name: 'Файл.xml' },
+      { api: path.win32, parent: '\\\\server\\share\\', name: 'Файл.xml' },
+    ];
+    for (const { api, parent, name } of cases) {
+      assert.strictEqual(appendCanonicalDirectoryEntryPath(parent, name, api), api.join(parent, name));
+    }
+    assert.strictEqual(appendCanonicalDirectoryEntryPath('/tmp/MiXeD', 'File\\Segment.xml', path.posix), '/tmp/MiXeD/File\\Segment.xml');
+  });
+
+  test('projects manifest relative paths byte-for-byte with platform-compatible fast-path and fallback behavior', () => {
+    type RelativePathApi = Pick<typeof path, 'isAbsolute' | 'relative' | 'sep'>;
+    type ProjectionCase = { readonly name: string; readonly targetPath: string; readonly fastPath: boolean };
+    const verify = (
+      api: RelativePathApi,
+      normalizedRootPath: string,
+      cases: readonly ProjectionCase[],
+    ): void => {
+      let fallbackCalls = 0;
+      const projector = createManifestRelativePathProjector(normalizedRootPath, {
+        isAbsolute: (candidatePath) => api.isAbsolute(candidatePath),
+        relative: (from, to) => {
+          fallbackCalls += 1;
+          return api.relative(from, to);
+        },
+        sep: api.sep,
+      });
+
+      for (const projectionCase of cases) {
+        const fallbackCallsBefore = fallbackCalls;
+        const actual = projector(projectionCase.targetPath);
+        const expected = api.relative(normalizedRootPath, projectionCase.targetPath);
+        assert.deepStrictEqual(
+          Buffer.from(actual, 'utf8'),
+          Buffer.from(expected, 'utf8'),
+          `${projectionCase.name}: projected bytes must match the Node path flavor`,
+        );
+        assert.strictEqual(
+          fallbackCalls - fallbackCallsBefore,
+          projectionCase.fastPath ? 0 : 1,
+          `${projectionCase.name}: unexpected path.relative fallback count`,
+        );
+      }
+    };
+
+    verify(path.posix, '/', [
+      { name: 'POSIX root itself', targetPath: '/', fastPath: false },
+      { name: 'POSIX root child', targetPath: '/Папка/Файл.xml', fastPath: true },
+      { name: 'POSIX trailing-separator child', targetPath: '/Папка/Файл.xml/', fastPath: false },
+    ]);
+
+    const posixRoot = '/tmp/MiXeD/Мета/Root';
+    verify(path.posix, posixRoot, [
+      { name: 'POSIX nested root itself', targetPath: posixRoot, fastPath: false },
+      { name: 'POSIX root self with trailing separator', targetPath: `${posixRoot}/`, fastPath: false },
+      { name: 'POSIX exact descendant', targetPath: `${posixRoot}/Каталоги/Файл.xml`, fastPath: true },
+      { name: 'POSIX descendant with trailing separator', targetPath: `${posixRoot}/Каталоги/Файл.xml/`, fastPath: false },
+      { name: 'POSIX separator-boundary sibling', targetPath: `${posixRoot}-sibling/Файл.xml`, fastPath: false },
+      { name: 'POSIX normalized outside alias', targetPath: path.posix.normalize(`${posixRoot}/../Outside/Файл.xml`), fastPath: false },
+      { name: 'POSIX case mismatch', targetPath: path.posix.normalize('/tmp/mixed/мета/root/Каталоги/Файл.xml'), fastPath: false },
+      { name: 'POSIX relative target', targetPath: 'Каталоги/Файл.xml', fastPath: false },
+      { name: 'POSIX embedded backslash basename', targetPath: `${posixRoot}/Пакеты\\Файл.xml`, fastPath: true },
+    ]);
+
+    const posixTrailingRoot = path.posix.normalize(`${posixRoot}/`);
+    verify(path.posix, posixTrailingRoot, [
+      { name: 'POSIX root stored with trailing separator', targetPath: posixTrailingRoot, fastPath: false },
+      { name: 'POSIX descendant of trailing-separator root', targetPath: `${posixTrailingRoot}Child.xml`, fastPath: true },
+    ]);
+
+    const posixRelativeRoot = path.posix.normalize('../Мета/./Root');
+    verify(path.posix, posixRelativeRoot, [
+      { name: 'POSIX normalized relative root child', targetPath: path.posix.normalize(`${posixRelativeRoot}/Каталоги/Файл.xml`), fastPath: false },
+      { name: 'POSIX relative root with absolute target', targetPath: '/absolute/Файл.xml', fastPath: false },
+    ]);
+
+    verify(path.win32, 'C:\\', [
+      { name: 'Windows drive root itself', targetPath: 'C:\\', fastPath: false },
+      { name: 'Windows drive root child', targetPath: 'C:\\Папка\\Файл.xml', fastPath: true },
+      { name: 'Windows drive root child with trailing separator', targetPath: 'C:\\Папка\\Файл.xml\\', fastPath: false },
+    ]);
+
+    const winRoot = 'C:\\Work\\Мета\\Root';
+    verify(path.win32, winRoot, [
+      { name: 'Windows nested root itself', targetPath: winRoot, fastPath: false },
+      { name: 'Windows exact descendant', targetPath: `${winRoot}\\Каталоги\\Файл.xml`, fastPath: true },
+      { name: 'Windows descendant with trailing separator', targetPath: `${winRoot}\\Каталоги\\Файл.xml\\`, fastPath: false },
+      { name: 'Windows separator-boundary sibling', targetPath: 'C:\\Work\\Мета\\Rooted\\Файл.xml', fastPath: false },
+      { name: 'Windows normalized outside alias', targetPath: path.win32.normalize(`${winRoot}\\..\\Outside\\Файл.xml`), fastPath: false },
+      { name: 'Windows case mismatch', targetPath: path.win32.normalize('c:\\work\\мета\\root\\Каталоги\\Файл.xml'), fastPath: false },
+      { name: 'Windows other drive', targetPath: 'D:\\Outside\\Файл.xml', fastPath: false },
+      { name: 'Windows drive-current-relative target', targetPath: 'C:Work\\Мета\\Root\\Файл.xml', fastPath: false },
+    ]);
+
+    const winTrailingRoot = path.win32.normalize(`${winRoot}\\`);
+    verify(path.win32, winTrailingRoot, [
+      { name: 'Windows root stored with trailing separator', targetPath: winTrailingRoot, fastPath: false },
+      { name: 'Windows descendant of trailing-separator root', targetPath: `${winTrailingRoot}Child.xml`, fastPath: true },
+    ]);
+
+    const uncRoot = '\\\\server\\share\\';
+    verify(path.win32, uncRoot, [
+      { name: 'UNC share root itself', targetPath: uncRoot, fastPath: false },
+      { name: 'UNC share descendant', targetPath: `${uncRoot}Пакет\\Файл.xml`, fastPath: true },
+      { name: 'UNC share descendant with trailing separator', targetPath: `${uncRoot}Пакет\\Файл.xml\\`, fastPath: false },
+    ]);
+
+    const uncNestedRoot = '\\\\server\\share\\Root';
+    verify(path.win32, uncNestedRoot, [
+      { name: 'UNC nested descendant', targetPath: `${uncNestedRoot}\\Пакет\\Файл.xml`, fastPath: true },
+      { name: 'UNC same-share outside path', targetPath: '\\\\server\\share\\Other\\Файл.xml', fastPath: false },
+      { name: 'UNC other share', targetPath: '\\\\server\\other\\Root\\Файл.xml', fastPath: false },
+      { name: 'UNC case mismatch', targetPath: '\\\\SERVER\\SHARE\\root\\Пакет\\Файл.xml', fastPath: false },
+    ]);
+
+    const winDriveRelativeRoot = path.win32.normalize('C:Relative\\.\\Root');
+    verify(path.win32, winDriveRelativeRoot, [
+      { name: 'Windows drive-relative root child', targetPath: 'C:Relative\\Root\\Файл.xml', fastPath: false },
+      { name: 'Windows drive-relative root with absolute target', targetPath: 'C:\\Relative\\Root\\Файл.xml', fastPath: false },
+    ]);
+  });
+
+  test('rejects non-basename directory entries for the selected path flavor', () => {
+    for (const name of ['', '.', '..', '/absolute', 'nested/child']) {
+      assert.throws(() => appendCanonicalDirectoryEntryPath('/tmp/Parent', name, path.posix), /valid basename/u);
+    }
+    for (const name of ['', '.', '..', '/absolute', '\\\\server\\share\\file.xml', 'nested/child', 'nested\\child']) {
+      assert.throws(() => appendCanonicalDirectoryEntryPath('C:\\Parent', name, path.win32), /valid basename/u);
+    }
+  });
+
+  test('defers native manifest membership population until each property is first accessed', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-manifest-lazy-membership-'));
+    const descriptorPath = path.join(tempRoot, 'Catalogs', 'Products.xml');
+    const containerPath = path.join(tempRoot, 'Catalogs', 'Products');
+    const logoPath = path.join(containerPath, 'Ext', 'logo.bin');
+    const fixtureFileKeys = [
+      metadataManifestRelativePathKey(path.relative(tempRoot, descriptorPath)),
+      metadataManifestRelativePathKey(path.relative(tempRoot, logoPath)),
+    ];
+    const fixtureDirectoryKeys = [
+      metadataManifestRelativePathKey(path.relative(tempRoot, containerPath)),
+      metadataManifestRelativePathKey(path.relative(tempRoot, path.dirname(logoPath))),
+    ];
+    const filePopulationKeys: string[] = [];
+    const directoryPopulationKeys: string[] = [];
+    const mapSetDescriptor = Object.getOwnPropertyDescriptor(Map.prototype, 'set')!;
+    const setAddDescriptor = Object.getOwnPropertyDescriptor(Set.prototype, 'add')!;
+    const originalMapSet = Map.prototype.set;
+    const originalSetAdd = Set.prototype.add;
+
+    const isManifestEntryArray = (value: unknown): boolean => Array.isArray(value)
+      && value.length > 0
+      && value.every((entry) => entry !== null
+        && typeof entry === 'object'
+        && typeof (entry as { filePath?: unknown }).filePath === 'string'
+        && typeof (entry as { relativePath?: unknown }).relativePath === 'string'
+        && typeof (entry as { ownerObjectId?: unknown }).ownerObjectId === 'string'
+        && typeof (entry as { isDescriptor?: unknown }).isDescriptor === 'boolean');
+    const mapSetSpy = function(this: Map<unknown, unknown>, key: unknown, value: unknown): Map<unknown, unknown> {
+      if (typeof key === 'string' && fixtureFileKeys.includes(key) && isManifestEntryArray(value)) {
+        filePopulationKeys.push(key);
+      }
+      return Reflect.apply(originalMapSet, this, [key, value]) as Map<unknown, unknown>;
+    };
+    const setAddSpy = function(this: Set<unknown>, value: unknown): Set<unknown> {
+      if (typeof value === 'string' && fixtureDirectoryKeys.includes(value)) {
+        directoryPopulationKeys.push(value);
+      }
+      return Reflect.apply(originalSetAdd, this, [value]) as Set<unknown>;
+    };
+
+    try {
+      await writeFile(descriptorPath, '<MetaDataObject><Catalog uuid="products" /></MetaDataObject>');
+      await writeFile(logoPath, 'logo');
+      Object.defineProperty(Map.prototype, 'set', { ...mapSetDescriptor, value: mapSetSpy });
+      Object.defineProperty(Set.prototype, 'add', { ...setAddDescriptor, value: setAddSpy });
+
+      const manifest = await buildConfigurationFileManifest(tempRoot, {
+        identities: [inventoryIdentity(tempRoot, 'Catalog', 'Catalog.Products', descriptorPath, 'products')],
+      });
+
+      assert.deepStrictEqual(filePopulationKeys, [], 'manifest build must not populate the relative-path Map');
+      assert.deepStrictEqual(directoryPopulationKeys, [], 'manifest build must not populate the directory Set');
+
+      const fileMap = manifest.entriesByRelativePath;
+      assert.ok(fileMap instanceof Map, 'the file index remains a native Map');
+      assert.strictEqual(filePopulationKeys.length, fixtureFileKeys.length);
+      assert.deepStrictEqual(filePopulationKeys.slice().sort(), fixtureFileKeys.slice().sort());
+      assert.deepStrictEqual(directoryPopulationKeys, [], 'accessing only the file Map must leave the directory Set lazy');
+      const firstFilePopulationCount = filePopulationKeys.length;
+      assert.strictEqual(manifest.entriesByRelativePath, fileMap, 'repeated access returns the same Map instance');
+      assert.strictEqual(filePopulationKeys.length, firstFilePopulationCount, 'repeated access must not repopulate the Map');
+
+      const directorySet = manifest.directoryPathsByRelativePath;
+      assert.ok(directorySet instanceof Set, 'the directory index remains a native Set');
+      assert.strictEqual(directoryPopulationKeys.length, fixtureDirectoryKeys.length);
+      assert.deepStrictEqual(directoryPopulationKeys.slice().sort(), fixtureDirectoryKeys.slice().sort());
+      const firstDirectoryPopulationCount = directoryPopulationKeys.length;
+      assert.strictEqual(manifest.directoryPathsByRelativePath, directorySet, 'repeated access returns the same Set instance');
+      assert.strictEqual(directoryPopulationKeys.length, firstDirectoryPopulationCount, 'repeated access must not repopulate the Set');
+    } finally {
+      Object.defineProperty(Map.prototype, 'set', mapSetDescriptor);
+      Object.defineProperty(Set.prototype, 'add', setAddDescriptor);
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('lazy membership helper defers dependencies and preserves native Map/Set query behavior', () => {
+    type PathEntry = { readonly relativePath: string; readonly id: string };
+    type PathDirectory = { readonly relativePath: string; readonly id: string };
+    type LazyMembershipModule = {
+      createLazyManifestMembershipIndexes<Entry extends PathEntry, Directory extends PathDirectory>(
+        entries: readonly Entry[],
+        directoriesByOwnerObjectId: ReadonlyMap<string, readonly Directory[]>
+      ): {
+        readonly entriesByRelativePath: ReadonlyMap<string, readonly Entry[]>;
+        readonly directoryPathsByRelativePath: ReadonlySet<string>;
+      };
+    };
+    let lazyModule: LazyMembershipModule;
+    try {
+      lazyModule = require('../../../src/compareMerge/inventory/lazyManifestMembershipIndexes') as LazyMembershipModule;
+    } catch (error) {
+      assert.fail(`the lazy manifest membership helper must be implemented: ${String(error)}`);
+    }
+
+    const firstEntry = { relativePath: 'Catalogs\\Products\\Forms\\Main.xml', id: 'first' };
+    const duplicateEntry = { relativePath: 'catalogs/products/forms/main.xml/', id: 'duplicate' };
+    const otherEntry = { relativePath: 'Catalogs/Products.xml', id: 'catalog' };
+    const entries = [firstEntry, duplicateEntry, otherEntry];
+    let entryIterations = 0;
+    const countedEntries = {
+      [Symbol.iterator]: function* (): Iterator<PathEntry> {
+        entryIterations += 1;
+        yield* entries;
+      },
+    } as unknown as readonly PathEntry[];
+    const directories = [
+      { relativePath: 'Catalogs\\Products\\Forms/', id: 'form-dir' },
+      { relativePath: 'catalogs/products/forms', id: 'duplicate-form-dir' },
+      { relativePath: 'Catalogs/Products', id: 'catalog-dir' },
+    ];
+    let directoryValueReads = 0;
+    const countedDirectoryMap = {
+      values: function* (): IterableIterator<readonly PathDirectory[]> {
+        directoryValueReads += 1;
+        yield directories;
+      },
+    } as unknown as ReadonlyMap<string, readonly PathDirectory[]>;
+
+    const indexes = lazyModule!.createLazyManifestMembershipIndexes(countedEntries, countedDirectoryMap);
+    assert.strictEqual(entryIterations, 0, 'creating the lazy holder must not iterate the entry source');
+    assert.strictEqual(directoryValueReads, 0, 'creating the lazy holder must not read directory values');
+
+    const directorySet = indexes.directoryPathsByRelativePath;
+    assert.ok(directorySet instanceof Set);
+    assert.strictEqual(directoryValueReads, 1, 'the directory source is read once on first Set access');
+    assert.strictEqual(entryIterations, 0, 'the directory Set does not enumerate file dependencies');
+    assert.deepStrictEqual([...directorySet], ['catalogs/products/forms', 'catalogs/products']);
+    assert.strictEqual(directorySet.has('catalogs/products/forms'), true);
+    assert.strictEqual(directorySet.has('Catalogs/Products/Forms'), false, 'native Set lookup stays exact');
+    assert.strictEqual(indexes.directoryPathsByRelativePath, directorySet);
+    assert.strictEqual(directoryValueReads, 1, 'repeated Set access does not rebuild the index');
+
+    const fileMap = indexes.entriesByRelativePath;
+    assert.ok(fileMap instanceof Map);
+    assert.strictEqual(entryIterations, 1, 'the file source is read once on first Map access');
+    assert.strictEqual(directoryValueReads, 1, 'the file Map does not reread directory dependencies');
+    assert.deepStrictEqual([...fileMap.keys()], ['catalogs/products/forms/main.xml', 'catalogs/products.xml']);
+    const duplicateKey = metadataManifestRelativePathKey('CATALOGS\\PRODUCTS\\FORMS\\MAIN.XML///');
+    const duplicateValues = fileMap.get(duplicateKey)! as readonly PathEntry[];
+    assert.deepStrictEqual(duplicateValues.map((entry) => entry.id), ['first', 'duplicate']);
+    assert.strictEqual(fileMap.get(duplicateKey), duplicateValues, 'the ordered duplicate array is stable');
+    assert.strictEqual(fileMap.get('Catalogs/Products.xml'), undefined, 'native Map lookup stays exact');
+    assert.strictEqual(indexes.entriesByRelativePath, fileMap);
+    assert.strictEqual(entryIterations, 1, 'repeated Map access does not rebuild the index');
+  });
+
+  test('preserves subtree count order and ReadonlyMap behavior over a shared path index', () => {
+    const backslash = String.fromCharCode(92);
+    const entries = [
+      'Catalogs/MiXeD/Пакеты/Файл.xml',
+      'catalogs//mixed//пакеты//Вложенная/Файл.xml',
+      'Catalogs' + backslash + 'MiXeD' + backslash + 'Пакеты' + backslash + 'Другой.xml',
+      '/Leading///Dir/file.xml',
+      'a/./../B/file.xml',
+      'a/папка/ß.xml',
+      'RootFile.xml',
+      '',
+      '/',
+    ].map((relativePath) => ({ relativePath }));
+    const directories = [
+      'Catalogs/MiXeD/Пакеты',
+      'catalogs//mixed//пакеты/Подпапка/',
+      '/Leading/dir///',
+      'One',
+      'a/./../B',
+      'a' + backslash + 'папка',
+      'a/папка/ß',
+      '',
+      '/',
+    ].map((relativePath) => ({ relativePath }));
+    const views = buildSubtreePathCountViews(entries, directories);
+    const expectedFileCounts = referenceSubtreePathCounts(entries, false);
+    const expectedDirectoryCounts = referenceSubtreePathCounts(directories, true);
+
+    assertReadonlyCountMapMatches(views.subtreeFileCountsByDirectory, expectedFileCounts);
+    assertReadonlyCountMapMatches(views.subtreeDirectoryCountsByDirectory, expectedDirectoryCounts);
+    assert.strictEqual(views.subtreeFileCountsByDirectory.get('catalogs/mixed/пакеты'), 3);
+    assert.strictEqual(views.subtreeDirectoryCountsByDirectory.get('catalogs/mixed/пакеты'), 2);
+    assert.strictEqual(views.subtreeDirectoryCountsByDirectory.get('one'), 1);
+    assert.strictEqual(views.subtreeFileCountsByDirectory.get(''), undefined, 'the synthetic root is excluded');
+    assert.strictEqual(views.subtreeDirectoryCountsByDirectory.get(''), undefined, 'the synthetic root is excluded');
+    assert.strictEqual(
+      views.subtreeFileCountsByDirectory.get('Catalogs/mixed/пакеты'),
+      undefined,
+      'get remains case-sensitive',
+    );
+    assert.strictEqual(
+      views.subtreeFileCountsByDirectory.get('catalogs//mixed/пакеты'),
+      undefined,
+      'get does not normalize repeated separators',
+    );
+    assert.strictEqual(
+      views.subtreeFileCountsByDirectory.get('catalogs/mixed/пакеты/'),
+      undefined,
+      'get does not trim trailing separators',
+    );
+    assert.strictEqual(
+      views.subtreeFileCountsByDirectory.get('catalogs' + backslash + 'mixed'),
+      undefined,
+      'get does not normalize backslashes',
+    );
+    assert.strictEqual(
+      views.subtreeFileCountsByDirectory.get(12 as unknown as string),
+      undefined,
+      'non-string keys are absent',
+    );
+    assert.strictEqual(views.subtreeFileCountsByDirectory.has('catalogs/mixed/пакеты'), true);
+    assert.strictEqual(views.subtreeFileCountsByDirectory.has('Catalogs/mixed/пакеты'), false);
+    assert.strictEqual(
+      JSON.stringify(views.subtreeFileCountsByDirectory),
+      '{}',
+      'the private backing store is not serialized',
+    );
+    assert.deepStrictEqual(Object.keys(views.subtreeFileCountsByDirectory), []);
+    assert.strictEqual(Object.prototype.toString.call(views.subtreeFileCountsByDirectory), '[object Map]');
+  });
+
+  test('reduces retained path memory for many names sharing one canonical parent', () => {
+    const helperPath = require.resolve('../../../src/compareMerge/inventory/canonicalPathAppend');
+    const script = `
+      const path = require('path');
+      const { appendCanonicalDirectoryEntryPath } = require(${JSON.stringify(helperPath)});
+      const count = 50000;
+      const parent = path.resolve('shared', 'MiXeD-Пакеты', 'Forms');
+      const names = Array.from({ length: count }, (_, index) => 'File-' + String(index).padStart(6, '0') + '-Абвгдежз.xml');
+      function retain(createPath) {
+        global.gc();
+        const before = process.memoryUsage().heapUsed;
+        const values = new Array(count);
+        for (let index = 0; index < count; index += 1) { values[index] = createPath(parent, names[index]); }
+        global.gc();
+        return { bytes: process.memoryUsage().heapUsed - before, values };
+      }
+      const joined = retain((directoryPath, name) => path.join(directoryPath, name));
+      const joinedBytes = joined.bytes;
+      joined.values = null;
+      global.gc();
+      const appended = retain(appendCanonicalDirectoryEntryPath);
+      process.stdout.write(JSON.stringify({ joinedBytes, appendedBytes: appended.bytes }));
+    `;
+    const child = spawnSync(process.execPath, ['--expose-gc', '--max-old-space-size=192', '-e', script], {
+      encoding: 'utf8',
+      maxBuffer: 1024 * 1024,
+      timeout: 15_000,
+      windowsHide: true,
+    });
+    assert.ifError(child.error);
+    assert.strictEqual(child.status, 0, child.stderr || child.stdout);
+    const measurement = JSON.parse(child.stdout) as { joinedBytes: number; appendedBytes: number };
+    assert.ok(measurement.joinedBytes > 10 * 1024 * 1024, `expected a bounded but meaningful path.join baseline: ${measurement.joinedBytes}`);
+    assert.ok(
+      measurement.appendedBytes < measurement.joinedBytes * 0.5,
+      `expected shared-parent paths below half the joined-string memory: ${measurement.appendedBytes}/${measurement.joinedBytes}`,
+    );
+  });
+
+  test('appends only explicitly hashed BSL paths and keeps the default all-path contract strict', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-inventory-bsl-hash-scope-'));
+    const descriptorPath = path.join(tempRoot, 'Catalogs', 'Products.xml');
+    const bslPath = path.join(tempRoot, 'Catalogs', 'Products', 'Ext', 'ObjectModule.bsl');
+    const bslBytes = Buffer.from('Procedure ObjectModule()\nEndProcedure');
+    try {
+      await writeFile(descriptorPath, '<MetaDataObject><Catalog uuid="products" /></MetaDataObject>');
+      await fs.mkdir(path.dirname(bslPath), { recursive: true });
+      await fs.writeFile(bslPath, bslBytes);
+      const manifest = await buildConfigurationFileManifest(tempRoot, {
+        identities: [inventoryIdentity(tempRoot, 'Catalog', 'Catalog.Products', descriptorPath, 'products')],
+      });
+      const ownerId = manifest.objects[0]!.objectId;
+      const inventory = await hydrateConfigurationInventoryFromManifest({
+        manifest,
+        matchedOwnerObjectIds: new Set(),
+      });
+      const rawHash = `sha256:${createHash('sha256').update(bslBytes).digest('hex')}`;
+      const selected = appendHashedBslArtifacts({
+        inventory,
+        manifest,
+        rawFileHashes: new Map([[bslPath, rawHash]]),
+        includedPaths: new Set([bslPath]),
+      });
+      assert.strictEqual(selected.artifactsByObjectId.get(ownerId)?.filter((artifact) => artifact.kind === 'bslModule').length, 1);
+
+      const deferred = appendHashedBslArtifacts({
+        inventory,
+        manifest,
+        rawFileHashes: new Map(),
+        includedPaths: new Set(),
+      });
+      assert.strictEqual(deferred.artifactsByObjectId.get(ownerId)?.some((artifact) => artifact.kind === 'bslModule'), false);
+      assert.throws(() => appendHashedBslArtifacts({ inventory, manifest, rawFileHashes: new Map() }), /Raw BSL file hash was not collected/u);
+      assert.throws(() => appendHashedBslArtifacts({
+        inventory,
+        manifest,
+        rawFileHashes: new Map(),
+        includedPaths: new Set([path.join(tempRoot, 'Catalogs', 'Products', 'Ext', 'Missing.bsl')]),
+      }), /not present in the configuration manifest/u);
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('keeps manifest and inventory descriptor lookups consistent with Linux path casing', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-descriptor-key-portability-'));
+    const descriptorPath = path.join(tempRoot, 'Catalogs', 'Products.xml');
+    const identity = inventoryIdentity(tempRoot, 'Catalog', 'Catalog.Products', descriptorPath, 'products');
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+    assert.ok(originalPlatform?.configurable, 'process.platform must be restorable for this isolated path lookup test');
+    try {
+      await writeFile(descriptorPath, '<MetaDataObject><Catalog uuid="products" /></MetaDataObject>');
+      const [manifest, inventory] = await Promise.all([
+        buildConfigurationFileManifest(tempRoot, { identities: [identity] }),
+        buildConfigurationInventory(tempRoot, { identities: [identity] }),
+      ]);
+
+      Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'linux' });
+      const lookupPath = metadataDescriptorPathKey(descriptorPath);
+      assert.ok(manifest.objectsByDescriptorPath.get(lookupPath), 'manifest consumer lookup should resolve the producer entry');
+      assert.ok(inventory.objectsByDescriptorPath.get(lookupPath), 'inventory consumer lookup should resolve the producer entry');
+      assert.ok(findInventoryObjectByDescriptor(inventory, descriptorPath), 'the existing inventory lookup API remains available');
+    } finally {
+      Object.defineProperty(process, 'platform', originalPlatform);
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('builds a symmetric path-only manifest and hydrates descriptors plus matched-owner non-BSL files only', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-file-manifest-'));
+    const catalogDescriptor = path.join(tempRoot, 'Catalogs', 'Products.xml');
+    const logoPath = path.join(tempRoot, 'Catalogs', 'Products', 'Ext', 'logo.bin');
+    const formDescriptor = path.join(tempRoot, 'Catalogs', 'Products', 'Forms', 'Main.xml');
+    const formXml = path.join(tempRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form.xml');
+    const formModule = path.join(tempRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form', 'Module.bsl');
+    const unrelatedPath = path.join(tempRoot, '.git', 'objects', 'large.dat');
+    try {
+      await writeFile(catalogDescriptor, '<MetaDataObject><Catalog uuid="products" /></MetaDataObject>');
+      await writeFile(logoPath, 'logo');
+      await writeFile(formDescriptor, '<MetaDataObject><Form uuid="main" /></MetaDataObject>');
+      await writeFile(formXml, '<Form/>');
+      await writeFile(formModule, 'Procedure Main()\nEndProcedure');
+      await writeFile(unrelatedPath, 'must not be traversed');
+      await writeFile(path.join(tempRoot, 'Logs', 'viewer.log'), 'must not be traversed');
+
+      const identities = [
+        inventoryIdentity(tempRoot, 'Catalog', 'Catalog.Products', catalogDescriptor, 'products'),
+        inventoryIdentity(tempRoot, 'Form', 'Catalog.Products.Form.Main', formDescriptor, 'main'),
+      ];
+      const mutableFs = fsPromises;
+      const originalReaddir = mutableFs.readdir;
+      const enumerated = new Set<string>();
+      const instrumentedReaddir = (async (...args: Parameters<typeof originalReaddir>) => {
+        if (typeof args[0] === 'string') {enumerated.add(path.resolve(args[0]).toLowerCase());}
+        return Reflect.apply(originalReaddir, mutableFs, args);
+      }) as typeof originalReaddir;
+      Object.defineProperty(mutableFs, 'readdir', { configurable: true, value: instrumentedReaddir });
+      let manifest: Awaited<ReturnType<typeof buildConfigurationFileManifest>>;
+      try {
+        manifest = await buildConfigurationFileManifest(tempRoot, { identities });
+      } finally {
+        Object.defineProperty(mutableFs, 'readdir', { configurable: true, value: originalReaddir });
+      }
+
+      assert.strictEqual(enumerated.has(path.join(tempRoot, '.git').toLowerCase()), false);
+      assert.strictEqual(enumerated.has(path.join(tempRoot, 'Logs').toLowerCase()), false);
+      assert.ok(manifest.entries.some((entry) => entry.filePath === formXml));
+      assert.ok(manifest.entries.some((entry) => entry.filePath === formModule));
+      assert.ok(manifest.subtreeFileCountsByDirectory.get(path.join('Catalogs', 'Products').toLowerCase().replace(/\\/gu, '/'))! >= 4);
+
+      const matchedCatalogId = manifest.objects.find((object) => object.qualifiedName === 'Catalog.Products')!.objectId;
+      const hydrated = await hydrateConfigurationInventoryFromManifest({
+        manifest,
+        matchedOwnerObjectIds: new Set([matchedCatalogId]),
+      });
+      const catalog = hydrated.objects.find((object) => object.qualifiedName === 'Catalog.Products')!;
+      const form = hydrated.objects.find((object) => object.qualifiedName === 'Catalog.Products.Form.Main')!;
+      assert.deepStrictEqual(
+        (hydrated.artifactsByObjectId.get(catalog.objectId) ?? []).map((artifact) => path.basename(artifact.filePath)).sort(),
+        ['Products.xml', 'logo.bin'],
+      );
+      assert.deepStrictEqual(
+        (hydrated.artifactsByObjectId.get(form.objectId) ?? []).map((artifact) => path.basename(artifact.filePath)),
+        ['Main.xml'],
+        'all descriptors remain available while an unmatched Form sidecar is not hydrated',
+      );
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('preserves manifest paths and indexes for an owned descriptor outside the root', async () => {
+    const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-manifest-outside-'));
+    const tempRoot = path.join(fixtureRoot, 'root');
+    const insideDescriptor = path.join(tempRoot, 'Catalogs', 'Products.xml');
+    const sidecarPath = path.join(tempRoot, 'Catalogs', 'Products', 'Ext', 'Logo.bin');
+    const outsideDescriptor = path.join(fixtureRoot, 'outside', 'Catalogs', 'External.xml');
+    try {
+      await writeFile(insideDescriptor, '<MetaDataObject><Catalog uuid="products" /></MetaDataObject>');
+      await writeFile(sidecarPath, 'logo');
+      await writeFile(outsideDescriptor, '<MetaDataObject><Catalog uuid="external" /></MetaDataObject>');
+
+      const manifest = await buildConfigurationFileManifest(tempRoot, {
+        identities: [
+          inventoryIdentity(tempRoot, 'Catalog', 'Catalog.Products', insideDescriptor, 'products'),
+          inventoryIdentity(tempRoot, 'Catalog', 'Catalog.External', outsideDescriptor, 'external'),
+        ],
+      });
+      const insideObject = manifest.objects.find((object) => object.qualifiedName === 'Catalog.Products')!;
+      const outsideObject = manifest.objects.find((object) => object.qualifiedName === 'Catalog.External')!;
+      const outsideRelativePath = path.relative(tempRoot, outsideDescriptor);
+      assert.ok(outsideRelativePath.startsWith(`..${path.sep}`), 'the injected descriptor remains outside the configured root');
+
+      const expectedEntries = [
+        {
+          filePath: path.normalize(insideDescriptor),
+          relativePath: path.relative(tempRoot, insideDescriptor),
+          ownerObjectId: insideObject.objectId,
+          isDescriptor: true,
+          artifactKindHint: 'metadataXml',
+        },
+        {
+          filePath: path.normalize(sidecarPath),
+          relativePath: path.relative(tempRoot, sidecarPath),
+          ownerObjectId: insideObject.objectId,
+          isDescriptor: false,
+          artifactKindHint: 'binaryOrOpaqueFile',
+        },
+        {
+          filePath: path.normalize(outsideDescriptor),
+          relativePath: outsideRelativePath,
+          ownerObjectId: outsideObject.objectId,
+          isDescriptor: true,
+          artifactKindHint: 'metadataXml',
+        },
+      ].sort((left, right) => left.filePath.localeCompare(right.filePath));
+      assert.deepStrictEqual(manifest.entries, expectedEntries);
+
+      const expectedDirectories = [
+        path.join(tempRoot, 'Catalogs', 'Products'),
+        path.join(tempRoot, 'Catalogs', 'Products', 'Ext'),
+      ].map((filePath) => ({
+        filePath: path.normalize(filePath),
+        relativePath: path.relative(tempRoot, filePath),
+        ownerObjectId: insideObject.objectId,
+      })).sort((left, right) => left.relativePath.localeCompare(right.relativePath));
+      assert.deepStrictEqual(manifest.directoriesByOwnerObjectId.get(insideObject.objectId), expectedDirectories);
+      assert.strictEqual(manifest.directoriesByOwnerObjectId.get(outsideObject.objectId), undefined);
+
+      assert.strictEqual(
+        manifest.objectsByDescriptorPath.get(metadataDescriptorPathKey(outsideDescriptor))?.objectId,
+        outsideObject.objectId,
+      );
+      assert.deepStrictEqual(
+        manifest.entriesByOwnerObjectId.get(outsideObject.objectId),
+        [expectedEntries.find((entry) => entry.ownerObjectId === outsideObject.objectId)],
+      );
+      assert.deepStrictEqual(
+        manifest.entriesByRelativePath.get(metadataManifestRelativePathKey(outsideRelativePath)),
+        [expectedEntries.find((entry) => entry.ownerObjectId === outsideObject.objectId)],
+      );
+      assert.ok(manifest.directoryPathsByRelativePath.has(metadataManifestRelativePathKey(path.relative(tempRoot, expectedDirectories[0]!.filePath))));
+      assert.strictEqual(manifest.subtreeFileCountsByDirectory.get('catalogs'), 2);
+      assert.strictEqual(manifest.subtreeFileCountsByDirectory.get(metadataManifestRelativePathKey(path.dirname(outsideRelativePath))), 1);
+      assert.strictEqual(manifest.subtreeDirectoryCountsByDirectory.get('catalogs'), 2);
+      assert.strictEqual(manifest.subtreeDirectoryCountsByDirectory.get('catalogs/products'), 2);
+    } finally {
+      await fs.rm(fixtureRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('preserves nested mixed-case Unicode owners and direct-sidecar paths in the manifest', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-manifest-unicode-paths-'));
+    const parentDescriptor = path.join(tempRoot, 'Catalogs', 'MiXeD', 'Пакеты', 'Пакеты.xml');
+    const directSidecar = path.join(path.dirname(parentDescriptor), 'Ext', 'ObjectModule.bsl');
+    const childDescriptor = path.join(path.dirname(parentDescriptor), 'TabularSections', 'Строки.xml');
+    const childSidecar = path.join(path.dirname(childDescriptor), 'Строки', 'Ext', 'Описание.xml');
+    try {
+      await writeFile(parentDescriptor, '<MetaDataObject><Catalog uuid="package" /></MetaDataObject>');
+      await writeFile(directSidecar, 'Procedure ObjectModule()\nEndProcedure');
+      await writeFile(childDescriptor, '<MetaDataObject><TabularSection uuid="rows" /></MetaDataObject>');
+      await writeFile(childSidecar, '<Description/>');
+
+      const manifest = await buildConfigurationFileManifest(tempRoot, {
+        identities: [
+          inventoryIdentity(tempRoot, 'Catalog', 'Catalog.Пакеты', parentDescriptor, 'package'),
+          inventoryIdentity(tempRoot, 'TabularSection', 'Catalog.Пакеты.TabularSection.Строки', childDescriptor, 'rows'),
+        ],
+      });
+      const parent = manifest.objects.find((object) => object.qualifiedName === 'Catalog.Пакеты')!;
+      const child = manifest.objects.find((object) => object.qualifiedName === 'Catalog.Пакеты.TabularSection.Строки')!;
+      const parentEntries = manifest.entriesByOwnerObjectId.get(parent.objectId) ?? [];
+      const childEntries = manifest.entriesByOwnerObjectId.get(child.objectId) ?? [];
+
+      assert.deepStrictEqual(
+        parentEntries.map((entry) => entry.filePath).sort(),
+        [parentDescriptor, directSidecar].map((filePath) => path.normalize(filePath)).sort(),
+      );
+      assert.deepStrictEqual(
+        childEntries.map((entry) => entry.filePath).sort(),
+        [childDescriptor, childSidecar].map((filePath) => path.normalize(filePath)).sort(),
+      );
+      assert.ok(manifest.directoriesByOwnerObjectId.get(child.objectId)?.some((directory) => directory.filePath === path.dirname(childSidecar)));
+      assert.ok(manifest.entriesByRelativePath.get(path.join('catalogs', 'mixed', 'пакеты', 'tabularsections', 'строки', 'ext', 'описание.xml').replace(/\\/gu, '/'))
+        ?.some((entry) => entry.ownerObjectId === child.objectId));
+      assert.ok(manifest.subtreeFileCountsByDirectory.get('catalogs/mixed/пакеты')! >= 4);
+      assert.ok(manifest.subtreeDirectoryCountsByDirectory.get('catalogs/mixed/пакеты')! > 0);
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('scans overlapping selected object containers once and preserves selected artifact ownership', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-inventory-overlap-'));
+    try {
+      const parentDescriptor = path.join(tempRoot, 'Catalogs', 'Parent', 'Parent.xml');
+      const childDescriptor = path.join(tempRoot, 'Catalogs', 'Parent', 'TabularSections', 'Items.xml');
+      const siblingDescriptor = path.join(tempRoot, 'Catalogs', 'Parent', 'TabularSections', 'Other.xml');
+      const parentBsl = path.join(tempRoot, 'Catalogs', 'Parent', 'Ext', 'ObjectModule.bsl');
+      const childBsl = path.join(tempRoot, 'Catalogs', 'Parent', 'TabularSections', 'Items', 'Ext', 'Module.bsl');
+      const siblingBsl = path.join(tempRoot, 'Catalogs', 'Parent', 'TabularSections', 'Other', 'Ext', 'Module.bsl');
+      await writeFile(parentDescriptor, '<MetaDataObject><Catalog uuid="parent" /></MetaDataObject>');
+      await writeFile(childDescriptor, '<MetaDataObject><TabularSection uuid="items" /></MetaDataObject>');
+      await writeFile(siblingDescriptor, '<MetaDataObject><TabularSection uuid="other" /></MetaDataObject>');
+      await writeFile(parentBsl, 'Procedure Parent()\nEndProcedure');
+      await writeFile(childBsl, 'Procedure Child()\nEndProcedure');
+      await writeFile(siblingBsl, 'Procedure Sibling()\nEndProcedure');
+
+      const identities = [
+        inventoryIdentity(tempRoot, 'Catalog', 'Catalog.Parent', parentDescriptor, 'parent'),
+        inventoryIdentity(tempRoot, 'TabularSection', 'TabularSection.Items', childDescriptor, 'items'),
+        inventoryIdentity(tempRoot, 'TabularSection', 'TabularSection.Other', siblingDescriptor, 'other'),
+      ];
+      const mutableFs = fsPromises;
+      const originalReaddir = mutableFs.readdir;
+      const readdirCounts = new Map<string, number>();
+      let activeReaddirs = 0;
+      let maximumActiveReaddirs = 0;
+      const instrumentedReaddir = (async (...args: Parameters<typeof originalReaddir>) => {
+        const requestedPath = args[0];
+        if (typeof requestedPath === 'string') {
+          const key = path.resolve(requestedPath).toLowerCase();
+          readdirCounts.set(key, (readdirCounts.get(key) ?? 0) + 1);
+        }
+        activeReaddirs += 1;
+        maximumActiveReaddirs = Math.max(maximumActiveReaddirs, activeReaddirs);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          return await Reflect.apply(originalReaddir, mutableFs, args);
+        } finally {
+          activeReaddirs -= 1;
+        }
+      }) as typeof originalReaddir;
+      Object.defineProperty(mutableFs, 'readdir', { configurable: true, value: instrumentedReaddir });
+      let inventory: Awaited<ReturnType<typeof buildConfigurationInventory>>;
+      try {
+        inventory = await buildConfigurationInventory(tempRoot, {
+          identities,
+          includeDescriptorPaths: new Set([parentDescriptor, childDescriptor]),
+        });
+      } finally {
+        Object.defineProperty(mutableFs, 'readdir', { configurable: true, value: originalReaddir });
+      }
+
+      assert.ok([...readdirCounts.values()].every((count) => count === 1), 'every overlapping physical directory should be enumerated once');
+      assert.ok(maximumActiveReaddirs > 1, 'independent directory reads should run concurrently');
+      assert.ok(maximumActiveReaddirs <= 8, 'directory reads must respect the bounded worker pool');
+      const parentKey = path.resolve(path.dirname(parentDescriptor)).toLowerCase();
+      const childSidecarKey = path.resolve(path.dirname(childBsl)).toLowerCase();
+      assert.strictEqual(readdirCounts.get(parentKey), 1);
+      assert.strictEqual(readdirCounts.get(childSidecarKey), 1);
+      const parent = inventory.objects.find((object) => object.qualifiedName === 'Catalog.Parent');
+      const child = inventory.objects.find((object) => object.qualifiedName === 'TabularSection.Items');
+      assert.ok(parent);
+      assert.ok(child);
+      const ownedArtifacts = [...inventory.artifactsByObjectId.entries()].flatMap(([ownerId, artifacts]) =>
+        artifacts.map((artifact) => [ownerId, path.relative(tempRoot, artifact.filePath).replace(/\\/gu, '/')]),
+      );
+      assert.deepStrictEqual(ownedArtifacts.sort((left, right) => String(left[1]).localeCompare(String(right[1]))), [
+        [parent.objectId, 'Catalogs/Parent/Ext/ObjectModule.bsl'],
+        [parent.objectId, 'Catalogs/Parent/Parent.xml'],
+        [child.objectId, 'Catalogs/Parent/TabularSections/Items.xml'],
+        [child.objectId, 'Catalogs/Parent/TabularSections/Items/Ext/Module.bsl'],
+      ].sort((left, right) => String(left[1]).localeCompare(String(right[1]))));
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('cancels selected-directory traversal without scheduling child reads or leaving reads active', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-inventory-cancel-dir-'));
+    try {
+      const descriptorPath = path.join(tempRoot, 'Catalogs', 'Parent', 'Parent.xml');
+      await writeFile(descriptorPath, '<MetaDataObject><Catalog uuid="parent" /></MetaDataObject>');
+      for (let index = 0; index < 20; index += 1) {
+        await writeFile(path.join(tempRoot, 'Catalogs', 'Parent', `Nested${index}`, 'Ext', 'Module.bsl'), 'Procedure Test()\nEndProcedure');
+      }
+      const identity = inventoryIdentity(tempRoot, 'Catalog', 'Catalog.Parent', descriptorPath, 'parent');
+      const mutableFs = fsPromises;
+      const originalReaddir = mutableFs.readdir;
+      let cancelled = false;
+      let reads = 0;
+      let activeReads = 0;
+      const instrumentedReaddir = (async (...args: Parameters<typeof originalReaddir>) => {
+        reads += 1;
+        activeReads += 1;
+        try {
+          const entries = await Reflect.apply(originalReaddir, mutableFs, args);
+          cancelled = true;
+          return entries;
+        } finally {
+          activeReads -= 1;
+        }
+      }) as typeof originalReaddir;
+      Object.defineProperty(mutableFs, 'readdir', { configurable: true, value: instrumentedReaddir });
+      try {
+        await assert.rejects(
+          buildConfigurationInventory(tempRoot, {
+            identities: [identity],
+            includeDescriptorPaths: new Set([descriptorPath]),
+            cancellation: { get isCancellationRequested() { return cancelled; } },
+          }),
+          (error: unknown) => (error as { code?: string }).code === 'CONFIGURATION_COMPARE_CANCELLED',
+        );
+        assert.strictEqual(reads, 1, 'cancellation after the current directory read must prevent queueing its child directories');
+        assert.strictEqual(activeReads, 0, 'the traversal must await the in-flight directory read before rejecting');
+      } finally {
+        Object.defineProperty(mutableFs, 'readdir', { configurable: true, value: originalReaddir });
+      }
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('drains in-flight artifact reads after cancellation and does not start more work', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-inventory-cancel-artifacts-'));
+    try {
+      const descriptorPath = path.join(tempRoot, 'Catalogs', 'Parent', 'Parent.xml');
+      await writeFile(descriptorPath, '<MetaDataObject><Catalog uuid="parent" /></MetaDataObject>');
+      for (let index = 0; index < 8; index += 1) {
+        await writeFile(path.join(tempRoot, 'Catalogs', 'Parent', 'Ext', `Module${index}.bsl`), 'Procedure Test()\nEndProcedure');
+      }
+      const identity = inventoryIdentity(tempRoot, 'Catalog', 'Catalog.Parent', descriptorPath, 'parent');
+      const mutableFs = fsPromises;
+      const originalOpen = mutableFs.open;
+      let cancelled = false;
+      let openCount = 0;
+      let activeOpenCalls = 0;
+      let releaseBarrier: (() => void) | undefined;
+      const barrier = new Promise<void>((resolve) => {releaseBarrier = resolve;});
+      const instrumentedOpen = (async (...args: Parameters<typeof originalOpen>) => {
+        const handle = await Reflect.apply(originalOpen, mutableFs, args);
+        const callIndex = ++openCount;
+        activeOpenCalls += 1;
+        if (callIndex === 3) {
+          cancelled = true;
+          releaseBarrier?.();
+        }
+        await barrier;
+        if (callIndex > 1) {await new Promise((resolve) => setTimeout(resolve, 75));}
+        activeOpenCalls -= 1;
+        return handle;
+      }) as typeof originalOpen;
+      Object.defineProperty(mutableFs, 'open', { configurable: true, value: instrumentedOpen });
+      try {
+        const build = buildConfigurationInventory(tempRoot, {
+          identities: [identity],
+          includeDescriptorPaths: new Set([descriptorPath]),
+          artifactConcurrency: 3,
+          cancellation: { get isCancellationRequested() { return cancelled; } },
+        });
+        await assert.rejects(build, (error: unknown) => (error as { code?: string }).code === 'CONFIGURATION_COMPARE_CANCELLED');
+        const activeAtBuildRejection = activeOpenCalls;
+        const waitForDrain = async (): Promise<void> => {
+          while (activeOpenCalls > 0) {await new Promise((resolve) => setTimeout(resolve, 5));}
+        };
+        await waitForDrain();
+        assert.strictEqual(activeAtBuildRejection, 0, 'the inventory promise must not reject before active artifact opens drain');
+        assert.strictEqual(openCount, 3, 'cancellation must stop scheduling additional artifact reads');
+      } finally {
+        Object.defineProperty(mutableFs, 'open', { configurable: true, value: originalOpen });
+      }
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('preserves full-root ENOENT failures while ignoring a missing selected object container', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-inventory-missing-'));
+    try {
+      const descriptorPath = path.join(tempRoot, 'Catalogs', 'Parent.xml');
+      await writeFile(descriptorPath, '<MetaDataObject><Catalog uuid="parent" /></MetaDataObject>');
+      const identity = inventoryIdentity(tempRoot, 'Catalog', 'Catalog.Parent', descriptorPath, 'parent');
+      const mutableFs = fsPromises;
+      const originalReaddir = mutableFs.readdir;
+      const missingDirectory = path.join(tempRoot, 'Catalogs');
+      const missingError = Object.assign(new Error('simulated directory disappearance'), { code: 'ENOENT' });
+      const instrumentedReaddir = (async (...args: Parameters<typeof originalReaddir>) => {
+        if (typeof args[0] === 'string' && path.resolve(args[0]) === path.resolve(missingDirectory)) {throw missingError;}
+        return Reflect.apply(originalReaddir, mutableFs, args);
+      }) as typeof originalReaddir;
+      Object.defineProperty(mutableFs, 'readdir', { configurable: true, value: instrumentedReaddir });
+      try {
+        await assert.rejects(
+          buildConfigurationInventory(tempRoot, { identities: [identity] }),
+          (error: unknown) => error === missingError,
+        );
+      } finally {
+        Object.defineProperty(mutableFs, 'readdir', { configurable: true, value: originalReaddir });
+      }
+
+      const selected = await buildConfigurationInventory(tempRoot, {
+        identities: [identity],
+        includeDescriptorPaths: new Set([descriptorPath]),
+      });
+      const object = selected.objects[0];
+      assert.ok(object);
+      assert.deepStrictEqual(
+        (selected.artifactsByObjectId.get(object.objectId) ?? []).map((artifact) => artifact.relativePath),
+        [path.relative(tempRoot, descriptorPath)],
+      );
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
   test('indexes metadata descriptor with Ext XML, BSL module and opaque artifacts', async () => {
     const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-inventory-'));
     const catalogRoot = path.join(tempRoot, 'Catalogs', 'Products');
@@ -155,6 +1036,43 @@ interface MetadataFixture {
   uuid: string;
 }
 
+function referenceSubtreePathCounts(
+  items: readonly { readonly relativePath: string }[],
+  includeSelf: boolean,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const segments = metadataManifestRelativePathKey(item.relativePath).split('/').filter(Boolean);
+    const lastExclusive = includeSelf ? segments.length : segments.length - 1;
+    for (let length = lastExclusive; length > 0; length -= 1) {
+      const key = segments.slice(0, length).join('/');
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+function assertReadonlyCountMapMatches(actual: ReadonlyMap<string, number>, expected: ReadonlyMap<string, number>): void {
+  assert.strictEqual(actual.size, expected.size);
+  assert.deepStrictEqual(
+    Array.from(actual),
+    Array.from(expected),
+    'entry values and insertion order should match the Map reference',
+  );
+  assert.deepStrictEqual(Array.from(actual.keys()), Array.from(expected.keys()));
+  assert.deepStrictEqual(Array.from(actual.values()), Array.from(expected.values()));
+  assert.deepStrictEqual(Array.from(actual.entries()), Array.from(expected.entries()));
+
+  const forEachEntries: Array<[string, number]> = [];
+  const thisArg = { marker: true };
+  actual.forEach(function (this: typeof thisArg, value, key, map) {
+    assert.strictEqual(this, thisArg);
+    assert.strictEqual(map, actual, 'forEach receives this view as its third argument');
+    forEachEntries.push([key, value]);
+  }, thisArg);
+  assert.deepStrictEqual(forEachEntries, Array.from(expected.entries()));
+}
+
 function representativeMetadataFixtures(): MetadataFixture[] {
   return [
     {
@@ -225,4 +1143,27 @@ async function writeDescriptor(
 async function writeFile(filePath: string, content: string): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   await fs.writeFile(filePath, content, 'utf-8');
+}
+
+function inventoryIdentity(
+  rootPath: string,
+  metadataType: string,
+  qualifiedName: string,
+  filePath: string,
+  uuid: string,
+): MetadataIdentity {
+  const normalizedPath = path.normalize(filePath);
+  return {
+    sourceId: 'inventory-test',
+    side: 'left',
+    metadataType,
+    qualifiedName,
+    uuid,
+    filePath: normalizedPath,
+    containerPath: path.dirname(normalizedPath),
+    objectPath: path.relative(rootPath, normalizedPath),
+    nameSource: 'fileName',
+    uuidSource: 'xmlAttribute',
+    confidence: 'strong',
+  };
 }

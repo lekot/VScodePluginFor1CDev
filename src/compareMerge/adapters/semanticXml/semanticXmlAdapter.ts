@@ -98,6 +98,9 @@ export interface XmlElementKindInput {
   depth: number;
 }
 
+export type XmlElementIdentityKey = (input: XmlElementKindInput) => string | undefined;
+export type XmlElementDisplayLabel = (input: XmlElementKindInput) => string | undefined;
+
 export interface XmlAdapterProjectionOptions {
   adapterKind: string;
   rootLabel: string;
@@ -107,6 +110,8 @@ export interface XmlAdapterProjectionOptions {
   sourceFilePath?: string;
   semanticKind?: SemanticXmlKind;
   elementKind?: (input: XmlElementKindInput) => string;
+  elementIdentityKey?: XmlElementIdentityKey;
+  elementLabel?: XmlElementDisplayLabel;
   knownComplexElement?: (input: XmlElementKindInput) => boolean;
 }
 
@@ -291,10 +296,35 @@ export function buildXmlAdapterResult(
       label: options.rootLabel,
       kind: options.rootKind,
       status: children.some((child) => child.status !== 'equal') ? 'changed' : 'equal',
+      presentation: xmlOwnerPresentation(input),
       children,
     }],
     candidateFactories: factories,
     diagnostics,
+  };
+}
+
+function xmlOwnerPresentation(input: AdapterCompareInput): CompareTreeNode['presentation'] {
+  const left = input.match.leftIdentity ?? input.match.identity?.left;
+  const right = input.match.rightIdentity ?? input.match.identity?.right;
+  const identities = [left, right].filter((identity): identity is NonNullable<typeof identity> => Boolean(identity));
+  if (identities.length === 0) {return undefined;}
+  const aliases = new Set<string>();
+  for (const identity of identities) {
+    aliases.add(`${identity.metadataType}:name:${identity.qualifiedName}`);
+    if (identity.uuid) {aliases.add(`${identity.metadataType}:uuid:${identity.uuid}`);}
+  }
+  const owner = right ?? left!;
+  return {
+    ownerAliases: [...aliases],
+    metadataType: owner.metadataType,
+    qualifiedName: owner.qualifiedName,
+    identities: identities.map((identity) => ({
+      side: identity.side,
+      qualifiedName: identity.qualifiedName,
+      uuid: identity.uuid,
+      filePath: identity.filePath,
+    })),
   };
 }
 
@@ -309,8 +339,8 @@ function compareChildren(
   context: CompareContext,
   depth: number
 ): CompareTreeNode[] {
-  const leftIndex = indexChildren(leftParent.children, leftParent, context.kind);
-  const rightIndex = indexChildren(rightParent.children, rightParent, context.kind);
+  const leftIndex = indexChildren(leftParent.children, leftParent, context.kind, context.options.elementIdentityKey, depth);
+  const rightIndex = indexChildren(rightParent.children, rightParent, context.kind, context.options.elementIdentityKey, depth);
   const keys = [
     ...rightIndex.ordered.map((item) => item.key),
     ...leftIndex.ordered.map((item) => item.key).filter((key) => !rightIndex.map.has(key)),
@@ -663,7 +693,7 @@ function compareElement(input: {
   }
   return {
     id: input.context.options.nodeIdPrefix + ':element:' + encodeURIComponent(input.location.pointer),
-    label: elementDisplayName(element),
+    label: input.context.options.elementLabel?.({ element, parent: input.parent, depth: input.depth }) ?? elementDisplayName(element),
     kind: elementKind(input.context.options, element, input.parent, input.depth),
     status: children.some((child) => child.status !== 'equal') ? 'changed' : 'equal',
     children,

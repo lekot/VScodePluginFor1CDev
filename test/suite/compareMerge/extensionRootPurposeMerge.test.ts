@@ -8,6 +8,7 @@ import {
   type ConfigurationCompareResult,
 } from '../../../src/compareMerge/configurationCompareService';
 import type { CompareTreeNode } from '../../../src/compareMerge/compareTreeTypes';
+import { elementChildren, parseXmlDocument, textContent } from '../../../src/compareMerge/xml/xmlDom';
 import { createExtensionCompareTempRoot, readUtf8, writeCompareBytes, writeDesignerConfiguration, type ExtensionCompareObjectFixture } from '../../helpers/extensionCompareFixtures';
 import { createMergeMutationTestRuntime } from './mergeMutationTestSupport';
 
@@ -18,6 +19,216 @@ const UUID = {
 } as const;
 
 suite('CFE root purpose semantic merge', () => {
+  test('CFE 2.17 root properties merge through public preview and one registration write', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target');
+      const source = path.join(tempRoot, 'source');
+      const incoming: ExtensionCompareObjectFixture = {
+        type: 'CommonModule', name: 'Ext_NewModule', uuid: UUID.module, belonging: 'Own',
+        propertiesXml: '<Comment>incoming module</Comment>',
+      };
+      await writeDesignerConfiguration(target, { version: '2.17', uuid: UUID.targetRoot, name: 'TargetExtension', purpose: 'Customization', namePrefix: 'Ext_', rootPropertiesXml: '<Comment>  target comment  </Comment><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>target ru</v8:content></v8:item><v8:item><v8:lang>en</v8:lang><v8:content>target en only</v8:content></v8:item></Synonym>' });
+      await writeDesignerConfiguration(source, { version: '2.17', uuid: UUID.sourceRoot, name: 'SourceExtension', purpose: 'Customization', namePrefix: 'Ext_', objects: [incoming], rootPropertiesXml: '<Comment>  source comment  </Comment><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>source ru</v8:content></v8:item></Synonym>' });
+      await addRootNamespaces(target);
+      await addRootNamespaces(source);
+      const before = await readUtf8(target, 'Configuration.xml');
+      const sourceBefore = await readUtf8(source, 'Configuration.xml');
+      const compare = await openCompare(tempRoot, target, source);
+      try {
+        const comment = findNode(compare.result.projection.root, 'Комментарий');
+        const synonym = findNode(compare.result.projection.root, 'Синоним');
+        const module = findNode(compare.result.projection.root, 'CommonModule.Ext_NewModule');
+        assert.ok(comment.mergeable, JSON.stringify(comment.mergeState));
+        const ru = collectNodes(synonym).find((child) => child.label === 'ru' && child.mergeable);
+        assert.ok(ru, JSON.stringify(synonym));
+        const retainedEnglishRows = synonym.children.filter((child) => child.label === 'en');
+        assert.strictEqual(retainedEnglishRows.length, 1, JSON.stringify(synonym));
+        assert.strictEqual(retainedEnglishRows[0]!.leftValue, 'target en only');
+        assert.strictEqual(retainedEnglishRows[0]!.mergeable, false);
+        assert.strictEqual(retainedEnglishRows[0]!.destructive, undefined);
+        assert.strictEqual(retainedEnglishRows[0]!.mergeState?.state, 'readOnly');
+        assert.ok(module.mergeable, JSON.stringify(module.mergeState));
+        const preview = await createPreview(compare.result, [comment.id, ru!.id, module.id]);
+        assert.strictEqual(preview.items.filter((item) => item.previewPath === 'Configuration.xml').length, 1);
+        await execute(compare.result, preview.previewId);
+        const after = await readUtf8(target, 'Configuration.xml');
+        const root = parseXmlDocument(after).root;
+        const configuration = elementChildren(root).find((node) => node.localName === 'Configuration');
+        assert.ok(configuration);
+        const properties = elementChildren(configuration!).find((node) => node.localName === 'Properties');
+        assert.ok(properties);
+        const commentElement = elementChildren(properties!).find((node) => node.localName === 'Comment');
+        assert.equal(textContent(commentElement!), '  source comment  ');
+        const synonymElement = elementChildren(properties!).find((node) => node.localName === 'Synonym');
+        assert.ok(synonymElement);
+        const localStrings = new Map(elementChildren(synonymElement!).map((item) => {
+          const lang = elementChildren(item).find((node) => node.localName === 'lang');
+          const content = elementChildren(item).find((node) => node.localName === 'content');
+          return [textContent(lang!), textContent(content!)] as const;
+        }));
+        assert.equal(localStrings.get('ru'), 'source ru');
+        assert.equal(localStrings.get('en'), 'target en only');
+        const uuid = configuration!.attributes.find((attribute) => attribute.localName === 'uuid');
+        assert.equal(uuid?.value, UUID.targetRoot);
+        const name = elementChildren(properties!).find((node) => node.localName === 'Name');
+        assert.equal(textContent(name!), 'TargetExtension');
+        const childObjects = elementChildren(configuration!).find((node) => node.localName === 'ChildObjects');
+        assert.ok(elementChildren(childObjects!).some((node) => node.localName === 'CommonModule' && textContent(node) === 'Ext_NewModule'));
+        assert.strictEqual(await readUtf8(source, 'Configuration.xml'), sourceBefore);
+        assert.notStrictEqual(after, before);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('keeps a target-only CFE LocalString language once and preserves whitespace content', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target');
+      const source = path.join(tempRoot, 'source');
+      await writeDesignerConfiguration(target, {
+        version: '2.17', uuid: UUID.targetRoot, name: 'TargetExtension', purpose: 'Customization',
+        rootPropertiesXml: '<Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>shared ru</v8:content></v8:item><v8:item><v8:lang>en</v8:lang><v8:content>   </v8:content></v8:item></Synonym>',
+      });
+      await writeDesignerConfiguration(source, {
+        version: '2.17', uuid: UUID.sourceRoot, name: 'SourceExtension', purpose: 'Customization',
+        rootPropertiesXml: '<Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>shared ru</v8:content></v8:item></Synonym>',
+      });
+      await addRootNamespaces(target);
+      await addRootNamespaces(source);
+      const compare = await openCompare(tempRoot, target, source);
+      try {
+        const synonym = findNode(compare.result.projection.root, 'Синоним');
+        const englishRows = synonym.children.filter((child) => child.label === 'en');
+        assert.strictEqual(englishRows.length, 1, JSON.stringify(synonym));
+        const english = englishRows[0]!;
+        assert.strictEqual(english.status, 'leftOnly');
+        assert.strictEqual(english.leftValue, '   ');
+        assert.strictEqual(english.mergeable, false);
+        assert.strictEqual(english.destructive, undefined);
+        assert.strictEqual(english.mergeState?.state, 'readOnly');
+        assert.ok(!compare.result.workspace.listMergeableNodeIds().includes(english.id));
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('adds a source-only CFE LocalString language and treats empty content as an update', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target');
+      const source = path.join(tempRoot, 'source');
+      await writeDesignerConfiguration(target, {
+        version: '2.17', uuid: UUID.targetRoot, name: 'TargetExtension', purpose: 'Customization',
+        rootPropertiesXml: '<Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>target ru</v8:content></v8:item><v8:item><v8:lang>en</v8:lang><v8:content>   </v8:content></v8:item></Synonym>',
+      });
+      await writeDesignerConfiguration(source, {
+        version: '2.17', uuid: UUID.sourceRoot, name: 'SourceExtension', purpose: 'Customization',
+        rootPropertiesXml: '<Synonym><v8:item><v8:lang>ru</v8:lang><v8:content></v8:content></v8:item><v8:item><v8:lang>de</v8:lang><v8:content>source de</v8:content></v8:item></Synonym>',
+      });
+      await addRootNamespaces(target);
+      await addRootNamespaces(source);
+      const compare = await openCompare(tempRoot, target, source);
+      try {
+        const synonym = findNode(compare.result.projection.root, 'Синоним');
+        const englishRows = synonym.children.filter((child) => child.label === 'en');
+        assert.strictEqual(englishRows.length, 1, JSON.stringify(synonym));
+        assert.strictEqual(englishRows[0]!.leftValue, '   ');
+        assert.strictEqual(englishRows[0]!.mergeable, false);
+        assert.strictEqual(englishRows[0]!.destructive, undefined);
+
+        const russian = collectNodes(synonym).find((child) => child.label === 'ru' && child.mergeable);
+        const germanRows = synonym.children.filter((child) => child.label === 'de');
+        assert.ok(russian, JSON.stringify(synonym));
+        assert.strictEqual(russian.status, 'changed');
+        assert.strictEqual(germanRows.length, 1, JSON.stringify(synonym));
+        assert.strictEqual(germanRows[0]!.status, 'rightOnly');
+        assert.strictEqual(germanRows[0]!.mergeable, true);
+        assert.strictEqual(germanRows[0]!.destructive, undefined);
+
+        const preview = await createPreview(compare.result, [russian.id, germanRows[0]!.id]);
+        assert.strictEqual(preview.items.filter((item) => item.previewPath === 'Configuration.xml').length, 1);
+        await execute(compare.result, preview.previewId);
+
+        const root = parseXmlDocument(await readUtf8(target, 'Configuration.xml')).root;
+        const configuration = elementChildren(root).find((node) => node.localName === 'Configuration');
+        assert.ok(configuration);
+        const properties = elementChildren(configuration!).find((node) => node.localName === 'Properties');
+        assert.ok(properties);
+        const synonymElement = elementChildren(properties!).find((node) => node.localName === 'Synonym');
+        assert.ok(synonymElement);
+        const localStrings = new Map(elementChildren(synonymElement!).map((item) => {
+          const lang = elementChildren(item).find((node) => node.localName === 'lang');
+          const content = elementChildren(item).find((node) => node.localName === 'content');
+          return [textContent(lang!), textContent(content!)] as const;
+        }));
+        assert.strictEqual(localStrings.size, 3);
+        assert.strictEqual(localStrings.get('ru'), '');
+        assert.strictEqual(localStrings.get('en'), '   ');
+        assert.strictEqual(localStrings.get('de'), 'source de');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('blocks CFE 2.17 root-property projection when its CF 2.20 base is globally incompatible', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target');
+      const source = path.join(tempRoot, 'source');
+      const base = path.join(tempRoot, 'base');
+      await writeDesignerConfiguration(target, { version: '2.17', uuid: UUID.targetRoot, name: 'TargetExtension', purpose: 'Customization', rootPropertiesXml: '<Comment>target</Comment>' });
+      await writeDesignerConfiguration(source, { version: '2.17', uuid: UUID.sourceRoot, name: 'SourceExtension', purpose: 'Customization', rootPropertiesXml: '<Comment>source</Comment>' });
+      await writeDesignerConfiguration(base, { version: '2.20', uuid: UUID.targetRoot, name: 'BaseConfiguration' });
+      await addRootNamespaces(target);
+      await addRootNamespaces(source);
+      await addRootNamespaces(base);
+      const compare = await openCompare(tempRoot, target, source, { left: base });
+      try {
+        const comment = findNode(compare.result.projection.root, 'Комментарий');
+        assert.strictEqual(comment.mergeable, false, JSON.stringify(comment.mergeState));
+        assert.ok(compare.result.session.state.messages.some((message) => message.suggestedAction === 'Версия явного base root для стороны left не совпадает с версией CFE.'), JSON.stringify(compare.result.session.state.messages));
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('keeps CFE root properties read-only for invalid ownership and namespace', async () => {
+    await withTempRoot(async (tempRoot) => {
+      for (const variant of ['Owned', 'Unknown'] as const) {
+        const target = path.join(tempRoot, variant.toLowerCase());
+        const source = path.join(tempRoot, variant.toLowerCase() + '-source');
+        await writeDesignerConfiguration(target, { version: '2.17', uuid: UUID.targetRoot, name: 'TargetExtension', purpose: 'Customization', rootObjectBelonging: variant, rootPropertiesXml: '<Comment>target</Comment>' });
+        await writeDesignerConfiguration(source, { version: '2.17', uuid: UUID.sourceRoot, name: 'SourceExtension', purpose: 'Customization', rootPropertiesXml: '<Comment>source</Comment>' });
+        await addRootNamespaces(target);
+        await addRootNamespaces(source);
+        const compare = await openCompare(tempRoot, target, source);
+        try {
+          const nodes = collectNodes(compare.result.projection.root);
+          assert.ok(nodes.every((node) => !node.mergeable), JSON.stringify(nodes));
+          const blocked = await compare.result.workspace.createPreviewForNodeIds(['configurationRootProperties:unknown']);
+          assert.strictEqual(blocked.ok, false, JSON.stringify(blocked));
+        } finally {
+          await compare.dispose();
+        }
+      }
+      const target = path.join(tempRoot, 'bad-namespace-target');
+      const source = path.join(tempRoot, 'bad-namespace-source');
+      await writeDesignerConfiguration(target, { version: '2.17', uuid: UUID.targetRoot, name: 'TargetExtension', purpose: 'Customization', rootPropertiesXml: '<Comment>target</Comment>' });
+      await writeDesignerConfiguration(source, { version: '2.17', uuid: UUID.sourceRoot, name: 'SourceExtension', purpose: 'Customization', rootPropertiesXml: '<Comment>source</Comment>' });
+      const compare = await openCompare(tempRoot, target, source);
+      try {
+        const nodes = collectNodes(compare.result.projection.root);
+        assert.ok(nodes.every((node) => !node.mergeable), JSON.stringify(nodes));
+        const blocked = await compare.result.workspace.createPreviewForNodeIds(['configurationRootProperties:unknown']);
+        assert.strictEqual(blocked.ok, false, JSON.stringify(blocked));
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
   test('selects ConfigurationExtensionPurpose alone and preserves every other target root property', async () => {
     await withTempRoot(async (tempRoot) => {
       const target = path.join(tempRoot, 'target');
@@ -186,13 +397,14 @@ interface OpenCompareHandle {
   dispose(): Promise<void>;
 }
 
-async function openCompare(tempRoot: string, leftRootPath: string, rightRootPath: string): Promise<OpenCompareHandle> {
+async function openCompare(tempRoot: string, leftRootPath: string, rightRootPath: string, extensionBaseRoots?: { readonly left?: string; readonly right?: string }): Promise<OpenCompareHandle> {
   const runtime = await createMergeMutationTestRuntime(leftRootPath);
   try {
     const input: ConfigurationCompareInput = {
       leftRootPath,
       rightRootPath,
       backupRootPath: path.join(tempRoot, 'backups'),
+      extensionBaseRoots,
       mutationEngine: runtime.engine,
       configurationId: runtime.configurationId,
     };
@@ -210,6 +422,15 @@ async function openCompare(tempRoot: string, leftRootPath: string, rightRootPath
   }
 }
 
+async function addRootNamespaces(rootPath: string): Promise<void> {
+  const filePath = path.join(rootPath, 'Configuration.xml');
+  const source = await readUtf8(rootPath, 'Configuration.xml');
+  await fs.writeFile(filePath, source.replace(
+    '<MetaDataObject ',
+    '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ',
+  ), 'utf8');
+}
+
 async function createPreview(result: ConfigurationCompareResult, nodeIds: readonly string[]) {
   const created = await result.workspace.createPreviewForNodeIds(nodeIds);
   if (!created.ok) {throw new Error(`Preview failed: ${JSON.stringify(created.diagnostics)}`);}
@@ -225,7 +446,7 @@ async function execute(result: ConfigurationCompareResult, previewId: string): P
 
 function findNode(root: CompareTreeNode, label: string): CompareTreeNode {
   const matches = [root, ...root.children.flatMap(collectNodes)].filter((node) => node.label === label);
-  assert.strictEqual(matches.length, 1, `Expected one node ${label}, found ${matches.length}`);
+  assert.strictEqual(matches.length, 1, `Expected one node ${label}, found ${matches.length}; nodes=${JSON.stringify(collectNodes(root).slice(0, 40).map((node) => ({ label: node.label, mergeable: node.mergeable, state: node.mergeState?.state, reason: node.mergeState?.reason })))}`);
   return matches[0]!;
 }
 

@@ -19,6 +19,23 @@ suite('XmlParser', () => {
     assert.ok(result.root);
   });
 
+  test('preserves CFE root property text when round-tripping a detached root wrapper', () => {
+    const xml = '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.17"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Extension</Name><ObjectBelonging>Adopted</ObjectBelonging><Comment>  Vendor &amp; product  </Comment><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>  Русский &amp; текcт  </v8:content></v8:item><v8:item><v8:lang>en</v8:lang><v8:content><![CDATA[  English text  ]]></v8:content></v8:item></Synonym><Vendor>   </Vendor></Properties><ChildObjects/></Configuration></MetaDataObject>';
+    const serialized = XmlParser.objectToXml(XmlParser.parseStringPreservingText(xml));
+
+    assert.match(serialized, /<Comment>  Vendor &amp; product  <\/Comment>/u);
+    assert.match(serialized, /<v8:content>  Русский &amp; текcт  <\/v8:content>/u);
+    assert.match(serialized, /<v8:content>  English text  <\/v8:content>/u);
+    assert.match(serialized, /<Vendor>   <\/Vendor>/u);
+  });
+
+  test('keeps the existing parseString trimming behavior', () => {
+    const parsed = XmlParser.parseString('<root><value>  text  </value><blank>   </blank></root>');
+    const root = parsed.root as Record<string, unknown>;
+    assert.strictEqual(root.value, 'text');
+    assert.strictEqual(root.blank, '');
+  });
+
   test('should throw error for non-existent file', () => {
     const xmlPath = path.join(__dirname, '../fixtures/non-existent.xml');
 

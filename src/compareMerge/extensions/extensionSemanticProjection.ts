@@ -15,13 +15,15 @@ import { captureMergePath } from '../merge/mergeSnapshot';
 import { replaceRootUuid } from './extensionXmlOverlay';
 import type { ExtensionIndexedObject, ExtensionMetadataIndex } from './extensionMetadataIndex';
 import type { ExtensionSemanticSelection, ExtensionTransferRow } from './extensionTransfer';
-import { projectExtensionRootPurpose } from './extensionRootPurpose';
 import { indexExtensionLinkedDesignerPackages, linkedPackageForRegistrationNode, type ExtensionLinkedDesignerPackage } from './extensionLinkedDesignerPackages';
-import { collectExtensionEventDependencies, projectExtensionFormEventHandlers, type ExtensionLinkedRoutineSelection } from './extensionLinkedDesignerBsl';
+import type { ExtensionLinkedRoutineSelection } from './extensionLinkedDesignerBsl';
+import { appendPairedExtensionSidecars } from './extensionPairedSidecarProjection';
 import { appendExtensionFormProjectionNodes } from './extensionAdoptedFormProjection';
+import { prepareExtensionOwnParentForms } from './extensionOwnParentFormBslHost';
+import { normalizeOwnFormPath } from './extensionOwnFormCapture';
 import { bindExtensionLinkedTemplateTransition, captureExtensionLinkedTemplateTransitions } from './extensionLinkedTemplateTransitions';
 import {
-  createExtensionAdoptedUuidSnapshot,
+  createExtensionAdoptedUuidSnapshotProvider,
   prepareExtensionAdoptedSemanticRow,
   type ExtensionAdoptedPreparedArtifact,
 } from './extensionAdoptedSemanticHost';
@@ -51,13 +53,21 @@ import {
   projectAdoptedTemplateCompareResult,
 } from './extensionAdoptedTemplateProjectionBinder';
 import { toExtensionSemanticInventory } from './extensionSemanticInventory';
+import { extensionSemanticRowNode } from './extensionSemanticRowProjection';
+import { projectExtensionStandardBslModules } from './extensionBslModules';
+import { createExtensionBslBaseOwnerLookupContext } from './extensionBslBaseOwnerLookup';
+import { appendExtensionBslProjection, createExtensionBslProjectionCollection } from './extensionBslProjectionCollector';
+import type { ExtensionBslModuleSnapshot, ExtensionBslProjection, ExtensionBslWholeModuleSelection } from './extensionBslModuleTypes';
+
+import type { ConfigurationRootPropertiesHostContext } from '../configurationRootPropertiesTypes';
+import { projectExtensionRootContexts } from './extensionRootProjectionContext';
 
 export { pairedXmlSidecars };
-
 export interface ExtensionSemanticProjectionInput {
   readonly target: ExtensionMetadataIndex;
   readonly incoming: ExtensionMetadataIndex;
   readonly rows: readonly ExtensionTransferRow[];
+  readonly targetBase?: ExtensionMetadataIndex;
   readonly session: CompareSession;
   readonly leftSnapshotId: string;
   readonly rightSnapshotId: string;
@@ -71,13 +81,18 @@ export interface ExtensionSemanticProjection {
   readonly mergeableNodeIds: readonly string[];
   readonly selections: ReadonlyMap<string, ExtensionSemanticSelection>;
   readonly rootPurposeSelection?: import('./extensionTransfer').ExtensionRootPurposeSelection;
+  readonly rootPropertiesNode?: CompareTreeNode;
+  readonly rootProperties?: ConfigurationRootPropertiesHostContext;
   readonly diagnostics: readonly CompareMessage[];
   readonly linkedDesignerPackages: ReadonlyMap<string, ExtensionLinkedDesignerPackage>;
   readonly linkedRoutineSelections: ReadonlyMap<string, ExtensionLinkedRoutineSelection>;
   readonly linkedFormModules: readonly LinkedFormModuleSnapshot[];
+  readonly extensionBslRoutineSelections: ReadonlyMap<string, ExtensionLinkedRoutineSelection>;
+  readonly extensionBslModuleSelections: ReadonlyMap<string, ExtensionBslWholeModuleSelection>;
+  readonly extensionBslModuleSnapshots: readonly ExtensionBslModuleSnapshot[];
+  readonly extensionBslComparisons: ReadonlyMap<string, import('../bsl/bslModuleComparison').BslModuleComparisonReference>;
   readonly linkedEventDependencies: ReadonlyMap<string, LinkedEventDependency>;
 }
-
 const XML_FILES = [
   { kind: 'formXml' as const, fileName: 'form.xml', adapter: formXmlAdapter, label: 'Форма' },
   { kind: 'predefinedXml' as const, fileName: 'predefined.xml', adapter: predefinedXmlAdapter, label: 'Предопределённые данные' },
@@ -98,12 +113,14 @@ export async function projectExtensionSemanticNodes(
   const linkedRoutineSelections = new Map<string, ExtensionLinkedRoutineSelection>();
   const linkedFormModules: LinkedFormModuleSnapshot[] = [];
   const linkedEventDependencies = new Map<string, LinkedEventDependency>();
-  const adoptedUuidSnapshot = await createExtensionAdoptedUuidSnapshot({ targetRoot: input.target, incomingRoot: input.incoming });
+  const extensionBslProjection = createExtensionBslProjectionCollection();
+  const extensionBslBaseOwnerLookup = createExtensionBslBaseOwnerLookupContext();
+  const adoptedUuidSnapshotProvider = createExtensionAdoptedUuidSnapshotProvider({ targetRoot: input.target, incomingRoot: input.incoming });
 
   for (const row of input.rows) {
     throwIfCompareCancelled(input.cancellation);
     if (!row.target || !row.incoming || !row.target.descriptorRelativePath || !row.incoming.descriptorRelativePath) {
-      nodes.push(rowNode(row, []));
+      nodes.push(extensionSemanticRowNode(row, []));
       continue;
     }
     const linkedIndex = await indexExtensionLinkedDesignerPackages({
@@ -116,7 +133,7 @@ export async function projectExtensionSemanticNodes(
       row,
       targetRoot: input.target,
       incomingRoot: input.incoming,
-      uuidSnapshot: adoptedUuidSnapshot,
+      uuidSnapshot: adoptedUuidSnapshotProvider,
       linkedPackages: linkedIndex.packages,
     });
     const hasAdoptedProjection = adoptedPreparation.applicable;
@@ -165,6 +182,11 @@ export async function projectExtensionSemanticNodes(
       : ordinaryReadonlyReason === undefined;
     const readonlyReason = hasAdoptedProjection ? adoptedReadonlyReason : ordinaryReadonlyReason;
     const childNodes: CompareTreeNode[] = [];
+    const standardBsl: ExtensionBslProjection = await projectExtensionStandardBslModules({
+      row, targetRoot: input.target, incomingRoot: input.incoming, rightSnapshotId: input.rightSnapshotId,
+      baseOwnerLookup: extensionBslBaseOwnerLookup,
+    });
+    childNodes.push(...appendExtensionBslProjection(extensionBslProjection, standardBsl, diagnostics));
     diagnostics.push(...linkedIndex.diagnostics.filter((diagnostic) =>
       !hasAdoptedProjection || !isUnscopedAdoptedTemplatePackageDiagnostic(diagnostic, row.id),
     ));
@@ -236,81 +258,58 @@ export async function projectExtensionSemanticNodes(
     }
 
     const paired = pairedXmlSidecars(row.target, row.incoming);
+    const ownParentForms = hasAdoptedProjection ? [] : (await prepareExtensionOwnParentForms({ row, targetRoot: input.target, incomingRoot: input.incoming })).matchedForms;
+    const ownParentPaths = new Set(ownParentForms.map((form) => normalizeOwnFormPath(form.recipe.targetRelativePath)));
     const adoptedRights = hasAdoptedProjection ? adoptedPreparation.rights : undefined;
     const adoptedRoleRights = !hasAdoptedProjection && hasAdoptedRoleIdentity(row)
       ? adoptedRoleRightsBlockers(row)
       : [];
     childNodes.push(...adoptedRoleRights.map((blocker) => adoptedRoleRightsNode(row, blocker)));
-    for (const duplicatePath of hasAdoptedProjection ? [] : paired.duplicatePaths) {
-      diagnostics.push({
-        severity: 'error', code: 'EXTENSION_SEMANTIC_PATH_AMBIGUOUS', phase: 'compare',
-        sourceId: row.incoming.sourceId, path: duplicatePath, nodeId: row.id, blocking: true,
-        suggestedAction: 'Несколько XML sidecar-файлов имеют один и тот же нормализованный относительный путь; семантическое сопоставление этого пути пропущено.',
-      });
-    }
-    for (const pair of paired.pairs.filter((candidate) => !(hasAdoptedProjection && (candidate.kind === 'formXml' || candidate.kind === 'roleRightsXml'))
-      && !(adoptedRoleRights.length > 0 && candidate.kind === 'roleRightsXml'))) {
-      throwIfCompareCancelled(input.cancellation);
-      const definition = XML_FILES.find((candidate) => candidate.kind === pair.kind)!;
-      const [targetFormXml, sourceFormXml] = pair.kind === 'formXml'
-        ? await Promise.all([
-          capturedSidecar(input.target, pair.target),
-          capturedSidecar(input.incoming, pair.source),
-        ])
-        : [undefined, undefined];
-      if (pair.kind === 'formXml' && (!targetFormXml || !sourceFormXml)) {
-        diagnostics.push(semanticReadDiagnostic(row, pair.relativePath));
-      }
-      const eventProjection = pair.kind === 'formXml' && targetFormXml && sourceFormXml
-        ? await projectExtensionFormEventHandlers({
+    await appendPairedExtensionSidecars({
+      row, targetRoot: input.target, incomingRoot: input.incoming, paired, ownParentPaths,
+      hasAdoptedProjection, hasAdoptedRoleRights: adoptedRoleRights.length > 0,
+      cancellation: input.cancellation, rightSnapshotId: input.rightSnapshotId, readSidecar: capturedSidecar, readDiagnostic: semanticReadDiagnostic,
+      childNodes, diagnostics, linkedRoutineSelections, linkedFormModules, linkedEventDependencies,
+      compare: (pair, events) => {
+        const definition = XML_FILES.find((candidate) => candidate.kind === pair.kind)!;
+        return compareArtifact({
+          input,
+          targetInventory,
+          incomingInventory,
+          targetObject: row.target!,
+          incomingObject: row.incoming!,
+          kind: pair.kind,
+          targetRelativePath: pair.target.relativePath,
+          sourceRelativePath: pair.source.relativePath,
+          targetHash: pair.target.hash,
+          sourceHash: pair.source.hash,
+          adapter: definition.adapter,
+          label: `${definition.label}: ${path.posix.dirname(pair.relativePath)}`,
           row,
-          targetRoot: input.target,
-          incomingRoot: input.incoming,
-          targetOwner: row.target,
-          incomingOwner: row.incoming,
-          targetFormPath: pair.target.relativePath,
-          sourceFormPath: pair.source.relativePath,
-          targetFormXml,
-          sourceFormXml,
-          rightSnapshotId: input.rightSnapshotId,
-        })
-        : undefined;
-      if (eventProjection) {
-        diagnostics.push(...eventProjection.diagnostics);
-        eventProjection.routineSelections.forEach((selection, id) => linkedRoutineSelections.set(id, selection));
-        if (eventProjection.module) {linkedFormModules.push(eventProjection.module);}
-      }
-      const node = await compareArtifact({
-        input,
-        targetInventory,
-        incomingInventory,
-        targetObject: row.target,
-        incomingObject: row.incoming,
-        kind: pair.kind,
-        targetRelativePath: pair.target.relativePath,
-        sourceRelativePath: pair.source.relativePath,
-        targetHash: pair.target.hash,
-        sourceHash: pair.source.hash,
-        adapter: definition.adapter,
-        label: `${definition.label}: ${path.posix.dirname(pair.relativePath)}`,
-        row,
-        allowed,
-        readonlyReason,
-        ...(eventProjection ? { linkedDesignerContext: { registrations: [], defaultObjectForms: [], formEventHandlers: eventProjection.context } } : {}),
-        selections,
-        diagnostics,
+          allowed,
+          readonlyReason,
+          ...(events ? { linkedDesignerContext: { registrations: [], defaultObjectForms: [], formEventHandlers: events.context } } : {}),
+          selections,
+          diagnostics,
+          });
+      },
+    });
+    if (ownParentForms.length) {
+      await appendExtensionFormProjectionNodes({
+        row, targetRoot: input.target, incomingRoot: input.incoming, rightSnapshotId: input.rightSnapshotId, cancellation: input.cancellation,
+        forms: ownParentForms.map((form) => ({ payload: form, pairedOwnParentForm: form.recipe,
+          targetRelativePath: form.recipe.targetRelativePath, sourceRelativePath: form.recipe.sourceRelativePath,
+          targetHash: form.recipe.targetHash, sourceHash: form.recipe.sourceHash, targetXml: form.targetXml, sourceXml: form.sourceXml })),
+        compare: ({ payload: form }, events) => compareArtifact({
+          input, targetInventory, incomingInventory, targetObject: row.target!, incomingObject: row.incoming!,
+          kind: 'formXml', targetRelativePath: form.recipe.targetRelativePath, sourceRelativePath: form.recipe.sourceRelativePath,
+          targetHash: form.recipe.targetHash, sourceHash: form.recipe.sourceHash, adapter: formXmlAdapter,
+          label: `Форма: ${form.recipe.targetIdentity.name}`, row, allowed, readonlyReason,
+          linkedDesignerContext: { registrations: [], defaultObjectForms: [], formEventHandlers: events.context },
+          dependencyWitnesses: form.recipe.requiredWitnesses, ownParentForm: form.recipe, selections, diagnostics,
+        }),
+        childNodes, diagnostics, linkedRoutineSelections, linkedFormModules, linkedEventDependencies,
       });
-      throwIfCompareCancelled(input.cancellation);
-      if (node) {childNodes.push(node);}
-      if (node && eventProjection?.module) {
-        collectExtensionEventDependencies({
-          nodes: node.children,
-          capabilities: eventProjection.context,
-          module: eventProjection.module,
-          output: linkedEventDependencies,
-        });
-      }
-      if (eventProjection) {childNodes.push(...eventProjection.routineNodes);}
     }
     if (adoptedRights) {
       childNodes.push(...await appendAdoptedRightsProjectionNodes({
@@ -434,7 +433,7 @@ export async function projectExtensionSemanticNodes(
         rightSnapshotId: input.rightSnapshotId,
         cancellation: input.cancellation,
         forms: (adoptedPreparation.ownForms?.matchedForms ?? []).map((ownForm) => ({
-          payload: ownForm,
+          payload: ownForm, pairedOwnForm: allowed ? ownForm.recipe : undefined,
           targetRelativePath: ownForm.recipe.targetRelativePath,
           sourceRelativePath: ownForm.recipe.sourceRelativePath,
           targetHash: ownForm.recipe.targetHash,
@@ -455,39 +454,45 @@ export async function projectExtensionSemanticNodes(
         childNodes, diagnostics, linkedRoutineSelections, linkedFormModules, linkedEventDependencies,
       });
     }
-    nodes.push(rowNode(row, childNodes));
+    nodes.push(extensionSemanticRowNode(row, childNodes));
     if (row.mergeable) {mergeableNodeIds.push(row.id);}
     if (allowed) {
       for (const child of childNodes) {
         mergeableNodeIds.push(...collectMergeableIds(child));
       }
     }
+    for (const id of standardBsl.mergeableNodeIds) {
+      if (!mergeableNodeIds.includes(id)) {mergeableNodeIds.push(id);}
+    }
   }
 
-  const rootPurpose = await projectExtensionRootPurpose({
-    target: input.target,
-    incoming: input.incoming,
-    session: input.session,
-    globalBlockReason: input.globalBlockReason,
-    cancellation: input.cancellation,
-  });
+  const { rootPurpose, rootProperties: rootPropertiesProjection } = await projectExtensionRootContexts(input);
   throwIfCompareCancelled(input.cancellation);
   diagnostics.push(...rootPurpose.diagnostics);
   if (rootPurpose.node?.mergeable) {mergeableNodeIds.push(rootPurpose.node.id);}
+  diagnostics.push(...rootPropertiesProjection.diagnostics);
+  const rootProperties = rootPropertiesProjection.host;
+  const rootPropertiesNode = rootPropertiesProjection.node;
+  if (rootProperties) {mergeableNodeIds.push(...rootProperties.selectionsByNodeId.keys());}
   return {
     nodes,
     ...(rootPurpose.node ? { rootPurposeNode: rootPurpose.node } : {}),
     mergeableNodeIds,
     selections,
     ...(rootPurpose.selection ? { rootPurposeSelection: rootPurpose.selection } : {}),
+    ...(rootPropertiesNode ? { rootPropertiesNode } : {}),
+    ...(rootProperties ? { rootProperties } : {}),
     diagnostics,
     linkedDesignerPackages,
     linkedRoutineSelections,
     linkedFormModules,
+    extensionBslRoutineSelections: extensionBslProjection.routineSelections,
+    extensionBslModuleSelections: extensionBslProjection.moduleSelections,
+    extensionBslModuleSnapshots: extensionBslProjection.moduleSnapshots,
+    extensionBslComparisons: extensionBslProjection.comparisons,
     linkedEventDependencies,
   };
 }
-
 async function capturedSidecar(
   root: ExtensionMetadataIndex,
   file: ExtensionIndexedObject['sidecarFiles'][number],
@@ -521,6 +526,7 @@ async function compareArtifact(input: {
   adoptedTemplateArtifact?: import('./extensionAdoptedTemplateHost').ExtensionAdoptedPreparedTemplateArtifact;
   preparedRights?: import('./extensionAdoptedRightsHost').ExtensionAdoptedPreparedRightsArtifact;
   adoptedOwnForm?: import('./extensionAdoptedOwnFormHost').CapturedAdoptedOwnFormSelection;
+  ownParentForm?: import('./extensionOwnParentFormBslHost').CapturedOwnParentFormSelection;
   dependencyWitnesses?: readonly import('../merge/mergePreview').MergeFileWitness[];
   selections: Map<string, ExtensionSemanticSelection>;
   diagnostics: CompareMessage[];
@@ -681,6 +687,7 @@ async function compareArtifact(input: {
       ...(descriptorArtifact ? { adoptedArtifact: descriptorArtifact } : {}),
       ...(input.preparedRights ? { preparedRights: input.preparedRights } : {}),
       ...(input.adoptedOwnForm ? { adoptedOwnForm: input.adoptedOwnForm } : {}),
+      ...(input.ownParentForm ? { ownParentForm: input.ownParentForm } : {}),
       ...(input.dependencyWitnesses ? { dependencyWitnesses: input.dependencyWitnesses } : {}),
       ...(adoptedIssueMap ? { adoptedIssueMap } : {}),
     }),
@@ -721,6 +728,7 @@ function projectAdapterNode(input: {
   adoptedArtifact?: ExtensionAdoptedPreparedArtifact;
   preparedRights?: import('./extensionAdoptedRightsHost').ExtensionAdoptedPreparedRightsArtifact;
   adoptedOwnForm?: import('./extensionAdoptedOwnFormHost').CapturedAdoptedOwnFormSelection;
+  ownParentForm?: import('./extensionOwnParentFormBslHost').CapturedOwnParentFormSelection;
   dependencyWitnesses?: readonly import('../merge/mergePreview').MergeFileWitness[];
   adoptedIssueMap?: AdoptedIssueNodeMap;
 }): CompareTreeNode {
@@ -771,6 +779,7 @@ function projectAdapterNode(input: {
       ...(input.preparedRights ? { adoptedRights: input.preparedRights.recipe } : {}),
       ...(rightsScope?.references.length ? { requiredCfeDeclarationReferences: rightsScope.references } : {}),
       ...(input.adoptedOwnForm ? { adoptedOwnForm: input.adoptedOwnForm } : {}),
+      ...(input.ownParentForm ? { ownParentForm: input.ownParentForm } : {}),
     });
   }
   const children = node.children.map((child) => projectAdapterNode({ ...input, node: child }));
@@ -850,23 +859,6 @@ function adoptedIssuesOnlyNode(
     conflict: { kind: 'unsupported', blocking: true, message: firstReason },
     mergeState: { state: 'blocked', reason: firstReason, targetFilePath: relativePath },
     children: issues.map((issue) => adoptedProjectionIssueNode(row, kind, relativePath, issue)),
-  };
-}
-
-function rowNode(row: ExtensionTransferRow, children: readonly CompareTreeNode[]): CompareTreeNode {
-  return {
-    id: row.id,
-    label: row.qualifiedName,
-    kind: 'extensionMetadataObject',
-    status: row.status,
-    leftValue: row.target?.descriptorRelativePath,
-    rightValue: row.incoming?.descriptorRelativePath,
-    mergeable: row.mergeable,
-    ...(row.reason ? { conflict: { kind: 'unsupported' as const, message: row.reason, blocking: true } } : {}),
-    mergeState: row.mergeable
-      ? { state: 'ready', targetFilePath: row.target?.descriptorRelativePath ?? row.incoming?.descriptorRelativePath }
-      : { state: 'blocked', reason: row.reason ?? 'Объект не отличается или перенос не предусмотрен.' },
-    children: [...children],
   };
 }
 

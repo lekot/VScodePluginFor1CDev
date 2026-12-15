@@ -1,25 +1,38 @@
 import { scanBslInterceptorBlocks } from '../../extensionSupport/cfeProject/bslInterceptorScanner';
 
 const SUPPORTED_DECORATORS = new Set(['перед', 'после', 'вместо', 'before', 'after', 'instead']);
-const UNSUPPORTED_DECORATORS = new Set(['изменениеиконтроль', 'changeandvalidate']);
+const PROOF_REQUIRED_DECORATORS = new Set(['изменениеиконтроль', 'changeandvalidate']);
 const BSL_IDENTIFIER = '[\\p{L}_][\\p{L}\\p{N}_]*';
+const BSL_LINE_BREAK = /\r\n|\r|\n/u;
+const DECORATOR_LINE = new RegExp(`^&\\s*(${BSL_IDENTIFIER})`, 'u');
+const PROOF_DECORATOR_LINE = new RegExp(`^\\s*&\\s*(${BSL_IDENTIFIER})(?=\\s|\\(|$)`, 'u');
+const ENGLISH_DECORATOR_LINE = new RegExp(`^&\\s*(${BSL_IDENTIFIER})\\s*\\(\\s*"(${BSL_IDENTIFIER})"\\s*\\)\\s*(?://.*)?$`, 'iu');
+
+/** Lexical-only C&V presence gate for exact whole-file module copies. */
+export function hasChangeAndValidateDecorator(content: Buffer): boolean {
+  const codeLines = stripBslStringsAndComments(content.toString('utf8')).split(BSL_LINE_BREAK);
+  return codeLines.some((line) => {
+    const match = PROOF_DECORATOR_LINE.exec(line.replace(/^\uFEFF/u, ''));
+    return Boolean(match && PROOF_REQUIRED_DECORATORS.has(match[1]!.toLocaleLowerCase()));
+  });
+}
 
 /** Returns a reason when a selected module contains an unsupported or ambiguous intercept. */
 export function unsupportedExtensionInterceptReason(content: Buffer): string | undefined {
   const source = content.toString('utf8').replace(/^\uFEFF/u, '');
-  const originalLines = source.split(/\r?\n/u);
-  const codeLines = stripBslStringsAndComments(source).split(/\r?\n/u);
+  const originalLines = source.split(BSL_LINE_BREAK);
+  const codeLines = stripBslStringsAndComments(source).split(BSL_LINE_BREAK);
   let hasRussianSupportedDecorator = false;
 
   for (let lineIndex = 0; lineIndex < codeLines.length; lineIndex++) {
     const codeLine = codeLines[lineIndex]!.trim();
-    const match = new RegExp(`^&\\s*(${BSL_IDENTIFIER})`, 'u').exec(codeLine);
+    const match = DECORATOR_LINE.exec(codeLine);
     if (!match) {continue;}
     const decorator = match[1]!.toLocaleLowerCase();
-    const hasCallShape = new RegExp(`^&\\s*${escapeRegExp(match[1]!)}\\s*\\(`, 'iu').test(codeLine);
+    const hasCallShape = codeLine.slice(match[0].length).trimStart().startsWith('(');
 
-    if (UNSUPPORTED_DECORATORS.has(decorator)) {
-      return `Перехват ${match[1]} не поддерживается при переносе CFE↔CFE.`;
+    if (PROOF_REQUIRED_DECORATORS.has(decorator)) {
+      return `Перехват ${match[1]} требует доказательства базового BSL-модуля и конкретного метода; без полного proof перенос заблокирован.`;
     }
     if (!SUPPORTED_DECORATORS.has(decorator)) {
       if (hasCallShape) {
@@ -44,7 +57,7 @@ export function unsupportedExtensionInterceptReason(content: Buffer): string | u
     try {
       const blocks = scanBslInterceptorBlocks(source);
       if (blocks.some((block) => block.interceptorKind === 'changeAndValidate')) {
-        return 'Перехват ИзменениеИКонтроль не поддерживается при переносе CFE↔CFE.';
+        return 'Перехват ИзменениеИКонтроль требует доказательства базового BSL-модуля и конкретного метода; без полного proof перенос заблокирован.';
       }
     } catch (error) {
       return `Не удалось безопасно разобрать BSL-перехват: ${errorMessage(error)}.`;
@@ -54,9 +67,8 @@ export function unsupportedExtensionInterceptReason(content: Buffer): string | u
 }
 
 function isWellFormedEnglishDecorator(line: string, decorator: string): boolean {
-  const escapedName = escapeRegExp(decorator);
-  const targetMethod = new RegExp(`^&\\s*${escapedName}\\s*\\(\\s*"${BSL_IDENTIFIER}"\\s*\\)\\s*(?://.*)?$`, 'iu');
-  return targetMethod.test(line.trim());
+  const match = ENGLISH_DECORATOR_LINE.exec(line.trim());
+  return match?.[1]?.toLocaleLowerCase() === decorator.toLocaleLowerCase();
 }
 
 function stripBslStringsAndComments(source: string): string {
@@ -67,7 +79,7 @@ function stripBslStringsAndComments(source: string): string {
     const current = source[index]!;
     const next = source[index + 1];
     if (inComment) {
-      if (current === '\n') {
+      if (current === '\r' || current === '\n') {
         inComment = false;
         output += current;
       } else {
@@ -86,7 +98,7 @@ function stripBslStringsAndComments(source: string): string {
         output += ' ';
         continue;
       }
-      output += current === '\n' ? '\n' : ' ';
+      output += current === '\r' || current === '\n' ? current : ' ';
       continue;
     }
     if (current === '/' && next === '/') {
@@ -103,10 +115,6 @@ function stripBslStringsAndComments(source: string): string {
     output += current;
   }
   return output;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 }
 
 function errorMessage(error: unknown): string {

@@ -7,6 +7,32 @@ import {
 } from '../../../src/bsl/routineRangeProvider';
 
 suite('routineRangeProvider', () => {
+  test('parses CR-only and CRLF source lines with and without a UTF-8 BOM', () => {
+    for (const eol of ['\r\n', '\r']) {
+      for (const withBom of [false, true]) {
+        const sourceText = [
+          '&НаКлиенте',
+          'Процедура Первая() Экспорт',
+          '  Возврат;',
+          'КонецПроцедуры',
+          'Функция Вторая()',
+          '  Возврат 2;',
+          'КонецФункции',
+        ].join(eol);
+        const source = withBom ? `\uFEFF${sourceText}` : sourceText;
+        const result = parseBslRoutines(source);
+        assert.deepStrictEqual(result.diagnostics, [], `${eol === '\r' ? 'CR' : 'CRLF'}${withBom ? '+BOM' : ''}`);
+        assert.deepStrictEqual(
+          result.routines.map((routine) => [routine.name, routine.kind, routine.exported, routine.range.startLine, routine.range.endLine, routine.directives]),
+          [
+            ['Первая', 'procedure', true, 2, 4, ['&НаКлиенте']],
+            ['Вторая', 'function', false, 5, 7, []],
+          ],
+        );
+      }
+    }
+  });
+
   test('parses Russian procedure and function with export flag, directives and ranges', () => {
     const source = [
       '&НаКлиенте',

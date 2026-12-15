@@ -3,7 +3,7 @@ import * as path from 'path';
 import { throwIfCompareCancelled } from '../compareCancellation';
 import type { CompareMessage } from '../domain/compareContracts';
 import { captureMergePath } from '../merge/mergeSnapshot';
-import type { ExtensionCapturedFile, ExtensionMetadataIndex } from './extensionMetadataIndex';
+import type { ExtensionCapturedFile, ExtensionIndexedObject, ExtensionMetadataIndex } from './extensionMetadataIndex';
 import type { ExtensionMaterializerInput, ExtensionTransferRow } from './extensionTransfer';
 
 export async function hydrateSelectedObjectSidecars(
@@ -71,4 +71,21 @@ function blocked(message: string, sourceId: string, nodeId?: string): CompareMes
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+export function findOwnBaseObject(base: ExtensionMetadataIndex, type: string, uuid: string): ExtensionIndexedObject | undefined {
+  return base.objects.find((object) => object.valid && object.identity?.ownership === 'own'
+    && object.metadataType === type && object.identity.uuid.toLowerCase() === uuid.toLowerCase());
+}
+
+export function compareDiagnostic(message: string, sourceId: string, nodeId?: string): CompareMessage {
+  return {
+    severity: 'error',
+    code: 'EXTENSION_TRANSFER_BLOCKED',
+    phase: 'compare',
+    sourceId,
+    nodeId,
+    blocking: true,
+    suggestedAction: message,
+  };
 }

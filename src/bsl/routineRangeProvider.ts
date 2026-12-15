@@ -37,7 +37,7 @@ interface RoutineSignature {
 }
 
 export function parseBslRoutines(source: string): BslRoutineParseResult {
-  const lines = source.split(/\r?\n/);
+  const lines = source.split(/\r\n|\r|\n/u);
   if (source === '') {
     return { routines: [], diagnostics: [] };
   }

@@ -58,6 +58,21 @@ const EXPECTED_MODULES: Partial<
           readonly fileName: 'ManagedApplicationModule.bsl';
           readonly label: 'Модуль управляемого приложения';
         }
+      | {
+          readonly kind: 'OrdinaryApplicationModule';
+          readonly fileName: 'OrdinaryApplicationModule.bsl';
+          readonly label: 'Модуль обычного приложения';
+        }
+      | {
+          readonly kind: 'SessionModule';
+          readonly fileName: 'SessionModule.bsl';
+          readonly label: 'Модуль сеанса';
+        }
+      | {
+          readonly kind: 'ExternalConnectionModule';
+          readonly fileName: 'ExternalConnectionModule.bsl';
+          readonly label: 'Модуль внешнего соединения';
+        }
     )[]
   >
 > = {
@@ -79,11 +94,28 @@ const EXPECTED_MODULES: Partial<
   [MetadataType.CalculationRegister]: [RECORD_SET_MODULE, MANAGER_MODULE],
   [MetadataType.Sequence]: [RECORD_SET_MODULE, MANAGER_MODULE],
   [MetadataType.CommonModule]: [COMMON_MODULE],
+  [MetadataType.HTTPService]: [COMMON_MODULE],
+  [MetadataType.WebService]: [COMMON_MODULE],
   [MetadataType.Configuration]: [
     {
       kind: 'ManagedApplicationModule',
       fileName: 'ManagedApplicationModule.bsl',
       label: 'Модуль управляемого приложения',
+    },
+    {
+      kind: 'OrdinaryApplicationModule',
+      fileName: 'OrdinaryApplicationModule.bsl',
+      label: 'Модуль обычного приложения',
+    },
+    {
+      kind: 'SessionModule',
+      fileName: 'SessionModule.bsl',
+      label: 'Модуль сеанса',
+    },
+    {
+      kind: 'ExternalConnectionModule',
+      fileName: 'ExternalConnectionModule.bsl',
+      label: 'Модуль внешнего соединения',
     },
   ],
 };
@@ -252,6 +284,13 @@ suite('canonical standard module integration', () => {
         assert.ok(debugResult, `${descriptor.fileName} should resolve through the debug adapter`);
         assert.strictEqual(debugResult!.moduleId.objectId, CONSTANT_UUID);
         assert.strictEqual(debugResult!.moduleId.propertyId, debugPropertyIds[descriptor.kind]);
+        if (metadataType === MetadataType.HTTPService || metadataType === MetadataType.WebService) {
+          assert.strictEqual(
+            debugResult!.label,
+            `${folder!.replace(/s$/u, '')}.${objectName}.${descriptor.kind}`,
+            'debug forward resolution must label the actual service owner type'
+          );
+        }
       }
     }
   });

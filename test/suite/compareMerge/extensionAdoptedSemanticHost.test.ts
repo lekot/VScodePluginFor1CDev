@@ -18,6 +18,8 @@ import { hashXmlText } from '../../../src/compareMerge/xml/xmlPatch';
 import { MISSING_TARGET_HASH, type XmlPatchPayload } from '../../../src/compareMerge/merge/mergePreview';
 import type { ExtensionIndexedObject, ExtensionMetadataIndex } from '../../../src/compareMerge/extensions/extensionMetadataIndex';
 import type { ExtensionTransferRow } from '../../../src/compareMerge/extensions/extensionTransfer';
+import { prepareExtensionAdoptedOwnForms } from '../../../src/compareMerge/extensions/extensionAdoptedOwnFormHost';
+import { matchesCapturedOwnParentFormSelection, prepareExtensionOwnParentForms } from '../../../src/compareMerge/extensions/extensionOwnParentFormBslHost';
 import { writeDesignerConfiguration, type ExtensionCompareRootType } from '../../helpers/extensionCompareFixtures';
 
 const MD = 'http://v8.1c.ru/8.3/MDClasses';
@@ -35,6 +37,160 @@ const CONFIGURATION_UUID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const CONFIGURATION_NAME = 'Adopted semantic host fixture';
 
 suite('Extension adopted semantic host seam (#335)', () => {
+  test('rejects forged own-parent Form paths and incomplete or mistyped witnesses', async () => withRoots(async (roots) => {
+    const ownerXml = descriptor({ uuid: CFE_UUID, forms: ['Main'] });
+    const files = [
+      { relativePath: 'Catalogs/Products/Forms/Main.xml', content: formDescriptor({ uuid: BASE_FORM_UUID }) },
+      { relativePath: 'Catalogs/Products/Forms/Main/Ext/Form.xml', content: formXml('Main') },
+      { relativePath: 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', content: Buffer.from('Procedure Existing()\nEndProcedure\n') },
+    ];
+    const target = await indexedObject(roots.target, 'left', 'Catalog', 'Products', 'Catalogs/Products.xml', ownerXml, files);
+    const source = await indexedObject(roots.source, 'right', 'Catalog', 'Products', 'Catalogs/Products.xml', ownerXml, files);
+    const targetRoot = await rootIndex(roots.target, 'target', 'left', 'cfe', [target]);
+    const sourceRoot = await rootIndex(roots.source, 'source', 'right', 'cfe', [source]);
+    const row: ExtensionTransferRow = { ...transferRow({ targetRoot, incomingRoot: sourceRoot, target, incoming: source,
+      action: 'overlay-adopted' }), action: 'full-copy' };
+    const prepared = await prepareExtensionOwnParentForms({ row, targetRoot, incomingRoot: sourceRoot });
+    const recipe = prepared.matchedForms[0]?.recipe;
+    assert.ok(recipe);
+    if (!recipe) { return; }
+    const selection = (candidate: typeof recipe) => ({ rowId: row.id, kind: 'formXml' as const,
+      targetRelativePath: candidate.targetRelativePath, sourceRelativePath: candidate.sourceRelativePath,
+      targetHash: candidate.targetHash, sourceHash: candidate.sourceHash,
+      dependencyWitnesses: candidate.requiredWitnesses, ownParentForm: candidate });
+    assert.strictEqual(matchesCapturedOwnParentFormSelection(row, selection(recipe)), true);
+    const cases: { id: string; recipe: typeof recipe }[] = [{ id: 'noncanonical body path',
+      recipe: { ...recipe, targetRelativePath: 'Catalogs/Products/Forms/Main/Ext/Other.xml' } }];
+    for (const sourceId of ['target', 'source']) {
+      for (const relativePath of ['Configuration.xml', 'Catalogs/Products.xml', 'Catalogs/Products/Forms/Main.xml',
+        'Catalogs/Products/Forms/Main/Ext/Form.xml', 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl']) {
+        const matches = (witness: typeof recipe.requiredWitnesses[number]) => witness.sourceId === sourceId && witness.relativePath === relativePath;
+        cases.push({ id: `missing ${sourceId}:${relativePath}`, recipe: { ...recipe, requiredWitnesses: recipe.requiredWitnesses.filter((w) => !matches(w)) } });
+        cases.push({ id: `wrong kind ${sourceId}:${relativePath}`, recipe: { ...recipe, requiredWitnesses: recipe.requiredWitnesses.map((w) => matches(w) ? { ...w, kind: 'directory' as const } : w) } });
+      }
+    }
+    const accepted = cases.filter((item) => matchesCapturedOwnParentFormSelection(row, selection(item.recipe))).map((item) => item.id);
+    assert.deepStrictEqual(accepted, [], 'forged paths and incomplete or mistyped proof must fail closed');
+  }));
+
+  test('captures each owner and indexes sidecars once for multiple matched own Forms', async () => withRoots(async (roots) => {
+    const names = ['Main', 'List', 'Item'];
+    const formUuids = [BASE_FORM_UUID, CFE_FORM_UUID, CHILD_UUID];
+    const sidecars = names.flatMap((name, index) => [
+      { relativePath: `Catalogs/Products/Forms/${name}.xml`, content: formDescriptor({ uuid: formUuids[index]!, name }) },
+      { relativePath: `Catalogs/Products/Forms/${name}/Ext/Form.xml`, content: formXml(`${name} title`) },
+    ]);
+    const target = await indexedObject(roots.target, 'left', 'Catalog', 'Products', 'Catalogs/Products.xml',
+      descriptor({ uuid: CFE_UUID, ownership: 'adopted', sourceUuid: BASE_UUID, forms: names }), sidecars);
+    const source = await indexedObject(roots.source, 'right', 'Catalog', 'Products', 'Catalogs/Products.xml',
+      descriptor({ uuid: LOCAL_CHILD_UUID, ownership: 'adopted', sourceUuid: BASE_UUID, forms: names }), sidecars);
+    const base = await indexedObject(roots.base, 'left', 'Catalog', 'Products', 'Catalogs/Products.xml', descriptor({ uuid: BASE_UUID }));
+    const otherBasePath = path.join(roots.parent, 'other-base');
+    const otherBase = await indexedObject(otherBasePath, 'right', 'Catalog', 'Products', 'Catalogs/Products.xml', descriptor({ uuid: BASE_UUID }));
+    const scans = new Map<string, number>();
+    const watchSidecars = (owner: ExtensionIndexedObject, label: string): ExtensionIndexedObject => ({
+      ...owner,
+      sidecarFiles: new Proxy(owner.sidecarFiles, {
+        get(files, property, receiver) {
+          const value: unknown = Reflect.get(files, property, receiver);
+          if (typeof value !== 'function' || ![Symbol.iterator, 'filter', 'forEach', 'map', 'entries', 'values'].includes(property)) { return value; }
+          return (...args: unknown[]) => {
+            scans.set(label, (scans.get(label) ?? 0) + 1);
+            return Reflect.apply(value, files, args);
+          };
+        },
+      }),
+    });
+    const watchedTarget = watchSidecars(target, 'target');
+    const watchedSource = watchSidecars(source, 'source');
+    const watchedBase = watchSidecars(base, 'base');
+    const watchedOtherBase = watchSidecars(otherBase, 'otherBase');
+    const targetRoot = await rootIndex(roots.target, 'target', 'left', 'cfe', [watchedTarget]);
+    const sourceRoot = await rootIndex(roots.source, 'source', 'right', 'cfe', [watchedSource]);
+    const baseRoot = await rootIndex(roots.base, 'base', 'left', 'cf', [watchedBase]);
+    const otherBaseRoot = await rootIndex(otherBasePath, 'other-base', 'right', 'cf', [watchedOtherBase]);
+    const row = transferRow({ targetRoot, incomingRoot: sourceRoot, target: watchedTarget, incoming: watchedSource,
+      targetBase: baseRoot, targetBaseIsIncoming: true, action: 'overlay-adopted' });
+    const uuidSnapshot = await createExtensionAdoptedUuidSnapshot({ targetRoot, incomingRoot: sourceRoot });
+    const fsModule = require('fs/promises') as { readFile: typeof fs.readFile };
+    const originalReadFile = fsModule.readFile;
+    const reads = new Map<string, number>();
+    const owners = new Map([['target', roots.target], ['source', roots.source], ['base', roots.base], ['otherBase', otherBasePath]]
+      .map(([label, root]) => [path.join(root!, 'Catalogs/Products.xml'), label!]));
+    fsModule.readFile = (async (...args: Parameters<typeof fs.readFile>) => {
+      const label = owners.get(String(args[0]));
+      if (label) { reads.set(label, (reads.get(label) ?? 0) + 1); }
+      return originalReadFile(...args);
+    }) as typeof fs.readFile;
+    try {
+      scans.clear();
+      const result = await prepareExtensionAdoptedOwnForms({ row, targetRoot, incomingRoot: sourceRoot,
+        proof: { ok: true, baseRoot, baseObject: watchedBase, otherBaseRoot, otherBaseObject: watchedOtherBase, provenOwnerRootUuid: BASE_UUID },
+        uuidSnapshot, linkedPackages: [], configurationWitnesses: [] });
+      assert.deepStrictEqual(result.blockers, []);
+      assert.deepStrictEqual(result.matchedForms.map((form) => form.recipe.targetIdentity.name), names);
+      assert.ok(result.matchedForms.every((form) => form.recipe.requiredWitnesses.some((witness) => witness.sourceId === 'base'
+        && witness.relativePath === 'Catalogs/Products.xml' && witness.expectedHash === base.descriptorHash)));
+      assert.ok(result.matchedForms.every((form) => form.recipe.requiredWitnesses.some((witness) => witness.sourceId === 'other-base'
+        && witness.relativePath === 'Catalogs/Products.xml' && witness.expectedHash === otherBase.descriptorHash)));
+      assert.deepStrictEqual({ reads: Object.fromEntries(reads), scans: Object.fromEntries(scans) }, {
+        reads: { target: 1, source: 1, base: 1, otherBase: 1 },
+        scans: { target: 1, source: 1, base: 1, otherBase: 1 },
+      }, 'parent descriptors and sidecar indexes are captured once per owner');
+      reads.clear();
+      scans.clear();
+      const aliasedBase = await prepareExtensionAdoptedOwnForms({ row, targetRoot, incomingRoot: sourceRoot,
+        proof: { ok: true, baseRoot, baseObject: watchedBase, otherBaseRoot: baseRoot, otherBaseObject: watchedBase,
+          provenOwnerRootUuid: BASE_UUID }, uuidSnapshot, linkedPackages: [], configurationWitnesses: [] });
+      assert.deepStrictEqual(aliasedBase.blockers, []);
+      assert.strictEqual(aliasedBase.matchedForms.length, names.length);
+      assert.deepStrictEqual({ reads: Object.fromEntries(reads), scans: Object.fromEntries(scans) }, {
+        reads: { target: 1, source: 1, base: 1 }, scans: { target: 1, source: 1, base: 1 },
+      }, 'the same root and owner share a capture within a preparation, and are recaptured in the next preparation');
+      for (const duplicateIndex of [0, 1]) {
+        const duplicateTarget = { ...target, sidecarFiles: [...target.sidecarFiles, target.sidecarFiles[duplicateIndex]!] };
+        const duplicate = await prepareExtensionAdoptedOwnForms({ row: { ...row, target: duplicateTarget }, targetRoot, incomingRoot: sourceRoot,
+          proof: { ok: true, baseRoot, baseObject: watchedBase, provenOwnerRootUuid: BASE_UUID },
+          uuidSnapshot, linkedPackages: [], configurationWitnesses: [] });
+        assert.deepStrictEqual(duplicate.matchedForms.map((form) => form.recipe.targetIdentity.name), ['List', 'Item']);
+        assert.ok(duplicate.blockers.some((item) => item.name === 'Main' && /единствен/u.test(item.reason)),
+          'duplicate descriptor and body paths must remain ambiguous');
+      }
+    } finally {
+      fsModule.readFile = originalReadFile;
+    }
+  }));
+
+  test('does not capture physical owners when no Forms are registered', async () => withRoots(async (roots) => {
+    const target = await indexedObject(roots.target, 'left', 'Catalog', 'Products', 'Catalogs/Products.xml',
+      descriptor({ uuid: CFE_UUID, ownership: 'adopted', sourceUuid: BASE_UUID }));
+    const source = await indexedObject(roots.source, 'right', 'Catalog', 'Products', 'Catalogs/Products.xml', descriptor({ uuid: BASE_UUID }));
+    const base = await indexedObject(roots.base, 'left', 'Catalog', 'Products', 'Catalogs/Products.xml', descriptor({ uuid: BASE_UUID }));
+    const targetRoot = await rootIndex(roots.target, 'target', 'left', 'cfe', [target]);
+    const sourceRoot = await rootIndex(roots.source, 'source', 'right', 'cf', [source]);
+    const baseRoot = await rootIndex(roots.base, 'base', 'left', 'cf', [base]);
+    const row = transferRow({ targetRoot, incomingRoot: sourceRoot, target, incoming: source,
+      targetBase: baseRoot, targetBaseIsIncoming: true, action: 'overlay-adopted' });
+    const uuidSnapshot = await createExtensionAdoptedUuidSnapshot({ targetRoot, incomingRoot: sourceRoot });
+    const fsModule = require('fs/promises') as { readFile: typeof fs.readFile };
+    const originalReadFile = fsModule.readFile;
+    let reads = 0;
+    fsModule.readFile = (async (...args: Parameters<typeof fs.readFile>) => {
+      reads += 1;
+      return originalReadFile(...args);
+    }) as typeof fs.readFile;
+    try {
+      const result = await prepareExtensionAdoptedOwnForms({ row, targetRoot, incomingRoot: sourceRoot,
+        proof: { ok: true, baseRoot, baseObject: base, provenOwnerRootUuid: BASE_UUID },
+        uuidSnapshot, linkedPackages: [], configurationWitnesses: [] });
+      assert.deepStrictEqual(result.blockers, []);
+      assert.deepStrictEqual(result.matchedForms, []);
+      assert.strictEqual(reads, 0);
+    } finally {
+      fsModule.readFile = originalReadFile;
+    }
+  }));
+
   test('proves adopted-to-adopted granular semantics across separately captured exact bases', async () => withRoots(async (roots) => {
     const sourceBasePath = path.join(roots.parent, 'source-base');
     await fs.mkdir(sourceBasePath, { recursive: true });
@@ -422,8 +578,13 @@ async function withRoots(run: (roots: { parent: string; target: string; source: 
 async function makeRootDirectories(): Promise<{ parent: string; target: string; source: string; base: string }> {
   const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'issue335-adopted-host-'));
   const roots = { parent, target: path.join(parent, 'target'), source: path.join(parent, 'source'), base: path.join(parent, 'base') };
-  await Promise.all([roots.target, roots.source, roots.base].map((root) => fs.mkdir(root, { recursive: true })));
-  return roots;
+  try {
+    await Promise.all([roots.target, roots.source, roots.base].map((root) => fs.mkdir(root, { recursive: true })));
+    return roots;
+  } catch (error) {
+    await fs.rm(parent, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 async function indexedObject(
@@ -555,11 +716,12 @@ function dimension(comment: string): string {
   return `<Dimension uuid="${CHILD_UUID}"><Properties><Name>Lines</Name><Comment>${comment}</Comment><Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>10</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type></Properties><InternalInfo><xr:GeneratedType name="DimensionRef" category="Ref"><xr:TypeId>${'88888888-8888-4888-8888-888888888888'}</xr:TypeId></xr:GeneratedType></InternalInfo></Dimension>`;
 }
 
-function formDescriptor(input: { uuid: string; ownership?: 'own' | 'adopted'; sourceUuid?: string }): Buffer {
+function formDescriptor(input: { uuid: string; name?: string; ownership?: 'own' | 'adopted'; sourceUuid?: string }): Buffer {
   const ownership = input.ownership === 'adopted'
     ? `<ObjectBelonging>Adopted</ObjectBelonging><ExtendedConfigurationObject>${input.sourceUuid}</ExtendedConfigurationObject>`
     : '';
-  return Buffer.from(`<?xml version="1.0" encoding="UTF-8"?><MetaDataObject xmlns="${MD}" xmlns:xcf="${XCF}" xmlns:xr="${XR}" version="2.20"><Form uuid="${input.uuid}"><Properties><Name>Main</Name>${ownership}</Properties><InternalInfo><xr:GeneratedType name="FormRef.Main" category="Ref"><xr:TypeId>${'99999999-9999-4999-8999-999999999999'}</xr:TypeId></xr:GeneratedType></InternalInfo></Form></MetaDataObject>`, 'utf8');
+  const name = input.name ?? 'Main';
+  return Buffer.from(`<?xml version="1.0" encoding="UTF-8"?><MetaDataObject xmlns="${MD}" xmlns:xcf="${XCF}" xmlns:xr="${XR}" version="2.20"><Form uuid="${input.uuid}"><Properties><Name>${name}</Name>${ownership}</Properties><InternalInfo><xr:GeneratedType name="FormRef.${name}" category="Ref"><xr:TypeId>${'99999999-9999-4999-8999-999999999999'}</xr:TypeId></xr:GeneratedType></InternalInfo></Form></MetaDataObject>`, 'utf8');
 }
 
 function formXml(title: string): Buffer {

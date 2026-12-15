@@ -96,6 +96,8 @@ jobs:
 
       - name: Run tests
         run: npm run test:ci
+      - name: Verify script workspace cleanup
+        run: npm run test:script-cleanup
 
       - name: Upload core suite report
         if: always()

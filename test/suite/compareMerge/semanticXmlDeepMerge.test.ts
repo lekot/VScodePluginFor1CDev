@@ -14,6 +14,21 @@ import { buildXmlSourceWitnesses } from '../../../src/compareMerge/adapters/sema
 import { applySelectedXmlPatches } from '../../../src/compareMerge/merge/semanticXmlMerge';
 import { applyXmlPatch, applyXmlPatchBatch } from '../../../src/compareMerge/xml/xmlPatch';
 import { buildXmlAddress, elementChildren, getXmlElementIdentityKey, parseXmlDocument, textContent, type XmlElement } from '../../../src/compareMerge/xml/xmlDom';
+import {
+  resolveConfigurationRootReference,
+  selectedConfigurationRootMetadataDelta,
+} from '../../../src/compareMerge/configurationRootPropertiesReferenceResolver';
+import { captureConfigurationRootPropertiesFromDom } from '../../../src/compareMerge/configurationRootPropertiesCapture';
+import { materializeConfigurationRootProperties } from '../../../src/compareMerge/configurationRootPropertiesMaterializer';
+import { configurationRootPropertyPolicies } from '../../../src/compareMerge/configurationRootPropertiesPolicy';
+import { projectConfigurationRootProperties } from '../../../src/compareMerge/configurationRootPropertiesProjection';
+import { normalizeReferenceValue } from '../../../src/compareMerge/adapters/semanticXml/semanticXmlIdentity';
+import type {
+  ConfigurationRootMetadataSelectionAction,
+  ConfigurationRootMetadataSelectionDelta,
+  ConfigurationRootReferenceCatalog,
+  ConfigurationRootReferenceDescriptor,
+} from '../../../src/compareMerge/configurationRootPropertiesTypes';
 
 suite('Semantic XML deep merge (#335)', () => {
   for (const registrationKind of ['Form', 'Template', 'Command'] as const) {
@@ -1272,6 +1287,511 @@ suite('Semantic XML deep merge (#335)', () => {
     assert.ok(!witnesses.some((item) => item.relativePath === 'Catalogs/Unused.xml'));
   });
 });
+
+suite('ConfigurationRootReferenceResolver', () => {
+  const languageHash = 'a'.repeat(64);
+
+  test('resolves the surviving target object and returns only its exact descriptor witness', () => {
+    const target = rootReferenceDescriptor();
+    const catalog = rootReferenceCatalog({
+      target: [target, rootReferenceDescriptor({ qualifiedName: 'Language.German' })],
+      provenBase: [rootReferenceDescriptor({ sourceId: 'base-source', relativePath: 'Languages/OldEnglish.xml' })],
+      incoming: [rootReferenceDescriptor({ sourceId: 'incoming-source' })],
+    });
+
+    const result = resolveRootReference(catalog);
+
+    assert.strictEqual(result.status, 'resolved');
+    if (result.status !== 'resolved') {return;}
+    assert.strictEqual(result.descriptor, target);
+    assert.deepStrictEqual(result.witnesses, [{
+      sourceId: 'target-source', relativePath: 'Languages/English.xml', expectedHash: languageHash, kind: 'file',
+    }]);
+  });
+
+  test('resolves a proven-base object only when its exact Configuration.xml registration is witnessed', () => {
+    const base = rootReferenceDescriptor({
+      sourceId: 'base-source',
+      relativePath: 'Languages/English.xml',
+      expectedHash: `sha256:${languageHash.toUpperCase()}`,
+      proofWitnesses: [{
+        sourceId: 'base-source', relativePath: 'Configuration.xml', expectedHash: `sha256:${'b'.repeat(64).toUpperCase()}`, kind: 'file',
+      }, {
+        sourceId: 'base-source', relativePath: 'Configuration.xml', expectedHash: 'b'.repeat(64), kind: 'file',
+      }],
+    });
+
+    const result = resolveRootReference(rootReferenceCatalog({ provenBase: [base] }));
+
+    assert.strictEqual(result.status, 'resolved');
+    if (result.status !== 'resolved') {return;}
+    assert.strictEqual(result.descriptor.expectedHash, `sha256:${languageHash.toUpperCase()}`, 'the descriptor is not mutated');
+    assert.deepStrictEqual(result.witnesses, [
+      { sourceId: 'base-source', relativePath: 'Languages/English.xml', expectedHash: languageHash, kind: 'file' },
+      { sourceId: 'base-source', relativePath: 'Configuration.xml', expectedHash: 'b'.repeat(64), kind: 'file' },
+    ]);
+  });
+
+  test('blocks an unregistered base descriptor even when another XML file claims the same role', () => {
+    const base = rootReferenceDescriptor({
+      sourceId: 'base-source',
+      proofWitnesses: [{
+        sourceId: 'base-source', relativePath: 'Roles/English.xml', expectedHash: 'b'.repeat(64), kind: 'file',
+      }],
+    });
+
+    assert.strictEqual(resolveRootReference(rootReferenceCatalog({ provenBase: [base] })).status, 'missing');
+
+    const wrongSourceRegistration = rootReferenceDescriptor({
+      sourceId: 'base-source',
+      proofWitnesses: baseRegistrationProof('different-source'),
+    });
+    assert.strictEqual(resolveRootReference(rootReferenceCatalog({ provenBase: [wrongSourceRegistration] })).status, 'missing');
+  });
+
+  test('does not admit an incoming-only object until its metadata addition is selected', () => {
+    const incoming = rootReferenceDescriptor({ sourceId: 'incoming-source' });
+    assert.strictEqual(resolveRootReference(rootReferenceCatalog({ incoming: [incoming] })).status, 'missing');
+
+    const result = resolveRootReference(rootReferenceCatalog({ incoming: [incoming] }), {
+      additions: [rootReferenceDescriptor({ sourceId: 'incoming-source' })],
+    });
+    assert.strictEqual(result.status, 'resolved');
+    if (result.status === 'resolved') {
+      assert.strictEqual(result.descriptor, incoming);
+      assert.deepStrictEqual(result.witnesses, [{
+        sourceId: 'incoming-source', relativePath: 'Languages/English.xml', expectedHash: languageHash, kind: 'file',
+      }]);
+    }
+  });
+
+  test('requires a selected addition to match the captured incoming descriptor proof', () => {
+    const variations: readonly {
+      readonly label: string;
+      readonly selected: Partial<ConfigurationRootReferenceDescriptor>;
+      readonly status: 'missing' | 'wrongType';
+    }[] = [
+      { label: 'hash', selected: { expectedHash: 'c'.repeat(64) }, status: 'missing' },
+      { label: 'path', selected: { relativePath: 'Languages/Other.xml' }, status: 'missing' },
+      { label: 'source', selected: { sourceId: 'other-source' }, status: 'missing' },
+      { label: 'name', selected: { qualifiedName: 'Language.Other' }, status: 'missing' },
+      { label: 'type', selected: { metadataType: 'Role' }, status: 'wrongType' },
+    ];
+
+    for (const variation of variations) {
+      const incoming = rootReferenceDescriptor({ sourceId: 'incoming-source' });
+      const selected = rootReferenceDescriptor({ sourceId: 'incoming-source', ...variation.selected });
+      const result = resolveRootReference(rootReferenceCatalog({ incoming: [incoming] }), { additions: [selected] });
+      assert.strictEqual(result.status, variation.status, variation.label);
+    }
+  });
+
+  test('a selected removal blocks a matching base fallback and add plus remove is ambiguous', () => {
+    const base = rootReferenceDescriptor({ sourceId: 'base-source' });
+    const removed = resolveRootReference(rootReferenceCatalog({ provenBase: [base] }), {
+      removals: [rootReferenceDescriptor()],
+    });
+    assert.strictEqual(removed.status, 'removed');
+
+    const conflict = resolveRootReference(rootReferenceCatalog({ target: [rootReferenceDescriptor()] }), {
+      additions: [rootReferenceDescriptor({ sourceId: 'incoming-source' })],
+      removals: [rootReferenceDescriptor()],
+    });
+    assert.strictEqual(conflict.status, 'ambiguous');
+  });
+
+  test('reports duplicate target, base, and selected incoming identities as ambiguous', () => {
+    const targetDuplicates = rootReferenceCatalog({ target: [rootReferenceDescriptor(), rootReferenceDescriptor()] });
+    assert.strictEqual(resolveRootReference(targetDuplicates).status, 'ambiguous');
+
+    const baseDuplicates = rootReferenceCatalog({
+      provenBase: [
+        rootReferenceDescriptor({ sourceId: 'base-source', proofWitnesses: baseRegistrationProof('base-source') }),
+        rootReferenceDescriptor({ sourceId: 'base-source', proofWitnesses: baseRegistrationProof('base-source') }),
+      ],
+    });
+    assert.strictEqual(resolveRootReference(baseDuplicates).status, 'ambiguous');
+
+    const incoming = rootReferenceDescriptor({ sourceId: 'incoming-source' });
+    const incomingDuplicates = rootReferenceCatalog({ incoming: [incoming, { ...incoming }] });
+    assert.strictEqual(resolveRootReference(incomingDuplicates, { additions: [{ ...incoming }] }).status, 'ambiguous');
+  });
+
+  test('rejects a requested QName kind or descriptor metadata type that disagrees with the target type', () => {
+    const wrongQNameKind = resolveConfigurationRootReference({
+      qualifiedName: 'Role.English', targetType: 'Language', catalog: emptyRootReferenceCatalog(), selectedMetadataDelta: emptyRootDelta(),
+    });
+    assert.strictEqual(wrongQNameKind.status, 'wrongType');
+
+    const wrongDescriptorType = rootReferenceDescriptor({ metadataType: 'Role' });
+    assert.strictEqual(resolveRootReference(rootReferenceCatalog({ target: [wrongDescriptorType] })).status, 'wrongType');
+  });
+
+  test('normalizes QName case and Unicode NFC using the semantic reference normalizer', () => {
+    const descriptor = rootReferenceDescriptor({ qualifiedName: 'Language.Cafe\u0301' });
+    const result = resolveConfigurationRootReference({
+      qualifiedName: 'language.CAFÉ', targetType: 'Language',
+      catalog: rootReferenceCatalog({ target: [descriptor] }), selectedMetadataDelta: emptyRootDelta(),
+    });
+    assert.strictEqual(result.status, 'resolved');
+  });
+
+  test('uses one canonical-key lookup without traversing unrelated catalog entries', () => {
+    const unrelated = Array.from({ length: 200 }, (_, index) =>
+      rootReferenceDescriptor({ qualifiedName: `Language.Unrelated${index}` })
+    );
+    const plainCatalog = rootReferenceCatalog({ target: [...unrelated, rootReferenceDescriptor()] });
+    const guardedTarget = guardCatalogIndex(plainCatalog.target);
+    const result = resolveConfigurationRootReference({
+      qualifiedName: 'language.ENGLISH',
+      targetType: 'Language',
+      catalog: { ...plainCatalog, target: guardedTarget.catalog },
+      selectedMetadataDelta: emptyRootDelta(),
+    });
+
+    assert.strictEqual(result.status, 'resolved');
+    assert.deepStrictEqual(guardedTarget.lookups, ['language.english']);
+    assert.strictEqual(guardedTarget.traversals, 0);
+  });
+
+  test('rejects conflicting hashes for a descriptor and its proof witness', () => {
+    const descriptor = rootReferenceDescriptor({
+      proofWitnesses: [{
+        sourceId: 'target-source', relativePath: 'Languages/English.xml', expectedHash: 'b'.repeat(64), kind: 'file',
+      }],
+    });
+    assert.strictEqual(resolveRootReference(rootReferenceCatalog({ target: [descriptor] })).status, 'missing');
+
+    const unprovenTarget = rootReferenceDescriptor({ expectedHash: '' });
+    const validBase = rootReferenceDescriptor({
+      sourceId: 'base-source', proofWitnesses: baseRegistrationProof('base-source'),
+    });
+    assert.strictEqual(resolveRootReference(rootReferenceCatalog({ target: [unprovenTarget], provenBase: [validBase] })).status, 'missing');
+  });
+
+  test('builds a selected-only delta, deduplicates repeated IDs, and ignores IDs without metadata actions', () => {
+    const addition = rootMetadataAction('add-node', 'add');
+    const removal = rootMetadataAction('remove-node', 'remove');
+    const actions = new Map<string, ConfigurationRootMetadataSelectionAction>([
+      ['add-node', addition], ['remove-node', removal],
+    ]);
+
+    const delta = selectedConfigurationRootMetadataDelta({
+      selectedNodeIds: ['ordinary-property', 'add-node', 'add-node', 'remove-node'],
+      metadataActionsByNodeId: actions,
+    });
+
+    assert.deepStrictEqual(delta, { additions: [addition.descriptor], removals: [removal.descriptor] });
+  });
+
+  test('rejects a metadata action whose embedded node ID differs from the selected map key', () => {
+    const actions = new Map<string, ConfigurationRootMetadataSelectionAction>([
+      ['selected-node', rootMetadataAction('different-node', 'add')],
+    ]);
+    assert.throws(() => selectedConfigurationRootMetadataDelta({
+      selectedNodeIds: ['selected-node'], metadataActionsByNodeId: actions,
+    }), /не совпадает/u);
+  });
+});
+
+suite('ConfigurationRootPropertiesMaterializer', () => {
+  const snapshot = (rawHash: string, adapterViewHash: string) => ({
+    sourceId: 'target-source', side: 'target' as const, rootPath: 'C:/target', filePath: 'C:/target/Configuration.xml',
+    rootKind: 'cf' as const, formatVersion: '2.17', rawHash, rawContent: Buffer.from('<Configuration/>'),
+    rawIdentity: { name: 'Target', uuid: '11111111-1111-4111-8111-111111111111' }, adapterViewXml: '<Configuration/>', adapterViewHash,
+    namespaceBindings: [], propertiesValid: true,
+  });
+
+  test('materializes DefaultRoles removals when the role is deleted, composes an addition, and keeps reference and patch proofs', async () => {
+    const projection = await projectRootRoles(['Admin', 'Legacy'], ['Legacy', 'New']);
+    const selections = [...projection.selectionsByNodeId.values()];
+    const removeAdmin = selections.find((selection) => selection.operation === 'remove' && selection.itemKey === 'Role.Admin');
+    const addNew = selections.find((selection) => selection.operation === 'add' && selection.itemKey === 'Role.New');
+    assert.ok(removeAdmin, 'projection should expose a removable target role');
+    assert.ok(addNew, 'projection should expose an addable source role');
+
+    const admin = rootRoleReferenceDescriptor('Role.Admin', 'left-source', 'Roles/Admin.xml');
+    const addedRole = rootRoleReferenceDescriptor('Role.New', 'right-source', 'Roles/New.xml');
+    const baseInput = {
+      target: projection.target,
+      source: projection.source,
+      contentAfterRootMutations: projection.target.rawContent,
+      references: projection.references,
+    };
+
+    const stillPresent = await materializeConfigurationRootProperties({
+      ...baseInput,
+      selections: [removeAdmin!],
+      selectedMetadataDelta: emptyRootDelta(),
+    });
+    assert.ok('content' in stillPresent, 'removing the root reference succeeds while its role remains in target metadata');
+    if (!('content' in stillPresent)) {return;}
+    assert.deepStrictEqual(rootDefaultRoleNames(stillPresent.content), ['Role.Legacy']);
+
+    const removedRoleOnly = await materializeConfigurationRootProperties({
+      ...baseInput,
+      selections: [removeAdmin!],
+      selectedMetadataDelta: { additions: [], removals: [admin] },
+    });
+    assert.ok(
+      'content' in removedRoleOnly,
+      `removing the root reference succeeds when the same-preview metadata delta deletes its role: ${'diagnostic' in removedRoleOnly ? removedRoleOnly.diagnostic : 'unexpected output'}`
+    );
+    if (!('content' in removedRoleOnly)) {return;}
+    assert.deepStrictEqual(rootDefaultRoleNames(removedRoleOnly.content), ['Role.Legacy']);
+
+    const mixed = await materializeConfigurationRootProperties({
+      ...baseInput,
+      selections: [removeAdmin!, addNew!],
+      selectedMetadataDelta: { additions: [addedRole], removals: [admin] },
+    });
+    assert.ok('content' in mixed, 'the removal and a separately validated role addition compose together');
+    if (!('content' in mixed)) {return;}
+    assert.deepStrictEqual(rootDefaultRoleNames(mixed.content), ['Role.Legacy', 'Role.New']);
+    assert.ok(mixed.sourceWitnesses.some((witness) => witness.sourceId === 'right-source' && witness.relativePath === 'Roles/New.xml'));
+
+    const rawProofTampered = await materializeConfigurationRootProperties({
+      ...baseInput,
+      target: { ...projection.target, rawHash: 'f'.repeat(64) },
+      selections: [removeAdmin!],
+      selectedMetadataDelta: { additions: [], removals: [admin] },
+    });
+    assert.deepStrictEqual(rawProofTampered, { diagnostic: 'Captured root-properties raw hash изменился после compare.' });
+
+    const patchProofTampered = await materializeConfigurationRootProperties({
+      ...baseInput,
+      selections: [{
+        ...removeAdmin!,
+        candidateFactory: async () => {
+          const candidate = await removeAdmin!.candidateFactory();
+          if (!candidate.ok) {return candidate;}
+          assert.ok(candidate.candidate.xmlPatch);
+          return {
+            ok: true as const,
+            candidate: {
+              ...candidate.candidate,
+              xmlPatch: { ...candidate.candidate.xmlPatch!, expectedOldHash: 'e'.repeat(64) },
+            },
+          };
+        },
+      }],
+      selectedMetadataDelta: { additions: [], removals: [admin] },
+    });
+    assert.ok('diagnostic' in patchProofTampered);
+    if ('diagnostic' in patchProofTampered) {
+      assert.match(patchProofTampered.diagnostic, /captured adapter-view hash/iu);
+    }
+  });
+
+  test('continues to block adding a DefaultRoles reference to a role selected for deletion', async () => {
+    const projection = await projectRootRoles(['Legacy'], ['Legacy', 'Admin']);
+    const addAdmin = [...projection.selectionsByNodeId.values()].find((selection) =>
+      selection.operation === 'add' && selection.itemKey === 'Role.Admin');
+    assert.ok(addAdmin, 'projection should expose the source-only role addition');
+    let candidateExecuted = false;
+    const blocked = await materializeConfigurationRootProperties({
+      target: projection.target,
+      source: projection.source,
+      contentAfterRootMutations: projection.target.rawContent,
+      selections: [{
+        ...addAdmin!,
+        candidateFactory: async () => {
+          candidateExecuted = true;
+          return addAdmin!.candidateFactory();
+        },
+      }],
+      references: projection.references,
+      selectedMetadataDelta: {
+        additions: [],
+        removals: [rootRoleReferenceDescriptor('Role.Admin', 'left-source', 'Roles/Admin.xml')],
+      },
+    });
+
+    assert.ok('diagnostic' in blocked);
+    if ('diagnostic' in blocked) {assert.match(blocked.diagnostic, /удаления/iu);}
+    assert.strictEqual(candidateExecuted, false, 'the resolver blocks before candidate execution');
+  });
+
+  test('blocks raw and detached adapter-view proof tampering before candidate execution', async () => {
+    const target = snapshot('raw-target', 'adapter-target');
+    const source = { ...snapshot('raw-source', 'adapter-source'), sourceId: 'source-source', side: 'source' as const };
+    const selection = {
+      nodeId: 'configurationRootProperties:Comment', property: 'Comment' as const, operation: 'replace' as const,
+      targetRawHash: 'raw-target', sourceRawHash: 'raw-source', targetAdapterViewHash: 'adapter-target',
+      candidateFactory: async () => ({ ok: false as const, diagnostics: [] }),
+    };
+    const references = emptyRootReferenceCatalog();
+    const rawTampered = await materializeConfigurationRootProperties({
+      target: { ...target, rawHash: 'tampered-target' }, source, contentAfterRootMutations: Buffer.from('<Configuration/>'),
+      selections: [selection], references, selectedMetadataDelta: emptyRootDelta(),
+    });
+    assert.deepStrictEqual(rawTampered, { diagnostic: 'Captured root-properties raw hash изменился после compare.' });
+    const adapterTampered = await materializeConfigurationRootProperties({
+      target, source, contentAfterRootMutations: Buffer.from('<Configuration/>'),
+      selections: [{ ...selection, targetAdapterViewHash: 'tampered-adapter' }], references, selectedMetadataDelta: emptyRootDelta(),
+    });
+    assert.deepStrictEqual(adapterTampered, { diagnostic: 'Captured root-properties raw hash изменился после compare.' });
+  });
+});
+
+async function projectRootRoles(targetRoles: readonly string[], sourceRoles: readonly string[]) {
+  const target = rootRoleSnapshot('left-source', 'target', 'left', targetRoles);
+  const source = rootRoleSnapshot('right-source', 'source', 'right', sourceRoles);
+  const targetNames = new Set(targetRoles.map((name) => normalizeReferenceValue(`Role.${name}`)));
+  const references = rootReferenceCatalog({
+    target: targetRoles.map((name) => rootRoleReferenceDescriptor(`Role.${name}`, 'left-source', `Roles/${name}.xml`)),
+    incoming: sourceRoles
+      .filter((name) => !targetNames.has(normalizeReferenceValue(`Role.${name}`)))
+      .map((name) => rootRoleReferenceDescriptor(`Role.${name}`, 'right-source', `Roles/${name}.xml`)),
+  });
+  const projection = await projectConfigurationRootProperties({
+    target,
+    source,
+    references,
+    policies: configurationRootPropertyPolicies(),
+    session: makeSession(),
+    strategy: 'full',
+  });
+  return projection;
+}
+
+function rootRoleSnapshot(
+  sourceId: string,
+  side: 'target' | 'source',
+  directory: string,
+  roleNames: readonly string[]
+) {
+  const rawContent = Buffer.from(rootConfigurationXml(roleNames), 'utf8');
+  return captureConfigurationRootPropertiesFromDom({
+    root: parseXmlDocument(rawContent.toString('utf8')).root,
+    rawContent,
+    rawHash: createHash('sha256').update(rawContent).digest('hex'),
+    rootPath: path.resolve(directory),
+    filePath: path.resolve(directory, 'Configuration.xml'),
+    sourceId,
+    side,
+    rootKind: 'cf',
+  });
+}
+
+function rootConfigurationXml(roleNames: readonly string[]): string {
+  const roles = roleNames.map((name) => `<xr:Item xsi:type="xr:MDObjectRef">Role.${name}</xr:Item>`).join('');
+  return `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.17">` +
+    `<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>App</Name><DefaultRoles>${roles}</DefaultRoles></Properties><ChildObjects><Catalog>Keep</Catalog></ChildObjects></Configuration></MetaDataObject>`;
+}
+
+function rootRoleReferenceDescriptor(
+  qualifiedName: string,
+  sourceId: string,
+  relativePath: string
+): ConfigurationRootReferenceDescriptor {
+  return rootReferenceDescriptor({
+    qualifiedName,
+    metadataType: 'Role',
+    sourceId,
+    relativePath,
+    expectedHash: createHash('sha256').update(`${sourceId}\0${relativePath}`).digest('hex'),
+  });
+}
+
+function rootDefaultRoleNames(content: Buffer): string[] {
+  const root = parseXmlDocument(content.toString('utf8')).root;
+  const properties = findElement(findElement(root, 'Configuration'), 'Properties');
+  return elementChildren(findElement(properties, 'DefaultRoles')).map(textContent);
+}
+
+function rootReferenceDescriptor(
+  overrides: Partial<ConfigurationRootReferenceDescriptor> = {}
+): ConfigurationRootReferenceDescriptor {
+  return {
+    qualifiedName: 'Language.English',
+    metadataType: 'Language',
+    sourceId: 'target-source',
+    relativePath: 'Languages/English.xml',
+    expectedHash: 'a'.repeat(64),
+    ...overrides,
+  };
+}
+
+function rootReferenceCatalog(input: {
+  readonly target?: readonly ConfigurationRootReferenceDescriptor[];
+  readonly provenBase?: readonly ConfigurationRootReferenceDescriptor[];
+  readonly incoming?: readonly ConfigurationRootReferenceDescriptor[];
+} = {}): ConfigurationRootReferenceCatalog {
+  const indexed = (descriptors: readonly ConfigurationRootReferenceDescriptor[] | undefined) => {
+    const map = new Map<string, readonly ConfigurationRootReferenceDescriptor[]>();
+    for (const descriptor of descriptors ?? []) {
+      const key = normalizeReferenceValue(descriptor.qualifiedName);
+      map.set(key, [...(map.get(key) ?? []), descriptor]);
+    }
+    return map;
+  };
+  return {
+    target: indexed(input.target),
+    provenBase: indexed(input.provenBase),
+    incoming: indexed(input.incoming),
+  };
+}
+
+function emptyRootReferenceCatalog(): ConfigurationRootReferenceCatalog {
+  return rootReferenceCatalog();
+}
+
+function emptyRootDelta(): ConfigurationRootMetadataSelectionDelta {
+  return { additions: [], removals: [] };
+}
+
+function resolveRootReference(
+  catalog: ConfigurationRootReferenceCatalog,
+  delta: Partial<ConfigurationRootMetadataSelectionDelta> = {}
+) {
+  return resolveConfigurationRootReference({
+    qualifiedName: 'Language.English', targetType: 'Language', catalog,
+    selectedMetadataDelta: { additions: delta.additions ?? [], removals: delta.removals ?? [] },
+  });
+}
+
+function baseRegistrationProof(sourceId: string) {
+  return [{ sourceId, relativePath: 'Configuration.xml', expectedHash: 'b'.repeat(64), kind: 'file' as const }];
+}
+
+function rootMetadataAction(nodeId: string, operation: 'add' | 'remove'): ConfigurationRootMetadataSelectionAction {
+  return { nodeId, operation, descriptor: rootReferenceDescriptor({ sourceId: `${nodeId}-source` }) };
+}
+
+function guardCatalogIndex(
+  index: ReadonlyMap<string, readonly ConfigurationRootReferenceDescriptor[]>
+): {
+  readonly catalog: ReadonlyMap<string, readonly ConfigurationRootReferenceDescriptor[]>;
+  readonly lookups: string[];
+  readonly traversals: number;
+} {
+  const lookups: string[] = [];
+  let traversals = 0;
+  const catalog = new Proxy(index as Map<string, readonly ConfigurationRootReferenceDescriptor[]>, {
+    get(target, property) {
+      if (property === 'get') {
+        return (key: string) => {
+          lookups.push(key);
+          return Map.prototype.get.call(target, key) as readonly ConfigurationRootReferenceDescriptor[] | undefined;
+        };
+      }
+      if (property === 'values' || property === 'entries' || property === 'keys' || property === Symbol.iterator) {
+        return () => {
+          traversals += 1;
+          throw new Error(`Unexpected catalog traversal through ${String(property)}.`);
+        };
+      }
+      const value = Reflect.get(target, property, target) as unknown;
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return {
+    catalog: catalog as ReadonlyMap<string, readonly ConfigurationRootReferenceDescriptor[]>,
+    lookups,
+    get traversals() { return traversals; },
+  };
+}
 
 function makeInput(left: string, right: string): AdapterCompareInput {
   const leftPath = path.join('left', 'Catalogs', 'Products.xml');

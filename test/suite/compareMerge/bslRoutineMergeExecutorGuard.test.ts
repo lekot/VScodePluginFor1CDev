@@ -3,10 +3,113 @@ import * as path from 'path';
 
 import { indexBslModuleSource, type BslModuleIdentity } from '../../../src/compareMerge/bsl/bslModuleIndexer';
 import { createBslRoutineLogicalMergePlan } from '../../../src/compareMerge/bsl/bslRoutineLogicalMerge';
+import { applyLogicalInsertBlocks } from '../../../src/compareMerge/bsl/bslRoutineLogicalApply';
+import bslRoutineLogicalScannerRuntime = require('../../../src/compareMerge/bsl/bslRoutineLogicalScanner');
 import { validateBslRoutineLogicalMergePlan } from '../../../src/compareMerge/bsl/bslRoutineMergeExecutorGuard';
 import type { BslRoutineLogicalMergePlan } from '../../../src/compareMerge/bsl/bslRoutineMergePlanTypes';
 
 suite('BslRoutineMergeExecutorGuard', () => {
+  test('fails closed when an insertion anchor section or node path is missing', () => {
+    const plan = createPlan();
+    const operation = plan.operations[0]!;
+    const current = snapshot([
+      'Procedure Run()',
+      '  If A Then',
+      '    A = 1;',
+      '  EndIf;',
+      '  If B Then',
+      '    B = 1;',
+      '  EndIf;',
+      '  If C Then',
+      '    C = 1;',
+      '  EndIf;',
+      'EndProcedure',
+    ]);
+    const missingSectionPlan: BslRoutineLogicalMergePlan = {
+      ...plan,
+      operations: [{
+        ...operation,
+        startAnchor: {
+          kind: 'sentinel',
+          parentPath: operation.startAnchor.parentPath,
+          sectionId: 'routine/missing-section',
+          sentinel: 'section-start',
+        },
+      }],
+    };
+    const missingNodePlan: BslRoutineLogicalMergePlan = {
+      ...plan,
+      operations: [{
+        ...operation,
+        startAnchor: {
+          kind: 'node',
+          parentPath: operation.startAnchor.parentPath,
+          sectionId: operation.startAnchor.sectionId,
+          nodeKind: 'if',
+          path: 'routine/missing-node',
+          textHash: 'missing',
+          shapeHash: 'missing',
+        },
+      }],
+    };
+
+    assert.strictEqual(applyLogicalInsertBlocks(current, missingSectionPlan), undefined);
+    assert.strictEqual(applyLogicalInsertBlocks(current, missingNodePlan), undefined);
+  });
+
+  test('rejects non-integer and non-numeric line coordinates from the outline', () => {
+    const plan = createPlan();
+    const operation = plan.operations[0]!;
+    const current = snapshot([
+      'Procedure Run()',
+      '  If A Then',
+      '    A = 1;',
+      '  EndIf;',
+      '  If B Then',
+      '    B = 1;',
+      '  EndIf;',
+      '  If C Then',
+      '    C = 1;',
+      '  EndIf;',
+      'EndProcedure',
+    ]);
+    const sentinelPlan: BslRoutineLogicalMergePlan = {
+      ...plan,
+      operations: [{
+        ...operation,
+        startAnchor: {
+          kind: 'sentinel',
+          parentPath: operation.startAnchor.parentPath,
+          sectionId: operation.sectionId,
+          sentinel: 'section-start',
+        },
+      }],
+    };
+    const originalScan = bslRoutineLogicalScannerRuntime.scanBslRoutineLogicalOutline;
+    const invalidLineValues: unknown[] = [Number.NaN, 1.5, 'not-a-number'];
+    try {
+      for (const invalidLine of invalidLineValues) {
+        bslRoutineLogicalScannerRuntime.scanBslRoutineLogicalOutline = (input) => {
+          const scan = originalScan(input);
+          const section = scan.outline.sections[operation.sectionId]!;
+          return {
+            ...scan,
+            outline: {
+              ...scan.outline,
+              sections: {
+                ...scan.outline.sections,
+                [operation.sectionId]: { ...section, startLine: invalidLine as number },
+              },
+            },
+          };
+        };
+        assert.strictEqual(applyLogicalInsertBlocks(current, sentinelPlan), undefined, `invalid line coordinate ${String(invalidLine)}`);
+      }
+    } finally {
+      bslRoutineLogicalScannerRuntime.scanBslRoutineLogicalOutline = originalScan;
+    }
+  });
+
   test('does not block on full base body hash mismatch when anchors and interval are unchanged', () => {
     const plan = createPlan();
     const current = snapshot([
