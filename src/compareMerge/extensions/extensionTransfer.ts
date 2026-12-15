@@ -89,6 +89,7 @@ export interface ExtensionSemanticSelection {
   readonly adoptedArtifact?: import('./extensionAdoptedSemanticHost').ExtensionAdoptedPreparedArtifact;
   /** Host-captured identity and dependency proof for an ordinary matched own Form under an adopted owner. */
   readonly adoptedOwnForm?: import('./extensionAdoptedOwnFormHost').CapturedAdoptedOwnFormSelection;
+  readonly ownParentForm?: import('./extensionOwnParentFormBslHost').CapturedOwnParentFormSelection;
   /** Captured rights transition proof; the Rights bridge owns its producer/materializer. */
   readonly adoptedRights?: import('./extensionAdoptedRightsBridge').CapturedAdoptedRightsRecipe;
   /** Canonical metadata root QNs affected by this selected adopted Rights patch scope. */

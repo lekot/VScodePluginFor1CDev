@@ -25,6 +25,7 @@ import { scanBslInterceptorBlocks } from '../../extensionSupport/cfeProject/bslI
 import type { MergeFileWitness } from '../merge/mergePreview';
 import { hasChangeAndValidateDecorator } from './extensionInterceptScanner';
 import { matchesCapturedAdoptedOwnFormSelection, type CapturedAdoptedOwnFormSelection } from './extensionAdoptedOwnFormHost';
+import { matchesCapturedOwnParentFormSelection, type CapturedOwnParentFormSelection } from './extensionOwnParentFormBslHost';
 
 const LOGFORM_NAMESPACE = 'http://v8.1c.ru/8.3/xcf/logform';
 
@@ -80,6 +81,7 @@ interface ExtensionFormEventInput {
   readonly sourceFormXml: Buffer;
   readonly rightSnapshotId: string;
   readonly pairedOwnForm?: CapturedAdoptedOwnFormSelection;
+  readonly pairedOwnParentForm?: CapturedOwnParentFormSelection;
 }
 
 type FormModuleFile = ExtensionIndexedObject['sidecarFiles'][number];
@@ -153,8 +155,11 @@ export async function projectExtensionFormEventHandlers(
 async function captureFormModules(input: ExtensionFormEventInput): Promise<CapturedFormModules> {
   const targetModulePath = path.posix.join(path.posix.dirname(input.targetFormPath), 'Form', 'Module.bsl');
   const sourceModulePath = path.posix.join(path.posix.dirname(input.sourceFormPath), 'Form', 'Module.bsl');
-  const targetFiles = input.targetOwner.sidecarFiles.filter((file) => samePath(file.relativePath, targetModulePath));
-  const sourceFiles = input.incomingOwner.sidecarFiles.filter((file) => samePath(file.relativePath, sourceModulePath));
+  const ownParent = input.pairedOwnParentForm;
+  const targetFiles = ownParent ? (samePath(ownParent.targetModuleFile.relativePath, targetModulePath) ? [ownParent.targetModuleFile] : [])
+    : input.targetOwner.sidecarFiles.filter((file) => samePath(file.relativePath, targetModulePath));
+  const sourceFiles = ownParent ? (samePath(ownParent.sourceModuleFile.relativePath, sourceModulePath) ? [ownParent.sourceModuleFile] : [])
+    : input.incomingOwner.sidecarFiles.filter((file) => samePath(file.relativePath, sourceModulePath));
   const result: CapturedFormModules = { targetModulePath, targetFile: targetFiles[0], sourceFile: sourceFiles[0] };
   if (targetFiles.length > 1 || sourceFiles.length > 1) {
     return { ...result, failure: 'Module формы имеет неоднозначный sidecar path.' };
@@ -183,7 +188,7 @@ function buildFormHandlerProjectionState(
     : `${input.row.qualifiedName}.Form.${formName}`;
   const moduleId = canonicalFormModuleId(formQualifiedName);
   const completePairedModule = isCompleteCommonFormPair(input, capture)
-    || isCompleteAdoptedOwnFormPair(input, capture);
+    || isCompleteAdoptedOwnFormPair(input, capture) || isCompleteOwnParentFormPair(input, capture);
   const targetIndex = targetText === undefined ? undefined : completePairedModule
     ? indexBslModuleSource({
       identity: formModuleIdentity(input.targetRoot, input.targetOwner, capture.targetFile, input.targetFormPath, moduleId),
@@ -365,6 +370,23 @@ function isCompleteAdoptedOwnFormPair(input: ExtensionFormEventInput, capture: C
     }));
 }
 
+function isCompleteOwnParentFormPair(input: ExtensionFormEventInput, capture: CapturedFormModules): boolean {
+  const recipe = input.pairedOwnParentForm;
+  if (!recipe || input.row.target !== input.targetOwner || input.row.incoming !== input.incomingOwner
+    || input.row.targetRoot !== input.targetRoot || input.row.incomingRoot !== input.incomingRoot
+    || !input.targetOwner.sidecarRelativePath || !input.incomingOwner.sidecarRelativePath
+    || !capture.targetFile || !capture.sourceFile || !capture.targetContent || !capture.sourceContent) { return false; }
+  const targetPath = path.posix.join(input.targetOwner.sidecarRelativePath.replace(/\\/gu, '/'), 'Forms', recipe.targetIdentity.name, 'Ext', 'Form.xml');
+  const sourcePath = path.posix.join(input.incomingOwner.sidecarRelativePath.replace(/\\/gu, '/'), 'Forms', recipe.sourceIdentity.name, 'Ext', 'Form.xml');
+  return samePath(input.targetFormPath, targetPath) && samePath(input.sourceFormPath, sourcePath)
+    && samePath(capture.targetFile.relativePath, path.posix.join(path.posix.dirname(targetPath), 'Form', 'Module.bsl'))
+    && samePath(capture.sourceFile.relativePath, path.posix.join(path.posix.dirname(sourcePath), 'Form', 'Module.bsl'))
+    && sameHash(hashBuffer(input.targetFormXml), recipe.targetHash) && sameHash(hashBuffer(input.sourceFormXml), recipe.sourceHash)
+    && matchesCapturedOwnParentFormSelection(input.row, { rowId: input.row.id, kind: 'formXml',
+      targetRelativePath: input.targetFormPath, sourceRelativePath: input.sourceFormPath,
+      targetHash: recipe.targetHash, sourceHash: recipe.sourceHash, dependencyWitnesses: recipe.requiredWitnesses, ownParentForm: recipe });
+}
+
 function isCanonicalCommonFormPath(formPath: string, ownerName: string): boolean {
   return samePath(formPath, path.posix.join('CommonForms', ownerName, 'Ext', 'Form.xml'));
 }
@@ -436,7 +458,7 @@ function projectCompletePairedFormModule(state: FormHandlerProjectionState): voi
 
 function pairedFormWitnesses(state: FormHandlerProjectionState): MergeFileWitness[] {
   const { input, capture } = state;
-  const witnesses: MergeFileWitness[] = [...(input.pairedOwnForm?.requiredWitnesses ?? [])];
+  const witnesses: MergeFileWitness[] = [...(input.pairedOwnForm?.requiredWitnesses ?? []), ...(input.pairedOwnParentForm?.requiredWitnesses ?? [])];
   for (const root of [input.targetRoot, input.incomingRoot]) {
     if (root.configurationHash) {witnesses.push({ sourceId: root.sourceId, relativePath: 'Configuration.xml', expectedHash: root.configurationHash, kind: 'file' });}
   }
@@ -445,7 +467,7 @@ function pairedFormWitnesses(state: FormHandlerProjectionState): MergeFileWitnes
       witnesses.push({ sourceId: root.sourceId, relativePath: owner.descriptorRelativePath, expectedHash: owner.descriptorHash, kind: 'file' });
     }
   }
-  for (const [root, owner, relativePath] of [
+  for (const [root, owner, relativePath] of input.pairedOwnParentForm ? [] : [
     [input.targetRoot, input.targetOwner, input.targetFormPath],
     [input.incomingRoot, input.incomingOwner, input.sourceFormPath],
   ] as const) {

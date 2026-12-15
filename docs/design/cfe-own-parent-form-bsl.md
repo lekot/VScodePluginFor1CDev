@@ -35,6 +35,28 @@ SemanticProjection остаётся orchestration-точкой и не полу�
 - Разрешённый child получает configuration, parent descriptor, child descriptor, Form body и Form Module witnesses и направляется в существующий BSL composer. Для неизменённого UUID child не добавляется global UUID proof.
 - Существующие контракты adopted/borrowed/base/unpaired остаются неизменными. Для нового маршрута использовать собственный recipe discriminator, не переиспользовать adopted authorization как разрешение own-parent пары.
 
+## Контракты и поток данных фазы B
+
+### Допуск родителя
+
+`prepareExtensionOwnParentForms({ row, targetRoot, incomingRoot })` возвращает подготовленные совпавшие Forms и их recipes. Подготовка разрешена только для CFE↔CFE, когда обе стороны own, тип входит в Catalog, Document или DataProcessor, тип и qualified name совпадают, UUID родителя одинаков и ненулевой. Требуются `row.action === 'full-copy'`, отсутствие `row.reason` и точные ссылки `row.target` и `row.incoming` на проверяемые owner. Проверяется согласованность типа и имени identity с объектами и строкой. Значение `row.mergeable` и разрешение на изменение не ограничивают подготовку равной пары. Выбор изменений остаётся под действующими проверками разрешений и кандидатов.
+
+### Capture и recipe
+
+Для каждой стороны используется `captureOwnFormOwner`, затем `captureOwnFormFromOwner`. Контекст живёт в пределах подготовки. Совпадение child требует exact name, type Form, одинаковый ненулевой UUID и единственную регистрацию на обеих сторонах. Descriptor и body должны иметь canonical пути, точные indexed hashes и пройти действующие проверки namespace, version, identity и отсутствия BaseForm. Для Form Module требуются единственный canonical путь и captured bytes с совпадающим hash на обеих сторонах. Неполная или неоднозначная пара не получает нового маршрута.
+
+`CapturedOwnParentFormSelection` имеет discriminator `kind: 'own-parent-form'`, `rowId`, ссылки `targetOwner` и `sourceOwner`, обе child identities, пути и hashes тел, а также `requiredWitnesses`. Witnesses содержат Configuration.xml обеих сторон, parent descriptors, child descriptors и Form bodies. Для BSL composer добавляются witnesses обоих Form Module. Global UUID snapshot для неизменённого child UUID не создаётся.
+
+Результат подготовки содержит `matchedForms: readonly CapturedOwnParentFormMatch[]`. Каждый match содержит `recipe: CapturedOwnParentFormSelection`, `targetXml: Buffer` и `sourceXml: Buffer`. Recipe хранит `targetIdentity` и `sourceIdentity` типа `CapturedOwnFormIdentity`, `targetRelativePath`, `sourceRelativePath`, `targetHash` и `sourceHash` тел. При отсутствии допустимых пар список пуст. Ошибка одного child не исключает соседние подтверждённые пары.
+
+Recipe сохраняет ссылки на indexed child descriptor и module files. Materializer повторно проверяет canonical пути и обязательные file witnesses обеих конфигураций, родителей, child descriptors, тел и модулей с точными hashes. Подмена пути, отсутствие witness или неверный kind блокируют выбор. Проверка использует сохранённые ссылки без обхода sidecars.
+
+### Проекция и исполнение
+
+Подготовленные пары поступают в `appendExtensionFormProjectionNodes`. Его capture получает отдельное необязательное поле `pairedOwnParentForm`. `projectExtensionFormEventHandlers` принимает recipe и проверяет отдельный complete gate с точными row, owner, identity, путями, hashes и canonical module. После допуска используется существующий BSL composer, включая равные Form XML и равные модули. Candidate witnesses содержат обязательные witnesses recipe и физических модулей. Gate adopted и CommonForm сохраняют прежние условия.
+
+`ExtensionSemanticSelection` получает необязательное `ownParentForm`. Поле передаётся через `compareArtifact` и `projectAdapterNode` вместе с dependency witnesses. Materializer проверяет точное соответствие recipe строке, owner, путям, hashes и обязательным witnesses, когда поле присутствует. Обычная XML selection сохраняет действующий маршрут. Из общего paired sidecar loop исключаются только пути успешно подготовленных пар, чтобы не дублировать XML и BSL. Остальные пути сохраняют прежнее поведение.
+
 ## План реализации
 
 ### Коммит A — Extract strict own Form owner capture
@@ -45,9 +67,13 @@ SemanticProjection остаётся orchestration-точкой и не полу�
 
 ### Коммит B — Authorize own-parent CFE Forms and route BSL
 
-- `src/compareMerge/extensions/extensionOwnParentFormBslHost.ts` — добавить отдельные proof, strict child matching, witness set и передачу допустимого module в существующий BSL composer.
-- `src/compareMerge/extensions/extensionSemanticProjection.ts` — добавить вызов orchestration helper без роста hotspot-логики.
-- `test/suite/compareMerge/extensionCompare.test.ts` — проверить equal/deep paired Forms; композицию XML, logical, source-only и handler selections в одну запись с сохранением BOM/EOL и неизменностью source; отрицательную матрицу по типу/ownership/name/UUID/registration/path/BaseForm/unpaired и drift до preview и после approval. Own-only CFE compare должен сохранить creator count 0.
+- `src/compareMerge/extensions/extensionOwnParentFormBslHost.ts` — добавить проверку родителя, подготовку строгих child pairs и проверку recipe. Контракты `prepareExtensionOwnParentForms({ row, targetRoot, incomingRoot })` и `CapturedOwnParentFormSelection` задаются выше. Ошибки capture закрывают только затронутую пару.
+- `src/compareMerge/extensions/extensionAdoptedFormProjection.ts` и `extensionLinkedDesignerBsl.ts` — передать `pairedOwnParentForm` в обработчики событий и проверить отдельный complete gate. Использовать текущий composer, его проверки кандидатов и witnesses модулей. Сохранить отдельные adopted и CommonForm gates.
+- `src/compareMerge/extensions/extensionTransfer.ts` и `extensionMaterializer.ts` — передать `ownParentForm?: CapturedOwnParentFormSelection` в selection и проверять recipe при materialization. Сохранить действующие XML и adopted маршруты.
+- `src/compareMerge/extensions/extensionSemanticProjection.ts` — вызвать подготовку и общий Form projection helper, передать recipe через `compareArtifact` и `projectAdapterNode`. Исключить только подготовленные пути из общей обработки paired sidecars. Вынести существующую оркестрацию paired sidecars в отдельный модуль с сохранением callbacks и результатов, чтобы соблюсти лимит архитектурной проверки без уплотнения строк.
+- `test/suite/compareMerge/extensionCompare.test.ts` — сначала добавить воспроизводящие Red на публичном own-parent fixture из `writeNestedOwnFormFixture` с CFE с обеих сторон, одинаковым parent UUID и без CF баз. Проверить равную пару и глубокое BSL сравнение, совместный выбор XML, logical, source-only и handler с одной записью XML и одной записью модуля, сохранение BOM/EOL target и неизменность source. Проверить own-only snapshot creator count 0.
+- В том же тестовом файле проверить отрицательные случаи для ownership, parent UUID, child identity, повторной регистрации, путей, descriptor, BaseForm и unpaired. Проверить изоляцию C&V и malformed процедур. Проверить drift Configuration.xml, parent descriptor, child descriptor, body и module на обеих сторонах до preview и после approval. Временные каталоги удалять в finally, включая ошибки setup.
+- После Red реализовать контракты и прогнать целевые Mocha suites, compile, lint и архитектурные проверки. Полные suites, smoke и matrix локально не запускать.
 
 ## Приёмка
 
@@ -61,8 +87,18 @@ Runtime Red на трёх matched Forms показал по 3 чтения paren
 
 Контекст создаётся при первом обращении в пределах подготовки. Одинаковые root и owner в разных ролях используют один capture, следующая подготовка захватывает их заново. Строки путей нормализуются по прежним правилам, повторные пути сохраняют multiplicity и блокируют неоднозначный descriptor или body. При отсутствии Forms физические чтения не выполняются. Проверка отсутствия физического nested descriptor в базе остаётся отдельной для каждого имени.
 
-Фаза B остаётся нереализованной. Нативная проверка 1С, полный suite, smoke и matrix локально не запускались.
+На момент приёмки фазы A фаза B оставалась нереализованной. Нативная проверка 1С, полный suite, smoke и matrix локально не запускались.
 
 Quality Gate фазы A прошёл production compile, строгий lint, архитектурные проверки и проверку diff затронутых файлов. Проверка типов тестового проекта прошла. Целевые host и UUID ownership suites дали 46 passing, выборка own Form из extensionCompare дала 15 passing с тайм-аутом 30 секунд. Независимый прогон дал 58 passing. Ревью кода замечаний не выявило.
 
 UI, нативная проверка 1С и UH не проверялись.
+
+## Приёмка фазы B
+
+Runtime Red на равной и составной own-parent паре дал 2 ошибки с уровнем анализа partial вместо complete. После реализации обе проверки прошли. Целевой публичный набор дал 6 успешных тестов с тайм-аутом 120 секунд для матрицы drift. Проверены Catalog, Document и DataProcessor, нулевое число вызовов UUID snapshot creator, 9 отрицательных сценариев, 20 сочетаний drift до preview и после approval. Проверены изоляция C&V и malformed процедур и выбор здорового соседнего Form Module.
+
+Составной выбор создаёт одну запись Form.xml и одну запись Module.bsl, сохраняет BOM и CRLF target и исходные bytes source. Проверка типов тестового проекта, LOC guard и scoped diff check прошли. Полные suites, smoke и matrix локально не запускались. UI, нативная проверка 1С и UH не проверялись.
+
+Повторная проверка matcher началась с Runtime Red. Он принял 21 поддельный вариант, включая неканонический путь и отсутствующие или неверные по kind witnesses каждой стороны. После исправления проверка отклонила все варианты. Recipe хранит ссылки на indexed child descriptor и module files. Проверяются canonical пути, kind file и точные hashes Configuration.xml, parent descriptor, child descriptor, Form.xml и Module.bsl обеих сторон.
+
+Повторный Quality Gate прошёл production compile, строгий lint и архитектурные проверки. Финальное ревью кода замечаний не выявило. Проверка типов тестового проекта прошла, host suite дал 10 успешных тестов, публичная выборка own-parent и прежних nested Forms дала 16. Расширенный целевой прогон завершился с кодом 0 и результатом 199 passing за 4 минуты. Он включал extensionCompare, linkedDesignerPackages, extensionAdoptedSemanticHost, extensionAdoptedUuidOwnership и extensionAdoptedFormVisibility.

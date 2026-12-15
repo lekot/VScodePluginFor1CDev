@@ -14,7 +14,7 @@ import { overlaySimpleProperties, replaceRootUuid } from './extensionXmlOverlay'
 import { buildSemanticObjectOutput } from './extensionSemanticMaterializer';
 import { buildRootPurposeConfigurationOutput } from './extensionRootPurposeMaterializer';
 import { createCapturedExtensionWriteCandidate } from './extensionCapturedWriteBuilder';
-import { hydrateSelectedObjectSidecars, outputPathCollision } from './extensionMaterializerSupport';
+import { compareDiagnostic, findOwnBaseObject, hydrateSelectedObjectSidecars, outputPathCollision } from './extensionMaterializerSupport';
 import { scanExtensionXmlDependencies, type ExtensionMetadataReference } from './extensionDependencyScanner';
 import { unsupportedExtensionInterceptReason } from './extensionInterceptScanner';
 import { materializeExtensionLinkedDesignerPackages } from './extensionLinkedDesignerPackageWrites';
@@ -24,6 +24,7 @@ import { validateDeletedExtensionFormReferences } from './extensionLinkedDesigne
 import { addRecorderWitnesses, buildRecorderPreflight } from './extensionRecorderPreflight';
 import { adoptedRoleRightsWholeTransferBlocker, sameExtensionRelativePath } from './extensionRoleRightsWholeTransferPolicy';
 import { matchesCapturedAdoptedOwnFormSelection } from './extensionAdoptedOwnFormHost';
+import { matchesCapturedOwnParentFormSelection } from './extensionOwnParentFormBslHost';
 import { selectedAdoptedRightsReference, selectedOutputDeclaresCfeObject } from './extensionSelectedOutputDependencies';
 import type { ExtensionObjectOutput, ExtensionOutputWrite } from './extensionMaterializerTypes';
 import { applyRootPropertiesIfSelected, selectedExtensionRootProperties } from './extensionRootPropertiesMaterializer';
@@ -161,8 +162,10 @@ export async function materializeExtensionSelection(
     }
     const ordinarySemanticAction = Boolean(row?.mergeable && row.action
       && (row.action === 'full-copy' || row.action === 'adopted-cfe-copy'));
+    const ownParentSelectionsValid = rowSelections.every((selection) => !selection.ownParentForm
+      || Boolean(row && matchesCapturedOwnParentFormSelection(row, selection)));
     const adoptedSemanticAllowed = Boolean(adoptedOverlayAction || adoptedSemanticAction) && adoptedArtifactsMatch;
-    if (!row?.incoming || !row.target || !(ordinarySemanticAction || adoptedSemanticAllowed)) {
+    if (!row?.incoming || !row.target || !ownParentSelectionsValid || !(ordinarySemanticAction || adoptedSemanticAllowed)) {
       diagnostics.push(compareDiagnostic('Семантическое XML-слияние доступно только для сопоставленных собственных объектов и adopted объектов CFE с подтверждённой базой.', RIGHT_SOURCE_ID, rowId));
     }
   }
@@ -968,23 +971,6 @@ function expectedTargetHashAtCompare(
     return existingSidecar.hash;
   }
   return MISSING_TARGET_HASH;
-}
-
-function findOwnBaseObject(base: ExtensionMetadataIndex, type: string, uuid: string): ExtensionIndexedObject | undefined {
-  return base.objects.find((object) => object.valid && object.identity?.ownership === 'own'
-    && object.metadataType === type && object.identity.uuid.toLowerCase() === uuid.toLowerCase());
-}
-
-function compareDiagnostic(message: string, sourceId: string, nodeId?: string): CompareMessage {
-  return {
-    severity: 'error',
-    code: 'EXTENSION_TRANSFER_BLOCKED',
-    phase: 'compare',
-    sourceId,
-    nodeId,
-    blocking: true,
-    suggestedAction: message,
-  };
 }
 
 function rootPurposeRow(input: ExtensionMaterializerInput): ExtensionTransferRow {

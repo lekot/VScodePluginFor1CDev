@@ -19,6 +19,7 @@ import { MISSING_TARGET_HASH, type XmlPatchPayload } from '../../../src/compareM
 import type { ExtensionIndexedObject, ExtensionMetadataIndex } from '../../../src/compareMerge/extensions/extensionMetadataIndex';
 import type { ExtensionTransferRow } from '../../../src/compareMerge/extensions/extensionTransfer';
 import { prepareExtensionAdoptedOwnForms } from '../../../src/compareMerge/extensions/extensionAdoptedOwnFormHost';
+import { matchesCapturedOwnParentFormSelection, prepareExtensionOwnParentForms } from '../../../src/compareMerge/extensions/extensionOwnParentFormBslHost';
 import { writeDesignerConfiguration, type ExtensionCompareRootType } from '../../helpers/extensionCompareFixtures';
 
 const MD = 'http://v8.1c.ru/8.3/MDClasses';
@@ -36,6 +37,42 @@ const CONFIGURATION_UUID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const CONFIGURATION_NAME = 'Adopted semantic host fixture';
 
 suite('Extension adopted semantic host seam (#335)', () => {
+  test('rejects forged own-parent Form paths and incomplete or mistyped witnesses', async () => withRoots(async (roots) => {
+    const ownerXml = descriptor({ uuid: CFE_UUID, forms: ['Main'] });
+    const files = [
+      { relativePath: 'Catalogs/Products/Forms/Main.xml', content: formDescriptor({ uuid: BASE_FORM_UUID }) },
+      { relativePath: 'Catalogs/Products/Forms/Main/Ext/Form.xml', content: formXml('Main') },
+      { relativePath: 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', content: Buffer.from('Procedure Existing()\nEndProcedure\n') },
+    ];
+    const target = await indexedObject(roots.target, 'left', 'Catalog', 'Products', 'Catalogs/Products.xml', ownerXml, files);
+    const source = await indexedObject(roots.source, 'right', 'Catalog', 'Products', 'Catalogs/Products.xml', ownerXml, files);
+    const targetRoot = await rootIndex(roots.target, 'target', 'left', 'cfe', [target]);
+    const sourceRoot = await rootIndex(roots.source, 'source', 'right', 'cfe', [source]);
+    const row: ExtensionTransferRow = { ...transferRow({ targetRoot, incomingRoot: sourceRoot, target, incoming: source,
+      action: 'overlay-adopted' }), action: 'full-copy' };
+    const prepared = await prepareExtensionOwnParentForms({ row, targetRoot, incomingRoot: sourceRoot });
+    const recipe = prepared.matchedForms[0]?.recipe;
+    assert.ok(recipe);
+    if (!recipe) { return; }
+    const selection = (candidate: typeof recipe) => ({ rowId: row.id, kind: 'formXml' as const,
+      targetRelativePath: candidate.targetRelativePath, sourceRelativePath: candidate.sourceRelativePath,
+      targetHash: candidate.targetHash, sourceHash: candidate.sourceHash,
+      dependencyWitnesses: candidate.requiredWitnesses, ownParentForm: candidate });
+    assert.strictEqual(matchesCapturedOwnParentFormSelection(row, selection(recipe)), true);
+    const cases: { id: string; recipe: typeof recipe }[] = [{ id: 'noncanonical body path',
+      recipe: { ...recipe, targetRelativePath: 'Catalogs/Products/Forms/Main/Ext/Other.xml' } }];
+    for (const sourceId of ['target', 'source']) {
+      for (const relativePath of ['Configuration.xml', 'Catalogs/Products.xml', 'Catalogs/Products/Forms/Main.xml',
+        'Catalogs/Products/Forms/Main/Ext/Form.xml', 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl']) {
+        const matches = (witness: typeof recipe.requiredWitnesses[number]) => witness.sourceId === sourceId && witness.relativePath === relativePath;
+        cases.push({ id: `missing ${sourceId}:${relativePath}`, recipe: { ...recipe, requiredWitnesses: recipe.requiredWitnesses.filter((w) => !matches(w)) } });
+        cases.push({ id: `wrong kind ${sourceId}:${relativePath}`, recipe: { ...recipe, requiredWitnesses: recipe.requiredWitnesses.map((w) => matches(w) ? { ...w, kind: 'directory' as const } : w) } });
+      }
+    }
+    const accepted = cases.filter((item) => matchesCapturedOwnParentFormSelection(row, selection(item.recipe))).map((item) => item.id);
+    assert.deepStrictEqual(accepted, [], 'forged paths and incomplete or mistyped proof must fail closed');
+  }));
+
   test('captures each owner and indexes sidecars once for multiple matched own Forms', async () => withRoots(async (roots) => {
     const names = ['Main', 'List', 'Item'];
     const formUuids = [BASE_FORM_UUID, CFE_FORM_UUID, CHILD_UUID];
