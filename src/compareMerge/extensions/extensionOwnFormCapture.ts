@@ -7,8 +7,8 @@ import { elementChildren, parseXmlDocument, textContent } from '../xml/xmlDom';
 import { namespaceUriForName } from '../adapters/semanticXml/semanticXmlIdentity';
 import type { ExtensionCapturedFile, ExtensionIndexedObject, ExtensionMetadataIndex } from './extensionMetadataIndex';
 
-const MDCLASSES_NAMESPACE = 'http://v8.1c.ru/8.3/MDClasses';
-const LOGFORM_NAMESPACE = 'http://v8.1c.ru/8.3/xcf/logform';
+const MDCLASSES_NAMESPACE = 'http://v8.1c.ru/8.3/MDClasses'; // NOSONAR: fixed 1C XML namespace; HTTPS names a different namespace.
+const LOGFORM_NAMESPACE = 'http://v8.1c.ru/8.3/xcf/logform'; // NOSONAR: fixed 1C XML namespace; no network request is made.
 const UUID_PATTERN = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/iu;
 
 export interface CapturedOwnFormIdentity {
