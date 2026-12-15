@@ -10,6 +10,12 @@ import {
   type CapturedOwnFormIdentity,
 } from './extensionOwnFormCapture';
 
+const OWN_PARENT_FORM_TYPES = new Set([
+  'Catalog', 'Document', 'DataProcessor', 'Report', 'InformationRegister', 'ChartOfAccounts',
+  'ChartOfCharacteristicTypes', 'ChartOfCalculationTypes', 'ExchangePlan', 'BusinessProcess', 'Task',
+  'AccumulationRegister', 'AccountingRegister', 'CalculationRegister', 'DocumentJournal', 'FilterCriterion', 'Enum', 'SettingsStorage',
+]);
+
 export interface CapturedOwnParentFormSelection {
   readonly kind: 'own-parent-form';
   readonly rowId: string;
@@ -43,7 +49,7 @@ export function isOwnParentFormOwnerPair(row: ExtensionTransferRow, targetRoot: 
     && targetRoot.rootKind === 'cfe' && incomingRoot.rootKind === 'cfe'
     && row.action === 'full-copy' && !row.reason && target.valid && source.valid
     && target.supportedRootType && source.supportedRootType && !target.unsupportedReason && !source.unsupportedReason
-    && ['Catalog', 'Document', 'DataProcessor'].includes(target.metadataType)
+    && OWN_PARENT_FORM_TYPES.has(target.metadataType)
     && target.metadataType === source.metadataType && left.type === target.metadataType && right.type === source.metadataType
     && left.ownership === 'own' && right.ownership === 'own' && left.name === target.name && right.name === source.name
     && target.qualifiedName === source.qualifiedName && row.qualifiedName === target.qualifiedName

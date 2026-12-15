@@ -19,7 +19,7 @@ import type { CompareTreeNode } from '../../../src/compareMerge/compareTreeTypes
 import type { CompareDisplayNode } from '../../../src/compareMerge/projection/compareDisplayTree';
 import { elementChildren, parseXmlDocument, textContent, type XmlElement } from '../../../src/compareMerge/xml/xmlDom';
 import { namespaceUriForName } from '../../../src/compareMerge/adapters/semanticXml/semanticXmlIdentity';
-import { METADATA_TYPE_DESCRIPTORS } from '../../../src/constants/metadataTypeDescriptors';
+import { getMetadataTypeDescriptorByRootTag, METADATA_TYPE_DESCRIPTORS } from '../../../src/constants/metadataTypeDescriptors';
 import { createMergeMutationTestRuntime } from './mergeMutationTestSupport';
 import {
   createExtensionCompareTempRoot,
@@ -2278,6 +2278,85 @@ suite('Extension-aware configuration compare', () => {
         assert.ok(targetOnly && !targetOnly.mergeable, 'the target-only nested Form procedure must remain visible and unselected');
       } finally {
         await compare.dispose();
+      }
+    });
+  });
+
+  test('own-parent Form profile covers the documented 18 types and executes selected routines', async function (this: Mocha.Context) {
+    this.timeout(120000);
+    const types = [
+      'Catalog', 'Document', 'DataProcessor', 'Report', 'InformationRegister', 'ChartOfAccounts',
+      'ChartOfCharacteristicTypes', 'ChartOfCalculationTypes', 'ExchangePlan', 'BusinessProcess', 'Task',
+      'AccumulationRegister', 'AccountingRegister', 'CalculationRegister', 'DocumentJournal', 'FilterCriterion', 'Enum', 'SettingsStorage',
+    ] as const satisfies readonly ExtensionCompareRootType[];
+    const uuidContext = require('../../../src/compareMerge/extensions/adoptedDesignerUuidContext') as typeof import('../../../src/compareMerge/extensions/adoptedDesignerUuidContext');
+    const descriptor = Object.getOwnPropertyDescriptor(uuidContext, 'createExtensionAdoptedUuidSnapshot');
+    assert.ok(descriptor?.configurable);
+    let calls = 0;
+    Object.defineProperty(uuidContext, 'createExtensionAdoptedUuidSnapshot', { ...descriptor, value: () => { calls += 1; throw new Error('Unexpected UUID snapshot'); } });
+    try {
+      await withTempRoot(async (tempRoot) => {
+        const incomplete: string[] = [];
+        for (const parentType of types) {
+          const caseRoot = path.join(tempRoot, parentType);
+          const targetText = 'Procedure Existing()\r\n  Value = 1;\r\nEndProcedure\r\n\r\nProcedure TargetOnly()\r\n  Keep = 1;\r\nEndProcedure\r\n';
+          const sourceText = 'Procedure Existing()\r\n  Value = 1;\r\nEndProcedure\r\n\r\nProcedure Added()\r\n  Incoming = 2;\r\nEndProcedure\r\n';
+          const fixture = await writeNestedOwnFormFixture(caseRoot, { ownParent: true, parentType, parentName: 'Example',
+            targetModule: Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from(targetText)]), sourceModule: sourceText });
+          const sourceBefore = await fs.readFile(path.join(fixture.source, fixture.module));
+          const sourceOwnerBefore = await fs.readFile(path.join(fixture.source, fixture.ownerDescriptor));
+          const targetOwnerBefore = await fs.readFile(path.join(fixture.target, fixture.ownerDescriptor));
+          const compare = await openCompare(caseRoot, fixture.target, fixture.source, { withRuntime: true });
+          try {
+            const moduleId = `${parentType}.Example.Form.Nested.FormModule`;
+            const module = collectNodes(compare.result.projection.root).find((node) => node.kind === 'bslModule' && node.presentation?.qualifiedName === moduleId);
+            const added = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+            if (module?.presentation?.bslRoutineAnalysis !== 'complete' || !added?.mergeable) {
+              incomplete.push(`${parentType}: ${module?.presentation?.bslRoutineAnalysis ?? 'missing module'}`);
+              continue;
+            }
+            assert.ok(module.children.some((node) => node.label === 'TargetOnly' && node.status === 'leftOnly'), parentType);
+            const preview = await createPreview(compare.result, [added.id]);
+            assert.strictEqual(preview.items.length, 1, `${parentType}: ${JSON.stringify(preview.items)}`);
+            await execute(compare.result, preview.previewId);
+            const output = await fs.readFile(path.join(fixture.target, fixture.module));
+            assert.deepStrictEqual(output.subarray(0, 3), Buffer.from([0xEF, 0xBB, 0xBF]), parentType);
+            const text = output.subarray(3).toString('utf8');
+            assert.doesNotMatch(text, /(^|[^\r])\n/u, parentType);
+            assert.match(text, /Procedure TargetOnly\(\)\r\n  Keep = 1;\r\nEndProcedure\r\n/u, parentType);
+            assert.match(text, /Incoming = 2;/u, parentType);
+            assert.deepStrictEqual(await fs.readFile(path.join(fixture.source, fixture.module)), sourceBefore, parentType);
+            assert.deepStrictEqual(await fs.readFile(path.join(fixture.source, fixture.ownerDescriptor)), sourceOwnerBefore, parentType);
+            assert.deepStrictEqual(await fs.readFile(path.join(fixture.target, fixture.ownerDescriptor)), targetOwnerBefore, parentType);
+          } finally { await compare.dispose(); }
+        }
+        assert.deepStrictEqual(incomplete, [], 'all documented types must expose complete selectable modules');
+      });
+      assert.strictEqual(calls, 0);
+    } finally { Object.defineProperty(uuidContext, 'createExtensionAdoptedUuidSnapshot', descriptor!); }
+  });
+
+  test('own-parent Form profile leaves Constant and unknown root types on the legacy route', async function (this: Mocha.Context) {
+    this.timeout(60000);
+    await withTempRoot(async (tempRoot) => {
+      for (const type of ['Constant', 'UnknownType'] as const) {
+        const caseRoot = path.join(tempRoot, type);
+        const fixture = await writeNestedOwnFormFixture(caseRoot, { ownParent: true, parentType: 'Constant', parentName: 'Example' });
+        if (type === 'UnknownType') {
+          for (const root of [fixture.target, fixture.source]) {
+            for (const relative of ['Configuration.xml', fixture.ownerDescriptor]) {
+              const file = path.join(root, relative);
+              const text = await fs.readFile(file, 'utf8');
+              await fs.writeFile(file, text.replace(/\bConstant\b/gu, 'UnknownType'));
+            }
+          }
+        }
+        const compare = await openCompare(caseRoot, fixture.target, fixture.source, { withRuntime: true });
+        try {
+          const nodes = collectNodes(compare.result.projection.root);
+          assert.ok(!nodes.some((node) => node.kind === 'bslModule' && node.presentation?.bslRoutineAnalysis === 'complete'
+            && node.presentation.qualifiedName?.includes('.Form.Nested.')), type);
+        } finally { await compare.dispose(); }
       }
     });
   });
@@ -6014,7 +6093,7 @@ interface NestedOwnFormFixtureOptions {
   readonly ownParent?: boolean;
   readonly sourceParentUuid?: string;
   readonly sourceParentAdopted?: boolean;
-  readonly parentType?: 'Catalog' | 'Document' | 'DataProcessor';
+  readonly parentType?: ExtensionCompareRootType;
   readonly parentName?: string;
   readonly formName?: string;
   readonly targetFormName?: string;
@@ -6055,11 +6134,14 @@ async function writeNestedOwnFormFixture(
   options: NestedOwnFormFixtureOptions = {},
 ): Promise<NestedOwnFormFixturePaths> {
   const parentType = options.parentType ?? 'Catalog';
-  const parentName = options.parentName ?? (parentType === 'Catalog' ? 'Products' : parentType === 'Document' ? 'Sales' : 'Worker');
+  const defaultNames: Partial<Record<ExtensionCompareRootType, string>> = { Catalog: 'Products', Document: 'Sales', DataProcessor: 'Worker' };
+  const parentName = options.parentName ?? defaultNames[parentType] ?? 'Example';
   const formName = options.formName ?? 'Nested';
   const targetFormName = options.targetFormName ?? formName;
   const sourceFormName = options.sourceFormName ?? formName;
-  const folderName = parentType === 'Catalog' ? 'Catalogs' : parentType === 'Document' ? 'Documents' : 'DataProcessors';
+  const parentDescriptor = getMetadataTypeDescriptorByRootTag(parentType);
+  if (!parentDescriptor) { throw new Error(`Unknown fixture parent type ${parentType}`); }
+  const folderName = parentDescriptor.designerFolder;
   const ownerFolder = `${folderName}/${parentName}`;
   const paths = {
     target: path.join(caseRoot, 'target-cfe'),

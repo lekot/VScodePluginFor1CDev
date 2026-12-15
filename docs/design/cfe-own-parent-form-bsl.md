@@ -102,3 +102,51 @@ Runtime Red на равной и составной own-parent паре дал 2
 Повторная проверка matcher началась с Runtime Red. Он принял 21 поддельный вариант, включая неканонический путь и отсутствующие или неверные по kind witnesses каждой стороны. После исправления проверка отклонила все варианты. Recipe хранит ссылки на indexed child descriptor и module files. Проверяются canonical пути, kind file и точные hashes Configuration.xml, parent descriptor, child descriptor, Form.xml и Module.bsl обеих сторон.
 
 Повторный Quality Gate прошёл production compile, строгий lint и архитектурные проверки. Финальное ревью кода замечаний не выявило. Проверка типов тестового проекта прошла, host suite дал 10 успешных тестов, публичная выборка own-parent и прежних nested Forms дала 16. Расширенный целевой прогон завершился с кодом 0 и результатом 199 passing за 4 минуты. Он включал extensionCompare, linkedDesignerPackages, extensionAdoptedSemanticHost, extensionAdoptedUuidOwnership и extensionAdoptedFormVisibility.
+
+## Фаза C — расширение профиля own-parent
+
+### Основание и границы
+
+Таблица типов подтверждена в `C:/reps/cc-1c-skills/.claude/skills/form-add/SKILL.md`, строки 53–65. Пути Form.xml, Module.bsl и регистрация подтверждены в `scripts/form-add.ps1`, строки 265–374, 556–558, 607–641 и 713–763 в том же каталоге skill. Для имён каталогов используется существующий реестр `src/constants/metadataTypeDescriptors.ts`.
+
+| Тип | Каталог |
+| --- | --- |
+| Catalog | Catalogs |
+| Document | Documents |
+| DataProcessor | DataProcessors |
+| Report | Reports |
+| InformationRegister | InformationRegisters |
+| ChartOfAccounts | ChartsOfAccounts |
+| ChartOfCharacteristicTypes | ChartsOfCharacteristicTypes |
+| ChartOfCalculationTypes | ChartsOfCalculationTypes |
+| ExchangePlan | ExchangePlans |
+| BusinessProcess | BusinessProcesses |
+| Task | Tasks |
+| AccumulationRegister | AccumulationRegisters |
+| AccountingRegister | AccountingRegisters |
+| CalculationRegister | CalculationRegisters |
+| DocumentJournal | DocumentJournals |
+| FilterCriterion | FilterCriteria |
+| Enum | Enums |
+| SettingsStorage | SettingsStorages |
+
+Профиль использует явный список этих 18 типов. Constant не имеет собственных Forms. Внешние обработки и отчёты не входят в реестр корневых объектов конфигурации. Неизвестные и остальные типы сохраняют прежнее поведение. Расширяется только проверка типа родителя. Условия CFE↔CFE, own, идентичности родителя и child, canonical paths, file witnesses и маршрутизация через существующий composer остаются прежними. Маршруты adopted, borrowed, mixed, BaseForm и unpaired не расширяются.
+
+### План изменения
+
+- `test/suite/compareMerge/extensionCompare.test.ts` — обобщить `writeNestedOwnFormFixture` с помощью реестра типов и его `designerFolder`, учитывая `FilterCriterion` и `FilterCriteria`. Сохранить прежние значения по умолчанию для adopted fixtures. Добавить публичную параметризованную проверку всех 18 типов с полным сравнением и выбором процедуры через preview, approval и execute. Проверить сохранение target BOM/EOL, неизменность source и нулевое число вызовов UUID snapshot creator. Отдельно проверить Constant и неизвестный тип, сохранив прежний маршрут.
+- Перед изменением production подтвердить Runtime Red для 15 новых типов. Ошибки отсутствующей поддержки реестра зафиксировать отдельно.
+- `src/compareMerge/extensions/extensionOwnParentFormBslHost.ts` — заменить список типов явным списком 18 типов. Остальные проверки и контракты сохранить.
+- Выполнить целевую проверку типов и Mocha с тайм-аутом 120 секунд для параметризованной проверки. Затем выполнить compile, lint и архитектурные проверки. Полные suites, smoke и matrix локально не запускать.
+
+## Приёмка фазы C
+
+Runtime Red показал partial для 15 новых типов. Catalog, Document и DataProcessor уже проходили проверку. Constant и неизвестный тип сохранили прежний маршрут.
+
+После расширения явного списка все 18 типов прошли публичное сравнение, preview, approval и execute выбранной процедуры. Проверены сохранение BOM и CRLF target, сохранность target-only процедуры, неизменность source и отсутствие вызовов UUID snapshot creator. Для FilterCriterion использован каталог FilterCriteria из реестра.
+
+Проверка типов тестового проекта прошла. Целевая публичная выборка дала 8 успешных тестов, включая проверки фазы B. Host, UUID ownership и видимость adopted Forms дали 49 успешных тестов. Выборка прежних nested Form BSL дала 11 успешных тестов. Полные suites, smoke и matrix локально не запускались. Нативная проверка 1С, UI и UH не проводились.
+
+Независимый Quality Gate фазы C прошёл production compile, строгий lint и архитектурные проверки. Scoped diff check прошёл, ранее отслеживаемые игнорируемые файлы отсутствовали. Ревью кода замечаний не выявило. Независимые целевые прогоны дали 18 тестов Form и 49 тестов host, UUID ownership и visibility, всего 67 passing.
+
+Историческая проверка предыдущего коммита B `a8288123d4624fcc81da477fe48aa4a9acbd7c87` показала успешные CI, CodeQL и Sonar. API Quality Gate вернул OK, число нерешённых замечаний составило 0. Результат удалённых проверок нового коммита C пока не зафиксирован.
