@@ -170,3 +170,23 @@ Stage target and source drift both before preview and after approval for nested 
 - The negative proof matrix covered child UUID/name mismatch, invalid registration and standalone Form data, inherited/base Form evidence, base registration and anchor mismatch, mixed roots, and missing module captures. C&V and conditional procedures stayed blocked, malformed BSL produced a visible diagnostic, and a healthy sibling Form routine remained selectable.
 - The root production compile and strict lint passed. A formatting-only change put `payload` and `pairedOwnForm` on one line; LOC, composition, and writer guards passed afterward.
 - The final targeted extensionCompare, linkedDesignerPackages and extensionAdoptedSemanticHost run passed 151 tests. No CI result is claimed for the resulting commit here. Native acceptance was not run.
+
+## Next bounded increment: paired own nested Command BSL modules
+
+### Scope and contracts
+
+Project routines only for a matched own/own CFE parent row whose roots, metadata type and qualified name match exactly, whose nonzero parent UUID matches, and whose row is eligible `full-copy` with no reason. On both sides, require one exact registered `Command` name in the parent's MDClasses `ChildObjects`, one canonical nested `Commands/<name>.xml` descriptor proving `Command`, the exact name and a matching nonzero own UUID, and one canonical `Commands/<name>/Ext/CommandModule.bsl`. Path presence alone cannot authorize projection; child descriptor and module bytes must be captured and match their indexed raw hashes. Adopted, mixed-root, unpaired, mismatched-owner, unregistered, malformed and duplicate paths receive no new nested routine behavior.
+
+Reuse the paired BSL routine node builder, candidate factories, linked materializer and module snapshot grouping already used for root `CommonCommand.CommandModule`. Keep the actual descriptor kind local to this projector; do not add a generic module kind, whole-module selection, or package copy route. Existing nested package registration transfer remains unchanged. Include raw `Configuration.xml`, parent descriptor, child descriptor and module witnesses for both sides. Equal paired modules still parse deeply. Selected routine changes coalesce to one target `CommandModule.bsl` write, retaining target-only routines, BOM and EOL. The existing pre-preview owner-copy/routine overlap guard must reject any combined selection that would write the parent package and child module.
+
+### Implementation plan (single commit)
+
+**Commit: `feat: project paired own nested Command BSL modules`**
+
+* `src/compareMerge/extensions/extensionBslModules.ts` — add a nested Command projector gated by exact own parent proof, exact paired registration and strict child descriptor identity; capture canonical descriptor/module paths and witnesses; reuse shared routine projection/materialization contracts.
+* `test/suite/compareMerge/extensionCompare.test.ts` — first add a public equal-module regression and demonstrate Red; then cover merged routines, target-only/BOM/EOL retention, one target module write, owner overlap rejection, missing descriptor despite indexed path, identity/ownership/root negatives and target/source witness drift.
+* `docs/design/cfe-bsl-paired-modules.md` — record this scope, admission, witnesses and implementation order.
+
+### Quality gate
+
+Use the existing fixture cleanup helpers. Verify with `npx tsc --noEmit` and only the focused `extensionCompare.test.js` Mocha cases. Do not run full test, smoke, matrix or native Designer workflows for this increment. No commit or push.

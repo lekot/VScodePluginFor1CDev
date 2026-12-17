@@ -19,6 +19,9 @@ import type { ExtensionBslBaseModule, ExtensionBslCapturedModule, ExtensionBslPr
 import { buildExtensionBslRoutineNodes } from './extensionBslRoutineProjection';
 import { hasChangeAndValidateDecorator } from './extensionInterceptScanner';
 import type { ExtensionBslBaseOwnerLookupContext } from './extensionBslBaseOwnerLookup';
+import { elementChildren, parseXmlDocument, textContent } from '../xml/xmlDom';
+import { namespaceUriForName } from '../adapters/semanticXml/semanticXmlIdentity';
+import { MDCLASSES_NAMESPACE } from '../linkedDesignerRootConfiguration';
 
 export type { ExtensionBslProjection, ExtensionBslWholeModuleSelection } from './extensionBslModuleTypes';
 
@@ -207,7 +210,141 @@ export async function projectExtensionStandardBslModules(input: {
     for (const [id, comparison] of command.comparisons) {comparisons.set(id, comparison);}
     diagnostics.push(...command.diagnostics);
   }
+  if (targetOwner.metadataType !== 'CommonCommand' && sourceOwner.metadataType !== 'CommonCommand') {
+    const nested = await projectExtensionNestedCommandModules(input);
+    nodes.push(...nested.nodes);
+    mergeableNodeIds.push(...nested.mergeableNodeIds);
+    for (const [id, selection] of nested.routineSelections) {routineSelections.set(id, selection);}
+    for (const [id, selection] of nested.moduleSelections) {moduleSelections.set(id, selection);}
+    moduleSnapshots.push(...nested.moduleSnapshots);
+    for (const [id, comparison] of nested.comparisons) {comparisons.set(id, comparison);}
+    diagnostics.push(...nested.diagnostics);
+  }
   return { nodes, mergeableNodeIds, routineSelections, moduleSelections, moduleSnapshots, comparisons, diagnostics };
+}
+
+async function projectExtensionNestedCommandModules(input: {
+  readonly row: ExtensionTransferRow;
+  readonly targetRoot: ExtensionMetadataIndex;
+  readonly incomingRoot: ExtensionMetadataIndex;
+  readonly rightSnapshotId: string;
+  readonly baseOwnerLookup: ExtensionBslBaseOwnerLookupContext;
+}): Promise<ExtensionBslProjection> {
+  const empty: ExtensionBslProjection = { nodes: [], mergeableNodeIds: [], routineSelections: new Map(), moduleSelections: new Map(), moduleSnapshots: [], comparisons: new Map(), diagnostics: [] };
+  const targetOwner = input.row.target;
+  const sourceOwner = input.row.incoming;
+  if (input.targetRoot.rootKind !== 'cfe' || input.incomingRoot.rootKind !== 'cfe'
+    || !targetOwner || !sourceOwner || input.row.action !== 'full-copy' || input.row.reason
+    || targetOwner.identity?.ownership !== 'own' || sourceOwner.identity?.ownership !== 'own'
+    || targetOwner.identity.type !== sourceOwner.identity.type
+    || targetOwner.identity.uuid.toLowerCase() !== sourceOwner.identity.uuid.toLowerCase()
+    || targetOwner.qualifiedName !== sourceOwner.qualifiedName
+    || !targetOwner.descriptorContent || !sourceOwner.descriptorContent
+    || !targetOwner.sidecarRelativePath || !sourceOwner.sidecarRelativePath) { return empty; }
+  const targetRegistrations = readNestedCommandRegistrations(targetOwner.descriptorContent, targetOwner);
+  const sourceRegistrations = readNestedCommandRegistrations(sourceOwner.descriptorContent, sourceOwner);
+  if (!targetRegistrations || !sourceRegistrations) { return empty; }
+  const targetByName = new Map(targetRegistrations.map((item) => [item.name.normalize('NFC'), item]));
+  const sourceByName = new Map(sourceRegistrations.map((item) => [item.name.normalize('NFC'), item]));
+  if (targetByName.size !== targetRegistrations.length || sourceByName.size !== sourceRegistrations.length) { return empty; }
+  const result = { nodes: [] as CompareTreeNode[], mergeableNodeIds: [] as string[], routineSelections: new Map<string, import('./extensionLinkedDesignerBsl').ExtensionLinkedRoutineSelection>(), moduleSelections: new Map<string, ExtensionBslWholeModuleSelection>(), moduleSnapshots: [] as import('./extensionBslModuleTypes').ExtensionBslModuleSnapshot[], comparisons: new Map<string, BslModuleComparisonReference>(), diagnostics: [] as CompareMessage[] };
+  for (const [key, targetCommand] of targetByName) {
+    const sourceCommand = sourceByName.get(key);
+    if (!sourceCommand) { continue; }
+    const targetDescriptorPath = path.posix.join(targetOwner.sidecarRelativePath, 'Commands', `${targetCommand.name}.xml`);
+    const sourceDescriptorPath = path.posix.join(sourceOwner.sidecarRelativePath, 'Commands', `${sourceCommand.name}.xml`);
+    const targetDescriptor = exactFiles(targetOwner, targetDescriptorPath);
+    const sourceDescriptor = exactFiles(sourceOwner, sourceDescriptorPath);
+    if (targetDescriptor.length !== 1 || sourceDescriptor.length !== 1) { continue; }
+    const [targetDescriptorContent, sourceDescriptorContent] = await Promise.all([
+      captureIndexedFile(input.targetRoot, targetDescriptor[0]!), captureIndexedFile(input.incomingRoot, sourceDescriptor[0]!),
+    ]);
+    const targetCommandUuid = nestedCommandDescriptorUuid(targetDescriptorContent, targetCommand.name);
+    const sourceCommandUuid = nestedCommandDescriptorUuid(sourceDescriptorContent, sourceCommand.name);
+    if (!targetCommandUuid || !sourceCommandUuid || targetCommandUuid.toLowerCase() !== sourceCommandUuid.toLowerCase()) { continue; }
+    const targetModulePath = path.posix.join(path.posix.dirname(targetDescriptorPath), targetCommand.name, 'Ext', 'CommandModule.bsl');
+    const sourceModulePath = path.posix.join(path.posix.dirname(sourceDescriptorPath), sourceCommand.name, 'Ext', 'CommandModule.bsl');
+    const targetFiles = exactFiles(targetOwner, targetModulePath);
+    const sourceFiles = exactFiles(sourceOwner, sourceModulePath);
+    if (targetFiles.length !== 1 || sourceFiles.length !== 1) { continue; }
+    const moduleId = `extension:${input.row.id}:bsl:Command:${targetCommand.name}`;
+    const nodeId = `bsl:module:${moduleId}`;
+    const [target, source] = await Promise.all([
+      captureModule(input.targetRoot, targetOwner, targetFiles[0]!, 'Command', moduleId),
+      captureModule(input.incomingRoot, sourceOwner, sourceFiles[0]!, 'Command', moduleId),
+    ]);
+    if (!target || !source) { continue; }
+    const witnesses = [...moduleWitnesses(input.row, COMMON_COMMAND_MODULE_DESCRIPTOR, input.baseOwnerLookup, targetFiles[0], sourceFiles[0]),
+      { sourceId: input.targetRoot.sourceId, relativePath: targetDescriptorPath, expectedHash: targetDescriptor[0]!.hash, kind: 'file' as const },
+      { sourceId: input.incomingRoot.sourceId, relativePath: sourceDescriptorPath, expectedHash: sourceDescriptor[0]!.hash, kind: 'file' as const }];
+    const uniqueWitnesses = [...new Map(witnesses.map((w) => [`${w.sourceId}\0${w.relativePath}\0${w.kind ?? 'file'}`, w])).values()];
+    const routineSelections = result.routineSelections;
+    const children = buildExtensionBslRoutineNodes({ row: input.row, moduleId, descriptor: COMMON_COMMAND_MODULE_DESCRIPTOR,
+      targetRoot: input.targetRoot, incomingRoot: input.incomingRoot, targetRelativePath: targetModulePath, sourceRelativePath: sourceModulePath,
+      rightSnapshotId: input.rightSnapshotId, target, source, permission: { allowed: true }, witnesses: uniqueWitnesses, routineSelections });
+    const diff = diffBslModules({ left: target.index, right: source.index });
+    if (diff.nonRoutineChange) { children.push(diagnosticNode(`${nodeId}:nonroutine`, diff.nonRoutineChange.message)); }
+    const moduleNode: CompareTreeNode = { id: nodeId, label: `${COMMON_COMMAND_MODULE_DESCRIPTOR.label}: ${targetCommand.name}`, kind: 'bslModule',
+      status: targetFiles[0]!.hash === sourceFiles[0]!.hash ? 'equal' : 'changed', mergeable: false,
+      mergeState: { state: 'readOnly', reason: 'Выберите безопасное изменение отдельной процедуры.' },
+      presentation: { metadataType: targetOwner.metadataType, moduleKind: 'CommandModule', qualifiedName: `${input.row.qualifiedName}.Command.${targetCommand.name}`, bslRoutineAnalysis: 'complete' }, children };
+    result.nodes.push(moduleNode);
+    result.mergeableNodeIds.push(...children.filter((child) => routineSelections.has(child.id)).map((child) => child.id));
+    result.moduleSnapshots.push({ moduleId, targetRelativePath: targetModulePath, sourceRelativePath: sourceModulePath, targetHash: targetFiles[0]!.hash, sourceHash: sourceFiles[0]!.hash,
+      targetContent: target.source, sourceContent: source.source, rowId: input.row.id, moduleKind: 'CommandModule', sourceWitnesses: uniqueWitnesses,
+      routineCandidateIds: new Map(children.filter((child) => routineSelections.has(child.id)).map((child) => [child.label, child.id])) });
+    result.comparisons.set(nodeId, createBslModuleComparisonReference({ nodeId, moduleLabel: `${input.row.qualifiedName}.Command.${targetCommand.name}: ${COMMON_COMMAND_MODULE_DESCRIPTOR.label}`,
+      leftFilePath: path.join(input.targetRoot.canonicalRootPath ?? input.targetRoot.rootPath, targetModulePath), rightFilePath: path.join(input.incomingRoot.canonicalRootPath ?? input.incomingRoot.rootPath, sourceModulePath), leftText: target.source, rightText: source.source }));
+  }
+  return result;
+}
+
+function readNestedCommandRegistrations(content: Buffer, owner: ExtensionIndexedObject): Array<{ name: string }> | undefined {
+  try {
+    const root = parseXmlDocument(content.toString('utf8')).root;
+    const ownerElement = elementChildren(root)[0];
+    if (namespaceUriForName(root) !== MDCLASSES_NAMESPACE
+      || !ownerElement || ownerElement.localName !== (owner.descriptorRootTag ?? owner.metadataType)
+      || namespaceUriForName(ownerElement) !== MDCLASSES_NAMESPACE) { return undefined; }
+    const properties = elementChildren(ownerElement).filter((item) => item.localName === 'Properties');
+    const names = properties.length === 1 ? elementChildren(properties[0]!).filter((item) => item.localName === 'Name') : [];
+    if (properties.length !== 1 || namespaceUriForName(properties[0]!) !== MDCLASSES_NAMESPACE
+      || names.length !== 1 || namespaceUriForName(names[0]!) !== MDCLASSES_NAMESPACE
+      || textContent(names[0]!).trim().normalize('NFC') !== owner.name.normalize('NFC')) { return undefined; }
+    const containers = elementChildren(ownerElement).filter((item) => item.localName === 'ChildObjects');
+    if (containers.length > 1 || containers.length === 0 || namespaceUriForName(containers[0]!) !== MDCLASSES_NAMESPACE) { return []; }
+    const commands = elementChildren(containers[0]!).filter((item) => item.localName === 'Command' && namespaceUriForName(item) === MDCLASSES_NAMESPACE);
+    const result: Array<{ name: string }> = [];
+    for (const command of commands) {
+      const name = textContent(command).trim();
+      if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') { return undefined; }
+      result.push({ name });
+    }
+    return result;
+  } catch { return undefined; }
+}
+
+function nestedCommandDescriptorUuid(content: Buffer | undefined, name: string): string | undefined {
+  if (!content) { return undefined; }
+  try {
+    const root = parseXmlDocument(content.toString('utf8')).root; const children = elementChildren(root);
+    if (root.localName !== 'MetaDataObject' || namespaceUriForName(root) !== MDCLASSES_NAMESPACE
+      || children.length !== 1 || children[0]!.localName !== 'Command' || namespaceUriForName(children[0]!) !== MDCLASSES_NAMESPACE
+      || /<(?:[\w.-]+:)?(?:ObjectBelonging|ExtendedConfigurationObject)\b/iu.test(content.toString('utf8'))) { return undefined; }
+    const command = children[0]!; const actualUuid = command.attributes.find((item) => item.localName === 'uuid')?.value.trim();
+    const props = elementChildren(command).filter((item) => item.localName === 'Properties');
+    const names = props.length === 1 ? elementChildren(props[0]!).filter((item) => item.localName === 'Name') : [];
+    if (props.length !== 1 || namespaceUriForName(props[0]!) !== MDCLASSES_NAMESPACE
+      || names.length !== 1 || namespaceUriForName(names[0]!) !== MDCLASSES_NAMESPACE
+      || textContent(names[0]!).trim().normalize('NFC') !== name.normalize('NFC')
+      || !actualUuid || !isCanonicalMetadataUuid(actualUuid)) { return undefined; }
+    return actualUuid;
+  } catch { return undefined; }
+}
+
+function isCanonicalMetadataUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value)
+    && !/^0{8}-0{4}-0{4}-0{4}-0{12}$/u.test(value);
 }
 
 async function projectExtensionCommonCommandModule(input: {
