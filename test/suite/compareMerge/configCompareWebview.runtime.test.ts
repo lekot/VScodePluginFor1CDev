@@ -125,6 +125,32 @@ suite('ConfigCompareWebview runtime', () => {
     assert.match(narrowStyles, /\.delete-selection-action \{ max-width: 128px; overflow: hidden/u);
   });
 
+  test('renders side identities, present objects, missing sides and empty scalar values distinctly', () => {
+    const payload = makeReadablePayload();
+    const { dom, errors } = createDom(
+      { generation: 0, status: 'ready' },
+      [],
+      payload,
+      []
+    );
+    try {
+      const document = dom.window.document;
+      expandVisibleGroups(document);
+
+      const objectCells = rowValues(document, 'TargetProducts → SourceProducts');
+      assert.deepStrictEqual(objectCells, ['Catalog.TargetProducts', 'Catalog.SourceProducts']);
+
+      const scalarCells = rowValues(document, 'Description');
+      assert.deepStrictEqual(scalarCells, ['Пусто', 'Описание источника']);
+
+      const oneSidedCells = rowValues(document, 'Removed routine');
+      assert.deepStrictEqual(oneSidedCells, ['Есть', 'Нет']);
+      assert.ok(errors.length === 0, errors.join('\n'));
+    } finally {
+      dom.window.close();
+    }
+  });
+
   test('bulk selection excludes canonical deletion candidates', () => {
     const posted: Array<{ type: string; nodeIds?: string[] }> = [];
     const { dom, errors } = createDom(
@@ -498,6 +524,21 @@ function lastSelection(messages: Array<{ type: string; nodeIds?: string[] }>): s
   return Array.from(selections[selections.length - 1]?.nodeIds ?? []);
 }
 
+function expandVisibleGroups(document: Document): void {
+  for (let index = 0; index < 12; index += 1) {
+    const collapsedDisclosure = [...document.querySelectorAll<HTMLButtonElement>('#rows [aria-expanded="false"] .disclosure')][0];
+    if (!collapsedDisclosure) {return;}
+    collapsedDisclosure.click();
+  }
+}
+
+function rowValues(document: Document, label: string): string[] {
+  const row = [...document.querySelectorAll<HTMLElement>('#rows [role="treeitem"]')]
+    .find((candidate) => candidate.querySelector('.row-label')?.textContent === label);
+  assert.ok(row, `expected visible row ${label}`);
+  return [...(row?.querySelectorAll('.value-text') ?? [])].map((cell) => cell.textContent ?? '');
+}
+
 function makeBulkDto(): ConfigCompareWebviewPayloadDto {
   const dto = toWebviewPayload(makeBulkPayload(), bulkExecutableNodeIds(), 'Тест') as ConfigCompareWebviewPayloadDto & {
     deletionNodeIds?: string[];
@@ -576,6 +617,39 @@ function makeBulkPayload(): ConfigCompareWebviewPayload {
       ],
     }),
     stats: { total: 8, different: 8, mergeable: 6 },
+    sourceRoots: { left: 'Цель', right: 'Источник' },
+    locked: false,
+    strategy: 'full',
+  };
+}
+
+function makeReadablePayload(): ConfigCompareWebviewPayload {
+  const object = testNode('metadata:renamed', 'Catalog.Products', 'metadataObject', 'changed', {
+    presentation: {
+      ownerKey: 'Catalog:name:Catalog.Products',
+      ownerAliases: ['Catalog:name:Catalog.Products'],
+      metadataType: 'Catalog',
+      qualifiedName: 'Catalog.Products',
+      identities: [
+        { side: 'left', qualifiedName: 'Catalog.TargetProducts' },
+        { side: 'right', qualifiedName: 'Catalog.SourceProducts' },
+      ],
+    },
+    children: [testNode('property:description', 'Description', 'xmlProperty', 'changed', {
+      leftValue: '',
+      rightValue: 'Описание источника',
+    })],
+  });
+  return {
+    root: testNode('configCompare', 'Compare', 'configCompare', 'changed', {
+      children: [
+        testNode('metadata', 'Metadata', 'metadataGroup', 'changed', { children: [object] }),
+        testNode('bsl', 'BSL', 'bslGroup', 'changed', {
+          children: [testNode('bsl:removed', 'Removed routine', 'bslRoutine', 'leftOnly')],
+        }),
+      ],
+    }),
+    stats: { total: 3, different: 3, mergeable: 0 },
     sourceRoots: { left: 'Цель', right: 'Источник' },
     locked: false,
     strategy: 'full',

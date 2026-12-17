@@ -118,8 +118,10 @@ export function redactCompareDisplayLabel(value: string): string {
 }
 
 function redactTreeValue(value: string | undefined): string | undefined {
+  if (value === undefined || value === '') {
+    return value;
+  }
   if (
-    !value ||
     /^sha256[:\w-]*/i.test(value) ||
     /^[a-zA-Z]:[\\/]/.test(value) ||
     /^\/(?!\/)[^\s]*/.test(value)
