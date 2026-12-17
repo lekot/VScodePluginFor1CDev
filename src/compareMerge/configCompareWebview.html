@@ -81,9 +81,10 @@
     .grid-row[aria-selected="true"] { background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
     .name-cell, .value-cell { display: flex; min-width: 0; height: var(--row-height); align-items: center; overflow: hidden; }
     .name-cell { gap: 5px; padding: 0 8px 0 calc(8px + var(--depth, 0) * 18px); }
-    .value-cell { padding: 0 9px; border-left: 1px solid var(--vscode-panel-border); color: var(--vscode-descriptionForeground); }
+    .value-cell { padding: 0 9px; border-left: 1px solid var(--vscode-panel-border); color: var(--vscode-foreground); }
     .value-cell.changed-value { background: var(--vscode-diffEditor-insertedLineBackground, var(--vscode-list-hoverBackground)); }
-    .value-cell.missing-value { background: var(--vscode-diffEditor-removedLineBackground, var(--vscode-editor-inactiveSelectionBackground)); }
+    .value-cell.missing-value { background: var(--vscode-diffEditor-removedLineBackground, var(--vscode-editor-inactiveSelectionBackground)); color: var(--vscode-descriptionForeground); font-style: italic; }
+    .value-cell.empty-value, .value-cell.neutral-value { color: var(--vscode-descriptionForeground); font-style: italic; }
     .value-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .disclosure, .disclosure-spacer { flex: 0 0 18px; width: 18px; height: 20px; }
     .disclosure { min-height: 0; padding: 0; border: 0; color: var(--vscode-foreground); background: transparent; }
@@ -94,7 +95,7 @@
     .replacement-action-section p { margin: 0; }
     .replacement-selection-action { max-width: 100%; }
     .row-label { min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-    .row-status { flex: 0 0 auto; max-width: 150px; overflow: hidden; margin-left: auto; color: var(--vscode-descriptionForeground); font-size: .9em; text-overflow: ellipsis; white-space: nowrap; }
+    .row-status { flex: 0 0 auto; max-width: 150px; overflow: hidden; margin-left: auto; padding: 2px 6px; border-radius: 10px; color: var(--vscode-badge-foreground, var(--vscode-descriptionForeground)); background: var(--vscode-badge-background, var(--vscode-editorWidget-background)); font-size: .9em; text-overflow: ellipsis; white-space: nowrap; }
     .row-status.blocked { color: var(--vscode-errorForeground); }
     .conflict-mark { flex: 0 0 auto; color: var(--vscode-errorForeground); font-weight: 700; }
     .details { align-self: start; max-height: 190px; overflow: auto; background: var(--vscode-editorWidget-background); }
@@ -836,14 +837,49 @@
       cell.className = 'value-cell';
       const value = document.createElement('span');
       value.className = 'value-text';
-      const raw = side === 'left' ? node.leftValue : node.rightValue;
-      const missing = (side === 'left' && node.status === 'rightOnly') || (side === 'right' && node.status === 'leftOnly');
-      if (missing) cell.classList.add('missing-value');
-      else if (node.status === 'changed' && raw) cell.classList.add('changed-value');
-      value.textContent = missing ? 'Нет на стороне' : raw || '—';
+      const presentation = sideValuePresentation(node, side);
+      cell.classList.add(`${presentation.kind}-value`);
+      if (node.status === 'changed' && presentation.kind !== 'missing' && presentation.kind !== 'neutral') {
+        cell.classList.add('changed-value');
+      }
+      const sideLabel = side === 'left' ? 'Приёмник' : 'Источник';
+      value.textContent = presentation.text;
       value.title = value.textContent;
+      cell.setAttribute('aria-label', `${sideLabel}: ${presentation.text}`);
       cell.append(value);
       return cell;
+    }
+
+    function sideValuePresentation(node, side) {
+      const missing = (side === 'left' && node.status === 'rightOnly') || (side === 'right' && node.status === 'leftOnly');
+      if (missing) return { text: 'Нет', kind: 'missing' };
+
+      const identityNames = [...new Set((node.identities ?? [])
+        .filter((identity) => identity.side === side && identity.qualifiedName)
+        .map((identity) => identity.qualifiedName))];
+      if (identityNames.length > 0) return { text: identityNames.join(', '), kind: 'identity' };
+      if (isDisplayGroup(node)) return { text: '—', kind: 'neutral' };
+
+      const raw = side === 'left' ? node.leftValue : node.rightValue;
+      if (raw !== undefined) return raw === ''
+        ? { text: 'Пусто', kind: 'empty' }
+        : { text: raw, kind: 'present' };
+
+      const statusConfirmsPresence = (node.status === 'leftOnly' && side === 'left') ||
+        (node.status === 'rightOnly' && side === 'right');
+      if (statusConfirmsPresence || isStructuralObject(node)) return { text: 'Есть', kind: 'present' };
+      return { text: '—', kind: 'neutral' };
+    }
+
+    function isDisplayGroup(node) {
+      return node.kind === 'displayRoot' || node.kind === 'displayGroup' ||
+        node.kind === 'metadataTypeGroup' || node.kind === 'diagnosticsGroup';
+    }
+
+    function isStructuralObject(node) {
+      return ['metadataOwner', 'metadataObject', 'metadataMatch', 'metadataConflict', 'extensionMetadataObject',
+        'bslModule', 'bslRoutine', 'fileObject', 'binaryFile', 'fileArtifact', 'extensionSemanticFile']
+        .includes(node.kind);
     }
 
     function rowStatus(node) {
