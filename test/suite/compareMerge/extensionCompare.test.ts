@@ -4780,6 +4780,113 @@ suite('Extension-aware configuration compare', () => {
     });
   });
 
+  test('deep-parses equal paired own nested CommandModule routines only for a registered child', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own',
+        childObjectsXml: '<Command>Run</Command>',
+      };
+      const commandUuid = '99999999-9999-4999-8999-999999999999';
+      const commandDescriptor = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Command uuid="${commandUuid}"><Properties><Name>Run</Name></Properties></Command></MetaDataObject>`;
+      const moduleText = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n';
+      const descriptorPath = 'Catalogs/Ext_Products/Commands/Run.xml';
+      const modulePath = 'Catalogs/Ext_Products/Commands/Run/Ext/CommandModule.bsl';
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [mdClassesFixture(owner)] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [mdClassesFixture(owner)] });
+      await writeCompareBytes(target, descriptorPath, commandDescriptor);
+      await writeCompareBytes(source, descriptorPath, commandDescriptor);
+      await writeCompareBytes(target, modulePath, moduleText);
+      await writeCompareBytes(source, modulePath, moduleText);
+
+      const compare = await openCompare(tempRoot, target, source);
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.presentation?.moduleKind === 'CommandModule'
+            && node.presentation.qualifiedName === 'Catalog.Ext_Products.Command.Run',
+        );
+        assert.ok(module, 'an exact registered own Command pair must receive the shared deep module projection');
+        assert.strictEqual(module!.status, 'equal');
+        const routine = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Existing');
+        assert.ok(routine, 'the equal nested command routine must remain visible');
+        assert.strictEqual(routine!.status, 'equal');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('merges two paired own nested Command modules independently with target-only and raw-byte retention', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const owner: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own', childObjectsXml: '<Command>Run</Command><Command>Sync</Command>' };
+      const runUuid = '99999999-9999-4999-8999-999999999991';
+      const syncUuid = '99999999-9999-4999-8999-999999999992';
+      const descriptor = (name: string, uuid: string) => `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Command uuid="${uuid}"><Properties><Name>${name}</Name></Properties></Command></MetaDataObject>`;
+      const runPath = 'Catalogs/Ext_Products/Commands/Run/Ext/CommandModule.bsl';
+      const syncPath = 'Catalogs/Ext_Products/Commands/Sync/Ext/CommandModule.bsl';
+      const runTarget = 'Procedure Existing()\r\n  A = 1;\r\nEndProcedure\r\nProcedure TargetOnly()\r\n  Keep = 1;\r\nEndProcedure\r\n';
+      const runSource = 'Procedure Existing()\r\n  A = 1;\r\n  B = 2;\r\nEndProcedure\r\nProcedure SourceOnly()\r\n  Incoming = 1;\r\nEndProcedure\r\n';
+      const syncText = 'Procedure Existing()\n  S = 1;\nEndProcedure\n';
+      const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [mdClassesFixture(owner)] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [mdClassesFixture(owner)] });
+      for (const root of [target, source]) {
+        await writeCompareBytes(root, 'Catalogs/Ext_Products/Commands/Run.xml', descriptor('Run', runUuid));
+        await writeCompareBytes(root, 'Catalogs/Ext_Products/Commands/Sync.xml', descriptor('Sync', syncUuid));
+      }
+      await writeCompareBytes(target, runPath, Buffer.concat([bom, Buffer.from(runTarget)]));
+      await writeCompareBytes(source, runPath, Buffer.concat([bom, Buffer.from(runSource)]));
+      await writeCompareBytes(target, syncPath, syncText);
+      await writeCompareBytes(source, syncPath, syncText);
+      const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
+      try {
+        const modules = collectNodes(compare.result.projection.root).filter((node) => node.kind === 'bslModule' && node.presentation?.moduleKind === 'CommandModule');
+        assert.strictEqual(modules.length, 2, 'both registered Commands must be deeply projected');
+        const run = modules.find((node) => node.presentation?.qualifiedName?.endsWith('.Command.Run'))!;
+        const sync = modules.find((node) => node.presentation?.qualifiedName?.endsWith('.Command.Sync'))!;
+        const runSourceOnly = run.children.find((node) => node.kind === 'bslRoutine' && node.label === 'SourceOnly');
+        const runTargetOnly = run.children.find((node) => node.kind === 'bslRoutine' && node.label === 'TargetOnly');
+        const syncExisting = sync.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Existing');
+        assert.ok(runSourceOnly?.mergeable && syncExisting?.status === 'equal', JSON.stringify({ run: run.children, sync: sync.children }));
+        assert.strictEqual(runTargetOnly?.mergeable, false);
+        const ownerNode = collectNodes(compare.result.projection.root).find((node) => node.kind === 'extensionMetadataObject' && node.label === 'Catalog.Ext_Products');
+        assert.ok(ownerNode, 'the parent full-copy node remains visible alongside nested routines');
+        const overlap = await compare.result.workspace.createPreviewForNodeIds([ownerNode!.id, runSourceOnly!.id]);
+        assert.strictEqual(overlap.ok, false, 'parent replacement and nested routine cannot be selected together');
+        const preview = await createPreview(compare.result, [runSourceOnly!.id]);
+        await execute(compare.result, preview.previewId);
+        const output = await fs.readFile(path.join(target, runPath));
+        assert.ok(output.subarray(0, 3).equals(bom));
+        assert.match(output.toString('utf8'), /Procedure SourceOnly\(\)/u);
+        assert.match(output.toString('utf8'), /Procedure TargetOnly\(\)\r\n  Keep = 1;/u);
+        assert.ok(/\r\n/.test(output.toString('utf8')) && !/(^|[^\r])\n/u.test(output.toString('utf8').replace(/^\uFEFF/u, '')));
+      } finally { await compare.dispose(); }
+    });
+  });
+
+  test('does not project nested Command when registration or child UUID proof drifts', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const ownerTarget: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own', childObjectsXml: '<Command>Run</Command>' };
+      const ownerSource: ExtensionCompareObjectFixture = { ...ownerTarget, childObjectsXml: '<Command>Other</Command>' };
+      const descriptor = (name: string, uuid: string) => `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Command uuid="${uuid}"><Properties><Name>${name}</Name></Properties></Command></MetaDataObject>`;
+      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [mdClassesFixture(ownerTarget)] });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [mdClassesFixture(ownerSource)] });
+      await writeCompareBytes(target, 'Catalogs/Ext_Products/Commands/Run.xml', descriptor('Run', '99999999-9999-4999-8999-999999999991'));
+      await writeCompareBytes(source, 'Catalogs/Ext_Products/Commands/Other.xml', descriptor('Other', '99999999-9999-4999-8999-999999999992'));
+      await writeCompareBytes(target, 'Catalogs/Ext_Products/Commands/Run/Ext/CommandModule.bsl', 'Procedure Existing()\nEndProcedure\n');
+      await writeCompareBytes(source, 'Catalogs/Ext_Products/Commands/Other/Ext/CommandModule.bsl', 'Procedure Existing()\nEndProcedure\n');
+      const compare = await openCompare(tempRoot, target, source);
+      try {
+        assert.deepStrictEqual(collectNodes(compare.result.projection.root).filter((node) => node.kind === 'bslModule' && node.presentation?.moduleKind === 'CommandModule'), [], 'mismatched registrations must remain package-only');
+      } finally { await compare.dispose(); }
+    });
+  });
+
   test('merges paired CommonCommand logical changes and insertions while preserving target bytes', async () => {
     await withTempRoot(async (tempRoot) => {
       const target = path.join(tempRoot, 'target-cfe');
