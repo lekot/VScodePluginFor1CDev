@@ -21,7 +21,10 @@ suite('ConfigCompareLoadingController', () => {
       assert.match(htmlAtStart, /__configCompareLoadState/);
       const generation = session.beginGeneration();
       generation.report({ phase: 'metadata', completed: 2, total: 3 });
-      generation.report({ phase: 'inventory', completed: 7, total: 10 });
+      generation.report({
+        phase: 'inventory', completed: 7, total: 10,
+        projection: makePartialProjection('Catalog.Buffered'),
+      });
       await delay(80);
       assert.strictEqual(panel.posts.length, 0, 'progress must wait for the webview ready handshake');
 
@@ -32,6 +35,10 @@ suite('ConfigCompareLoadingController', () => {
       assert.strictEqual(progressMessage.phase, 'inventory');
       assert.strictEqual(progressMessage.completed, 7);
       assert.strictEqual(progressMessage.total, 10);
+      assert.ok(progressMessage.payload);
+      assert.strictEqual(progressMessage.payload.locked, true, 'progress snapshots must remain locked');
+      assert.strictEqual(progressMessage.payload.stats.mergeable, 0, 'progress snapshots must expose no executable rows');
+      assert.match(JSON.stringify(progressMessage.payload), /Buffered/);
 
       const workspace = makeWorkspace();
       generation.complete(workspace);
@@ -72,6 +79,9 @@ suite('ConfigCompareLoadingController', () => {
       assert.strictEqual(progress.phase, 'inventory');
       assert.strictEqual(progress.partial, true);
       assert.match(JSON.stringify(progress.payload), /Partial/);
+      assert.ok(progress.payload);
+      assert.strictEqual(progress.payload.locked, true);
+      assert.strictEqual(progress.payload.stats.mergeable, 0);
 
       generation.report({ phase: 'bsl', completed: 1, total: 2 });
       await delay(80);

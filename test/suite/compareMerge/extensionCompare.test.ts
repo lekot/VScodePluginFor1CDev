@@ -16,6 +16,7 @@ import { createExtensionBslBaseOwnerLookupContext } from '../../../src/compareMe
 import { analyzeExtensionTransfers, type ExtensionTransferRow } from '../../../src/compareMerge/extensions/extensionTransfer';
 import { projectExtensionStandardBslModules } from '../../../src/compareMerge/extensions/extensionBslModules';
 import type { CompareTreeNode } from '../../../src/compareMerge/compareTreeTypes';
+import type { CompareBuildProgress } from '../../../src/compareMerge/compareProgress';
 import type { CompareDisplayNode } from '../../../src/compareMerge/projection/compareDisplayTree';
 import { elementChildren, parseXmlDocument, textContent, type XmlElement } from '../../../src/compareMerge/xml/xmlDom';
 import { namespaceUriForName } from '../../../src/compareMerge/adapters/semanticXml/semanticXmlIdentity';
@@ -220,6 +221,75 @@ suite('Extension-aware configuration compare', () => {
       } finally {
         await compare.dispose();
       }
+    });
+  });
+
+  test('publishes completed CFE semantic rows read-only and preserves authoritative projection parity', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const objects: ExtensionCompareObjectFixture[] = [
+        { type: 'Catalog', name: 'First', uuid: UUID.catalog },
+        { type: 'Catalog', name: 'Second', uuid: UUID.secondCatalog },
+        { type: 'CommonModule', name: 'Shared', uuid: UUID.commonModule },
+      ];
+      const incomingObjects: ExtensionCompareObjectFixture[] = [
+        { ...objects[0]!, propertiesXml: '<Comment>incoming</Comment>' },
+        ...objects.slice(1),
+      ];
+      await writeDesignerConfiguration(target, { purpose: 'Customization', objects });
+      await writeDesignerConfiguration(source, { purpose: 'Customization', objects: incomingObjects });
+
+      const progress: CompareBuildProgress[] = [];
+      const input: ConfigurationCompareInput = {
+        leftRootPath: target,
+        rightRootPath: source,
+        backupRootPath: path.join(tempRoot, 'backups'),
+        onProgress: (update) => progress.push(update),
+      };
+      const observed = await buildConfigurationCompare(input);
+      try {
+        const unobserved = await buildConfigurationCompare({ ...input, onProgress: undefined });
+        try {
+          const semanticSnapshots = progress.filter((update) => update.phase === 'projecting'
+            && update.completed !== undefined && update.completed > 0 && update.projection);
+          assert.ok(semanticSnapshots.length > 0,
+            `expected completed semantic row snapshots: ${JSON.stringify(progress.map(({ phase, completed, total }) => ({ phase, completed, total })))}`);
+          let previousCompleted = 0;
+          for (const update of semanticSnapshots) {
+            assert.ok(update.completed! >= previousCompleted, 'completed row count must not move backwards');
+            previousCompleted = update.completed!;
+            const objectGroup = update.projection!.root.children.find((node) => node.kind === 'extensionObjectGroup');
+            const completedRows = objectGroup?.children ?? [];
+            assert.strictEqual(completedRows.length, update.completed, 'partial projections contain only completed semantic rows');
+            assert.strictEqual(update.projection!.stats.mergeable, 0, 'partial snapshots must not expose executable rows');
+            assert.ok(collectNodes(update.projection!.root).every((node) => node.mergeable !== true), 'every partial node must be read-only');
+          }
+
+          assert.deepStrictEqual(observed.projection, unobserved.projection,
+            'observing progress must not change the final authoritative projection');
+          assert.deepStrictEqual(observed.workspace.listMergeableNodeIds(), unobserved.workspace.listMergeableNodeIds(),
+            'observing progress must not change final canonical candidate IDs');
+        } finally {
+          unobserved.workspace.dispose();
+        }
+      } finally {
+        observed.workspace.dispose();
+      }
+
+      const cancellation = { isCancellationRequested: false };
+      let cancelledAfterFirstSemanticRow = false;
+      await assert.rejects(buildConfigurationCompare({
+        ...input,
+        onProgress: (update) => {
+          if (update.phase === 'projecting' && update.completed === 1 && update.projection) {
+            cancelledAfterFirstSemanticRow = true;
+            cancellation.isCancellationRequested = true;
+          }
+        },
+        cancellation,
+      }), (error: unknown) => (error as { code?: unknown } | undefined)?.code === 'CONFIGURATION_COMPARE_CANCELLED');
+      assert.strictEqual(cancelledAfterFirstSemanticRow, true, 'cancellation is exercised after the first completed semantic row');
     });
   });
 
