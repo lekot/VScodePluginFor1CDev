@@ -54,6 +54,10 @@ import {
 } from './extensionAdoptedTemplateProjectionBinder';
 import { toExtensionSemanticInventory } from './extensionSemanticInventory';
 import { extensionSemanticRowNode } from './extensionSemanticRowProjection';
+import {
+  createExtensionSemanticProjectionProgressReporter,
+  type ExtensionSemanticProjectionProgress,
+} from './extensionSemanticProjectionProgress';
 import { projectExtensionStandardBslModules } from './extensionBslModules';
 import { createExtensionBslBaseOwnerLookupContext } from './extensionBslBaseOwnerLookup';
 import { appendExtensionBslProjection, createExtensionBslProjectionCollection } from './extensionBslProjectionCollector';
@@ -73,6 +77,7 @@ export interface ExtensionSemanticProjectionInput {
   readonly rightSnapshotId: string;
   readonly globalBlockReason?: string;
   readonly cancellation?: CompareCancellationToken;
+  readonly onProgress?: (progress: ExtensionSemanticProjectionProgress) => void;
 }
 
 export interface ExtensionSemanticProjection {
@@ -116,11 +121,13 @@ export async function projectExtensionSemanticNodes(
   const extensionBslProjection = createExtensionBslProjectionCollection();
   const extensionBslBaseOwnerLookup = createExtensionBslBaseOwnerLookupContext();
   const adoptedUuidSnapshotProvider = createExtensionAdoptedUuidSnapshotProvider({ targetRoot: input.target, incomingRoot: input.incoming });
+  const reportProgress = createExtensionSemanticProjectionProgressReporter(input.rows.length, input.onProgress);
 
   for (const row of input.rows) {
     throwIfCompareCancelled(input.cancellation);
     if (!row.target || !row.incoming || !row.target.descriptorRelativePath || !row.incoming.descriptorRelativePath) {
       nodes.push(extensionSemanticRowNode(row, []));
+      reportProgress?.(nodes, nodes.length);
       continue;
     }
     const linkedIndex = await indexExtensionLinkedDesignerPackages({
@@ -464,6 +471,7 @@ export async function projectExtensionSemanticNodes(
     for (const id of standardBsl.mergeableNodeIds) {
       if (!mergeableNodeIds.includes(id)) {mergeableNodeIds.push(id);}
     }
+    reportProgress?.(nodes, nodes.length);
   }
 
   const { rootPurpose, rootProperties: rootPropertiesProjection } = await projectExtensionRootContexts(input);

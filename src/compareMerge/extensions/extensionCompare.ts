@@ -217,6 +217,8 @@ export async function tryBuildExtensionCompareState(
   });
   throwIfCompareCancelled(input.cancellation);
 
+  publishCompareBuildProgress(input, { phase: 'projecting', completed: 0, total: analysis.rows.length });
+  const rootDiagnostics = collectVisibleDiagnostics([left, right, ...Object.values(baseIndexes).filter(isDefined)]);
   const semanticProjection = await projectExtensionSemanticNodes({
     target: left,
     incoming: right,
@@ -227,11 +229,24 @@ export async function tryBuildExtensionCompareState(
     rightSnapshotId,
     globalBlockReason,
     cancellation: input.cancellation,
+    ...(input.onProgress ? {
+      onProgress: (progress) => {
+        const projection = buildExtensionProjection(
+          progress.nodes.map(withCompletedSemanticStatus),
+          rootDiagnostics,
+        );
+        publishCompareBuildProgress(input, {
+          phase: 'projecting',
+          completed: progress.completedRows,
+          total: progress.totalRows,
+          projection: createReadOnlyCompareProjection(projection),
+        });
+      },
+    } : {}),
   });
   const semanticDiagnostics = semanticProjection.diagnostics.map(redactSemanticDiagnostic);
   for (const message of semanticDiagnostics) {session.addMessage(message);}
 
-  const rootDiagnostics = collectVisibleDiagnostics([left, right, ...Object.values(baseIndexes).filter(isDefined)]);
   const linkedBsl = buildLinkedFormModuleNodes({
     nodes: semanticProjection.nodes,
     snapshots: semanticProjection.linkedFormModules,
@@ -293,6 +308,13 @@ export async function tryBuildExtensionCompareState(
   } finally {
     if (!returnedState) {session.dispose();}
   }
+}
+
+function withCompletedSemanticStatus(node: CompareTreeNode): CompareTreeNode {
+  if (node.kind !== 'extensionMetadataObject' || node.status !== 'equal') {return node;}
+  return node.children.some((child) => child.status !== 'equal')
+    ? { ...node, status: 'changed' }
+    : node;
 }
 
 function comparisonSource(index: ExtensionMetadataIndex, side: CompareSide, writable: boolean): CompareSource {
