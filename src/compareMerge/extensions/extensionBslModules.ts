@@ -156,6 +156,7 @@ export async function projectExtensionStandardBslModules(input: {
     const children = buildExtensionBslRoutineNodes({
       row, moduleId, descriptor, targetRoot, incomingRoot, targetRelativePath, sourceRelativePath,
       rightSnapshotId: input.rightSnapshotId, target, source, base, permission: effectivePermission, witnesses, routineSelections,
+      ...(base?.module ? { changeAndValidate: { baseSource: base.module.source, baseRoutines: base.module.index.routines } } : {}),
     });
     for (const child of children) {
       if (routineSelections.has(child.id) && !mergeableNodeIds.includes(child.id)) {mergeableNodeIds.push(child.id);}

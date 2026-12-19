@@ -7,6 +7,8 @@ import type { ExtensionMetadataIndex } from './extensionMetadataIndex';
 import type { ExtensionTransferRow } from './extensionTransfer';
 import type { CapturedAdoptedOwnFormSelection } from './extensionAdoptedOwnFormHost';
 import type { CapturedOwnParentFormSelection } from './extensionOwnParentFormBslHost';
+import type { AdoptedFormArtifactRecipe } from './extensionAdoptedSemanticBridge';
+import type { MergeFileWitness } from '../merge/mergePreview';
 import type { LinkedEventDependency, LinkedFormModuleSnapshot } from '../linkedDesignerTypes';
 
 export interface ExtensionFormProjectionCapture<T> {
@@ -19,6 +21,8 @@ export interface ExtensionFormProjectionCapture<T> {
   readonly sourceXml: Buffer;
   readonly pairedOwnForm?: CapturedAdoptedOwnFormSelection;
   readonly pairedOwnParentForm?: CapturedOwnParentFormSelection;
+  readonly pairedAdoptedForm?: AdoptedFormArtifactRecipe;
+  readonly pairedAdoptedFormWitnesses?: readonly MergeFileWitness[];
 }
 
 /** Projects captured Form bodies with their event/module checks and shared node bookkeeping. */
@@ -51,6 +55,8 @@ export async function appendExtensionFormProjectionNodes<T>(input: {
       rightSnapshotId: input.rightSnapshotId,
       pairedOwnForm: form.pairedOwnForm,
       pairedOwnParentForm: form.pairedOwnParentForm,
+      pairedAdoptedForm: form.pairedAdoptedForm,
+      pairedAdoptedFormWitnesses: form.pairedAdoptedFormWitnesses,
     });
     input.diagnostics.push(...events.diagnostics);
     events.routineSelections.forEach((selection, id) => input.linkedRoutineSelections.set(id, selection));

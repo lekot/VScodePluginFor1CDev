@@ -2028,6 +2028,10 @@ suite('Extension-aware configuration compare', () => {
       await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Target form', 'Target base snapshot'));
       await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formSourceUuid, true));
       await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Source form', 'Source base snapshot'));
+      const targetModule = 'Procedure Existing()\n    Value = 1;\nEndProcedure\n';
+      const sourceModule = 'Procedure Existing()\n    Value = 1;\nEndProcedure\n\nProcedure Added()\n    Value = 3;\nEndProcedure\n';
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', targetModule);
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', sourceModule);
 
       const compare = await openCompare(tempRoot, paths.target, paths.source, {
         withRuntime: true,
@@ -2042,6 +2046,20 @@ suite('Extension-aware configuration compare', () => {
           && node.rightValue?.includes('Source form'));
         assert.ok(form, `the proven source Form body is available as a granular artifact; nodes=${JSON.stringify(owner && collectNodes(owner).map((node) => ({ kind: node.kind, label: node.label, mergeable: node.mergeable, conflict: node.conflict, mergeState: node.mergeState, rightValue: node.rightValue })))}`);
         if (!form) { return; }
+        const moduleNode = collectNodes(compare.result.workspace.payload.root).find((node) => node.kind === 'bslModule'
+          && node.label === 'Модуль формы: Catalog.Products.Form.Main');
+        assert.ok(moduleNode, 'a proven borrowed Form pair must expose its captured BSL module');
+        const routine = moduleNode && collectNodes(moduleNode).find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+        assert.ok(routine?.mergeable, 'a paired borrowed Form module must be deeply analysed and expose source-only routine');
+        if (routine?.mergeable) {
+          const targetFormBeforeModule = await fs.readFile(path.join(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form.xml'));
+          const sourceFormBeforeModule = await fs.readFile(path.join(paths.source, 'Catalogs/Products/Forms/Main/Ext/Form.xml'));
+          const modulePreview = await createPreview(compare.result, [routine.id]);
+          await execute(compare.result, modulePreview.previewId);
+          assert.match(await readUtf8(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl'), /Procedure Added\(\)/u);
+          assert.deepStrictEqual(await fs.readFile(path.join(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form.xml')), targetFormBeforeModule);
+          assert.deepStrictEqual(await fs.readFile(path.join(paths.source, 'Catalogs/Products/Forms/Main/Ext/Form.xml')), sourceFormBeforeModule);
+        }
         const preview = await createPreview(compare.result, [form.id]);
         const targetBefore = await fs.readFile(path.join(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form.xml'));
         await writeCompareBytes(paths.sourceBase, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Changed after preview'));
@@ -2054,6 +2072,354 @@ suite('Extension-aware configuration compare', () => {
         assert.deepStrictEqual(await fs.readFile(path.join(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form.xml')), targetBefore);
       } finally {
         await compare.dispose();
+      }
+    });
+  });
+
+  test('does not admit CF↔CFE borrowed Form into complete paired BSL projection', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const base = path.join(tempRoot, 'base-cf');
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cf');
+      const formBaseUuid = '55555555-5555-4555-8555-555555555555';
+      const formTargetUuid = '66666666-6666-4666-8666-666666666666';
+      const formDescriptor = (uuid: string, adopted = false): string =>
+        `<?xml version="1.0" encoding="UTF-8"?><MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20"><Form uuid="${uuid}"><Properties><Name>Main</Name>${adopted ? `<ObjectBelonging>Adopted</ObjectBelonging><ExtendedConfigurationObject>${formBaseUuid}</ExtendedConfigurationObject>` : ''}</Properties><InternalInfo><xr:GeneratedType name="FormRef.Main" category="Ref"><xr:TypeId>dddddddd-dddd-4ddd-8ddd-dddddddddddd</xr:TypeId></xr:GeneratedType></InternalInfo></Form></MetaDataObject>`;
+      const formBody = (title: string, baseSnapshot?: string): string =>
+        `<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><AutoCommandBar name="FormCommandBar" id="-1"/><ChildItems><Button name="Apply" id="1"><Title>${title}</Title></Button></ChildItems><Attributes/><Commands/><Parameters/>${baseSnapshot === undefined ? '' : `<BaseForm version="2.20"><ChildItems><Button name="Apply" id="1"><Title>${baseSnapshot}</Title></Button></ChildItems></BaseForm>`}</Form>`;
+      const baseObject: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Products', uuid: UUID.catalog, childObjectsXml: '<Form>Main</Form>',
+      };
+      const targetObject: ExtensionCompareObjectFixture = {
+        ...baseObject, uuid: UUID.catalogLocal, belonging: 'Adopted', anchorUuid: UUID.catalog,
+      };
+      await writeAdoptedProjectionConfiguration(base, { name: 'Shared configuration', objects: [mdClassesFixture(baseObject)] });
+      await writeAdoptedProjectionConfiguration(source, { name: 'Shared configuration', objects: [mdClassesFixture(baseObject)] });
+      await writeAdoptedProjectionConfiguration(target, { purpose: 'Customization', objects: [mdClassesFixture(targetObject)] });
+      await writeCompareBytes(base, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formBaseUuid));
+      await writeCompareBytes(base, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Base form'));
+      await writeCompareBytes(source, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formBaseUuid));
+      await writeCompareBytes(source, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Source CF form'));
+      await writeCompareBytes(target, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formTargetUuid, true));
+      await writeCompareBytes(target, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Target CFE form', 'Target base snapshot'));
+      await writeCompareBytes(target, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', 'Procedure Existing()\n    Value = 1;\nEndProcedure\n');
+      await writeCompareBytes(source, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', 'Procedure Existing()\n    Value = 1;\nEndProcedure\n\nProcedure Added()\n    Value = 3;\nEndProcedure\n');
+
+      const compare = await openCompare(tempRoot, target, source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: base },
+      });
+      try {
+        const allNodes = collectNodes(compare.result.workspace.payload.root);
+        const moduleNode = allNodes.find((node) => node.kind === 'bslModule'
+          && node.label === 'Модуль формы: Catalog.Products.Form.Main');
+        assert.notStrictEqual(moduleNode?.presentation?.bslRoutineAnalysis, 'complete',
+          'CF↔CFE borrowed Form must never enter complete paired BSL projection');
+        const routine = moduleNode && collectNodes(moduleNode).find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+        assert.strictEqual(Boolean(routine?.mergeable), false, 'CF↔CFE borrowed Form must not emit mergeable BSL routine candidates');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('rejects borrowed Form BSL routine execution when second CF-base Form body drifts after preview', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const paths = {
+        target: path.join(tempRoot, 'target-cfe'),
+        source: path.join(tempRoot, 'source-cfe'),
+        targetBase: path.join(tempRoot, 'target-base-cf'),
+        sourceBase: path.join(tempRoot, 'source-base-cf'),
+      };
+      const formBaseUuid = '55555555-5555-4555-8555-555555555555';
+      const formTargetUuid = '66666666-6666-4666-8666-666666666666';
+      const formSourceUuid = '77777777-7777-4777-8777-777777777777';
+      const formDescriptor = (uuid: string, adopted = false): string =>
+        `<?xml version="1.0" encoding="UTF-8"?><MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20"><Form uuid="${uuid}"><Properties><Name>Main</Name>${adopted ? `<ObjectBelonging>Adopted</ObjectBelonging><ExtendedConfigurationObject>${formBaseUuid}</ExtendedConfigurationObject>` : ''}</Properties><InternalInfo><xr:GeneratedType name="FormRef.Main" category="Ref"><xr:TypeId>dddddddd-dddd-4ddd-8ddd-dddddddddddd</xr:TypeId></xr:GeneratedType></InternalInfo></Form></MetaDataObject>`;
+      const formBody = (title: string, baseSnapshot?: string): string =>
+        `<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><AutoCommandBar name="FormCommandBar" id="-1"/><ChildItems><Button name="Apply" id="1"><Title>${title}</Title></Button></ChildItems><Attributes/><Commands/><Parameters/>${baseSnapshot === undefined ? '' : `<BaseForm version="2.20"><ChildItems><Button name="Apply" id="1"><Title>${baseSnapshot}</Title></Button></ChildItems></BaseForm>`}</Form>`;
+      const baseObject: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Products', uuid: UUID.catalog, childObjectsXml: '<Form>Main</Form>',
+      };
+      const targetObject: ExtensionCompareObjectFixture = {
+        ...baseObject, uuid: UUID.catalogLocal, belonging: 'Adopted', anchorUuid: UUID.catalog,
+      };
+      const sourceObject: ExtensionCompareObjectFixture = {
+        ...baseObject, uuid: UUID.catalogOther, belonging: 'Adopted', anchorUuid: UUID.catalog,
+      };
+      await writeAdoptedProjectionConfiguration(paths.targetBase, { name: 'Shared configuration', objects: [mdClassesFixture(baseObject)] });
+      await writeAdoptedProjectionConfiguration(paths.sourceBase, { name: 'Shared configuration', objects: [mdClassesFixture(baseObject)] });
+      await fs.copyFile(path.join(paths.targetBase, 'Configuration.xml'), path.join(paths.sourceBase, 'Configuration.xml'));
+      await fs.copyFile(path.join(paths.targetBase, 'Catalogs/Products.xml'), path.join(paths.sourceBase, 'Catalogs/Products.xml'));
+      await writeAdoptedProjectionConfiguration(paths.target, { purpose: 'Customization', objects: [mdClassesFixture(targetObject)] });
+      await writeAdoptedProjectionConfiguration(paths.source, { purpose: 'Customization', objects: [mdClassesFixture(sourceObject)] });
+      for (const root of [paths.targetBase, paths.sourceBase]) {
+        await writeCompareBytes(root, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formBaseUuid));
+        await writeCompareBytes(root, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Base form'));
+      }
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formTargetUuid, true));
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Target form', 'Target base snapshot'));
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formSourceUuid, true));
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Source form', 'Source base snapshot'));
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', 'Procedure Existing()\n    Value = 1;\nEndProcedure\n');
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', 'Procedure Existing()\n    Value = 1;\nEndProcedure\n\nProcedure Added()\n    Value = 3;\nEndProcedure\n');
+
+      const compare = await openCompare(tempRoot, paths.target, paths.source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: paths.targetBase, right: paths.sourceBase },
+      });
+      try {
+        const moduleNode = collectNodes(compare.result.workspace.payload.root).find((node) => node.kind === 'bslModule'
+          && node.label === 'Модуль формы: Catalog.Products.Form.Main');
+        const routine = moduleNode && collectNodes(moduleNode).find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+        assert.ok(routine?.mergeable, 'borrowed Form BSL routine must initially be mergeable');
+
+        const preview = await createPreview(compare.result, [routine!.id]);
+        const targetModuleBefore = await fs.readFile(path.join(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl'));
+        await writeCompareBytes(paths.sourceBase, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Drifted base form'));
+
+        assert.strictEqual(compare.result.workspace.approvePreview(preview.previewId).ok, true);
+        const executed = await compare.result.workspace.executeApprovedPreview(preview.previewId, { destructiveConfirmed: true });
+        assert.strictEqual(executed.ok, false, JSON.stringify({ diagnostics: executed.diagnostics, failed: executed.result?.failed }));
+        assert.ok(executed.result?.failed.some((item) => item.code === 'MERGE_WITNESS_MISMATCH'),
+          JSON.stringify(executed.result?.failed));
+        assert.deepStrictEqual(await fs.readFile(path.join(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl')), targetModuleBefore);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('composes borrowed Form XML change, source-only routine, and logical insertion into single writes while preserving BOM and CRLF', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const paths = {
+        target: path.join(tempRoot, 'target-cfe'),
+        source: path.join(tempRoot, 'source-cfe'),
+        targetBase: path.join(tempRoot, 'target-base-cf'),
+        sourceBase: path.join(tempRoot, 'source-base-cf'),
+      };
+      const formBaseUuid = '55555555-5555-4555-8555-555555555555';
+      const formTargetUuid = '66666666-6666-4666-8666-666666666666';
+      const formSourceUuid = '77777777-7777-4777-8777-777777777777';
+      const formDescriptor = (uuid: string, adopted = false): string =>
+        `<?xml version="1.0" encoding="UTF-8"?><MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20"><Form uuid="${uuid}"><Properties><Name>Main</Name>${adopted ? `<ObjectBelonging>Adopted</ObjectBelonging><ExtendedConfigurationObject>${formBaseUuid}</ExtendedConfigurationObject>` : ''}</Properties><InternalInfo><xr:GeneratedType name="FormRef.Main" category="Ref"><xr:TypeId>dddddddd-dddd-4ddd-8ddd-dddddddddddd</xr:TypeId></xr:GeneratedType></InternalInfo></Form></MetaDataObject>`;
+      const formBody = (title: string, baseSnapshot?: string): string =>
+        `<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><AutoCommandBar name="FormCommandBar" id="-1"/><ChildItems><Button name="Apply" id="1"><Title>${title}</Title></Button></ChildItems><Attributes/><Commands/><Parameters/>${baseSnapshot === undefined ? '' : `<BaseForm version="2.20"><ChildItems><Button name="Apply" id="1"><Title>${baseSnapshot}</Title></Button></ChildItems></BaseForm>`}</Form>`;
+      const baseObject: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Products', uuid: UUID.catalog, childObjectsXml: '<Form>Main</Form>',
+      };
+      const targetObject: ExtensionCompareObjectFixture = {
+        ...baseObject, uuid: UUID.catalogLocal, belonging: 'Adopted', anchorUuid: UUID.catalog,
+      };
+      const sourceObject: ExtensionCompareObjectFixture = {
+        ...baseObject, uuid: UUID.catalogOther, belonging: 'Adopted', anchorUuid: UUID.catalog,
+      };
+      await writeAdoptedProjectionConfiguration(paths.targetBase, { name: 'Shared configuration', objects: [mdClassesFixture(baseObject)] });
+      await writeAdoptedProjectionConfiguration(paths.sourceBase, { name: 'Shared configuration', objects: [mdClassesFixture(baseObject)] });
+      await fs.copyFile(path.join(paths.targetBase, 'Configuration.xml'), path.join(paths.sourceBase, 'Configuration.xml'));
+      await fs.copyFile(path.join(paths.targetBase, 'Catalogs/Products.xml'), path.join(paths.sourceBase, 'Catalogs/Products.xml'));
+      await writeAdoptedProjectionConfiguration(paths.target, { purpose: 'Customization', objects: [mdClassesFixture(targetObject)] });
+      await writeAdoptedProjectionConfiguration(paths.source, { purpose: 'Customization', objects: [mdClassesFixture(sourceObject)] });
+      for (const root of [paths.targetBase, paths.sourceBase]) {
+        await writeCompareBytes(root, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formBaseUuid));
+        await writeCompareBytes(root, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Base form'));
+      }
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formTargetUuid, true));
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Target form', 'Target base snapshot'));
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formSourceUuid, true));
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Source form', 'Source base snapshot'));
+      const targetModule = `\uFEFF${[
+        'Procedure LocalFeature()',
+        '  If A Then',
+        '    A = 1;',
+        '  EndIf;',
+        '  If B Then',
+        '    B = 1;',
+        '  EndIf;',
+        'EndProcedure',
+        '',
+        'Procedure TargetOnly()',
+        '  Keep = True;',
+        'EndProcedure',
+        '',
+      ].join('\r\n')}`;
+      const sourceModule = [
+        'Procedure LocalFeature()',
+        '  If A Then',
+        '    A = 1;',
+        '  EndIf;',
+        '  Try',
+        '    Inserted = 1;',
+        '  Except',
+        '    Inserted = 0;',
+        '  EndTry;',
+        '  If B Then',
+        '    B = 1;',
+        '  EndIf;',
+        'EndProcedure',
+        '',
+        'Procedure Added()',
+        '  Value = 3;',
+        'EndProcedure',
+        '',
+      ].join('\n');
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', targetModule);
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', sourceModule);
+
+      const compare = await openCompare(tempRoot, paths.target, paths.source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: paths.targetBase, right: paths.sourceBase },
+      });
+      try {
+        const owner = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'extensionMetadataObject' && node.label === 'Catalog.Products');
+        const formNode = owner && collectNodes(owner).find((node) => node.mergeable
+          && (node.mergeState?.targetFilePath ?? '').replace(/\\/gu, '/').endsWith('/Catalogs/Products/Forms/Main/Ext/Form.xml')
+          && node.rightValue?.includes('Source form'));
+        const moduleNode = collectNodes(compare.result.workspace.payload.root).find((node) => node.kind === 'bslModule'
+          && node.label === 'Модуль формы: Catalog.Products.Form.Main');
+        const logical = moduleNode && collectNodes(moduleNode).find((node) => node.kind === 'bslRoutine' && node.label === 'LocalFeature');
+        const added = moduleNode && collectNodes(moduleNode).find((node) => node.kind === 'bslRoutine' && node.label === 'Added');
+        assert.ok(formNode?.mergeable && logical?.mergeable && added?.mergeable,
+          `expected form XML, logical BSL, and source-only BSL to be mergeable: ${JSON.stringify({ formNode, logical, added })}`);
+
+        const preview = await createPreview(compare.result, [formNode!.id, logical!.id, added!.id]);
+        const formWrites = preview.items.filter((item) => (item.previewPath ?? '').replace(/\\/gu, '/').endsWith('Catalogs/Products/Forms/Main/Ext/Form.xml'));
+        const moduleWrites = preview.items.filter((item) => (item.previewPath ?? '').replace(/\\/gu, '/').endsWith('Catalogs/Products/Forms/Main/Ext/Form/Module.bsl'));
+        assert.strictEqual(formWrites.length, 1, 'combined borrowed Form change must produce one Form.xml write');
+        assert.strictEqual(moduleWrites.length, 1, 'combined borrowed Form BSL changes must produce one Module.bsl write');
+
+        await execute(compare.result, preview.previewId);
+        const output = await readUtf8(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl');
+        assert.strictEqual(output.startsWith('\uFEFF'), true, 'target BOM must be preserved');
+        assert.strictEqual(output.includes('\r\n') && !/(^|[^\r])\n|\r(?!\n)/u.test(output), true, 'target CRLF must be preserved');
+        assert.match(output, /Inserted = 1;/u);
+        assert.match(output, /Procedure Added\(\)/u);
+        assert.match(output, /Procedure TargetOnly\(\)/u);
+        assert.match(await readUtf8(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form.xml'), /Source form/u);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('keeps conditional, C&V, and malformed borrowed Form routines blocked while healthy sibling stays selectable', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const formBaseUuid = '55555555-5555-4555-8555-555555555555';
+      const formTargetUuid = '66666666-6666-4666-8666-666666666666';
+      const formSourceUuid = '77777777-7777-4777-8777-777777777777';
+      const formDescriptor = (uuid: string, adopted = false): string =>
+        `<?xml version="1.0" encoding="UTF-8"?><MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20"><Form uuid="${uuid}"><Properties><Name>Main</Name>${adopted ? `<ObjectBelonging>Adopted</ObjectBelonging><ExtendedConfigurationObject>${formBaseUuid}</ExtendedConfigurationObject>` : ''}</Properties><InternalInfo><xr:GeneratedType name="FormRef.Main" category="Ref"><xr:TypeId>dddddddd-dddd-4ddd-8ddd-dddddddddddd</xr:TypeId></xr:GeneratedType></InternalInfo></Form></MetaDataObject>`;
+      const formBody = (title: string, baseSnapshot?: string): string =>
+        `<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><AutoCommandBar name="FormCommandBar" id="-1"/><ChildItems><Button name="Apply" id="1"><Title>${title}</Title></Button></ChildItems><Attributes/><Commands/><Parameters/>${baseSnapshot === undefined ? '' : `<BaseForm version="2.20"><ChildItems><Button name="Apply" id="1"><Title>${baseSnapshot}</Title></Button></ChildItems></BaseForm>`}</Form>`;
+      const baseObject: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Products', uuid: UUID.catalog, childObjectsXml: '<Form>Main</Form>',
+      };
+      const targetObject: ExtensionCompareObjectFixture = {
+        ...baseObject, uuid: UUID.catalogLocal, belonging: 'Adopted', anchorUuid: UUID.catalog,
+      };
+      const sourceObject: ExtensionCompareObjectFixture = {
+        ...baseObject, uuid: UUID.catalogOther, belonging: 'Adopted', anchorUuid: UUID.catalog,
+      };
+
+      const caseRoot = path.join(tempRoot, 'guarded-routines');
+      const paths = {
+        target: path.join(caseRoot, 'target-cfe'),
+        source: path.join(caseRoot, 'source-cfe'),
+        targetBase: path.join(caseRoot, 'target-base-cf'),
+        sourceBase: path.join(caseRoot, 'source-base-cf'),
+      };
+      await writeAdoptedProjectionConfiguration(paths.targetBase, { name: 'Shared configuration', objects: [mdClassesFixture(baseObject)] });
+      await writeAdoptedProjectionConfiguration(paths.sourceBase, { name: 'Shared configuration', objects: [mdClassesFixture(baseObject)] });
+      await fs.copyFile(path.join(paths.targetBase, 'Configuration.xml'), path.join(paths.sourceBase, 'Configuration.xml'));
+      await fs.copyFile(path.join(paths.targetBase, 'Catalogs/Products.xml'), path.join(paths.sourceBase, 'Catalogs/Products.xml'));
+      await writeAdoptedProjectionConfiguration(paths.target, { purpose: 'Customization', objects: [mdClassesFixture(targetObject)] });
+      await writeAdoptedProjectionConfiguration(paths.source, { purpose: 'Customization', objects: [mdClassesFixture(sourceObject)] });
+      for (const root of [paths.targetBase, paths.sourceBase]) {
+        await writeCompareBytes(root, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formBaseUuid));
+        await writeCompareBytes(root, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Base form'));
+      }
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formTargetUuid, true));
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Target form', 'Target base snapshot'));
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formSourceUuid, true));
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Source form', 'Source base snapshot'));
+      const existing = 'Procedure Existing()\n    Value = 1;\nEndProcedure\n';
+      const sourceModule = [
+        existing,
+        '#If Server Then',
+        'Procedure ConditionalAdded()',
+        '    Value = 1;',
+        'EndProcedure',
+        '#EndIf',
+        '',
+        '&ИзменениеИКонтроль("Commit")',
+        'Procedure Guarded()',
+        '    Value = 2;',
+        'EndProcedure',
+        '',
+        'Procedure HealthySibling()',
+        '    Value = 3;',
+        'EndProcedure',
+        '',
+      ].join('\n');
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', existing);
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', sourceModule);
+
+      const compare = await openCompare(tempRoot, paths.target, paths.source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: paths.targetBase, right: paths.sourceBase },
+      });
+      try {
+        const moduleNode = collectNodes(compare.result.workspace.payload.root).find((node) => node.kind === 'bslModule'
+          && node.label === 'Модуль формы: Catalog.Products.Form.Main');
+        assert.ok(moduleNode, 'borrowed Form module must be visible');
+        const routines = collectNodes(moduleNode!).filter((node) => node.kind === 'bslRoutine');
+        const conditional = routines.find((node) => node.label === 'ConditionalAdded');
+        const guarded = routines.find((node) => node.label === 'Guarded');
+        const healthy = routines.find((node) => node.label === 'HealthySibling');
+        assert.strictEqual(Boolean(conditional?.mergeable), false, 'conditional routine must stay blocked');
+        assert.strictEqual(Boolean(guarded?.mergeable), false, 'C&V routine must stay blocked in borrowed Form');
+        assert.ok(healthy?.mergeable, 'healthy sibling routine must remain selectable');
+      } finally {
+        await compare.dispose();
+      }
+
+      const malformedRoot = path.join(tempRoot, 'malformed-routine');
+      const mPaths = {
+        target: path.join(malformedRoot, 'target-cfe'),
+        source: path.join(malformedRoot, 'source-cfe'),
+        targetBase: path.join(malformedRoot, 'target-base-cf'),
+        sourceBase: path.join(malformedRoot, 'source-base-cf'),
+      };
+      await writeAdoptedProjectionConfiguration(mPaths.targetBase, { name: 'Shared configuration', objects: [mdClassesFixture(baseObject)] });
+      await writeAdoptedProjectionConfiguration(mPaths.sourceBase, { name: 'Shared configuration', objects: [mdClassesFixture(baseObject)] });
+      await fs.copyFile(path.join(mPaths.targetBase, 'Configuration.xml'), path.join(mPaths.sourceBase, 'Configuration.xml'));
+      await fs.copyFile(path.join(mPaths.targetBase, 'Catalogs/Products.xml'), path.join(mPaths.sourceBase, 'Catalogs/Products.xml'));
+      await writeAdoptedProjectionConfiguration(mPaths.target, { purpose: 'Customization', objects: [mdClassesFixture(targetObject)] });
+      await writeAdoptedProjectionConfiguration(mPaths.source, { purpose: 'Customization', objects: [mdClassesFixture(sourceObject)] });
+      for (const root of [mPaths.targetBase, mPaths.sourceBase]) {
+        await writeCompareBytes(root, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formBaseUuid));
+        await writeCompareBytes(root, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Base form'));
+      }
+      await writeCompareBytes(mPaths.target, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formTargetUuid, true));
+      await writeCompareBytes(mPaths.target, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Target form', 'Target base snapshot'));
+      await writeCompareBytes(mPaths.source, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formSourceUuid, true));
+      await writeCompareBytes(mPaths.source, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Source form', 'Source base snapshot'));
+      await writeCompareBytes(mPaths.target, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', existing);
+      await writeCompareBytes(mPaths.source, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', 'Procedure Unclosed()\n    Value = 1;\n');
+
+      const malformedCompare = await openCompare(tempRoot, mPaths.target, mPaths.source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: mPaths.targetBase, right: mPaths.sourceBase },
+      });
+      try {
+        const moduleNode = collectNodes(malformedCompare.result.workspace.payload.root).find((node) => node.kind === 'bslModule'
+          && node.label === 'Модуль формы: Catalog.Products.Form.Main');
+        assert.ok(moduleNode, 'malformed borrowed Form module must remain visible');
+        assert.strictEqual(collectNodes(moduleNode!).some((node) => node.kind === 'bslRoutine' && node.mergeable), false,
+          'malformed borrowed Form module must not emit mergeable routines');
+      } finally {
+        await malformedCompare.dispose();
       }
     });
   });
@@ -5525,6 +5891,492 @@ suite('Extension-aware configuration compare', () => {
         }
       } finally {
         await compare.dispose();
+      }
+    });
+  });
+
+  test('merges proved adopted ChangeAndValidate routine with multiline signature, dollar escapes, BOM and CRLF', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const base = path.join(tempRoot, 'base-cf');
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const baseObject: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Products', uuid: UUID.catalog };
+      const adopted = (uuid: string): ExtensionCompareObjectFixture => {
+        const fixture: ExtensionCompareObjectFixture = {
+          type: 'Catalog', name: 'Products', uuid, belonging: 'Adopted', anchorUuid: UUID.catalog,
+        };
+        return {
+          ...fixture,
+          descriptorXml: metadataObjectXml(fixture, '2.20').replace('</InternalInfo>',
+            '<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>Extended</xr:State></xr:PropertyState></InternalInfo>'),
+        };
+      };
+      const baseModule = [
+        'Procedure Commit(',
+        '  Value,',
+        '  Flag = False',
+        ')',
+        '  If Value = 1 Then',
+        '    Result = "base";',
+        '  EndIf;',
+        '  Return;',
+        'EndProcedure',
+        '',
+      ].join('\n');
+      const targetModule = `\uFEFF${[
+        '&ИзменениеИКонтроль("Commit")',
+        'Procedure CheckCommit(',
+        '  Value,',
+        '  Flag = False',
+        ')',
+        '  If Value = 1 Then',
+        '#Удаление',
+        '    Result = "base";',
+        '#КонецУдаления',
+        '#Вставка',
+        '    Result = "target";',
+        '#КонецВставки',
+        '  EndIf;',
+        '  Return;',
+        'EndProcedure',
+        '',
+        'Procedure TargetOnly()',
+        '  Keep = True;',
+        'EndProcedure',
+        '',
+      ].join('\r\n')}`;
+      const sourceModule = [
+        '&ИзменениеИКонтроль("Commit")',
+        'Procedure CheckCommit(',
+        '  Value,',
+        '  Flag = False',
+        ')',
+        '  If Value = 1 Then',
+        '#Удаление',
+        '    Result = "base";',
+        '#КонецУдаления',
+        '#Вставка',
+        '    Result = "source $$ $& end";',
+        '#КонецВставки',
+        '  EndIf;',
+        '  Return;',
+        'EndProcedure',
+        '',
+      ].join('\n');
+      const modulePath = 'Catalogs/Products/Ext/ObjectModule.bsl';
+      await writeDesignerConfiguration(base, { name: 'Shared', objects: [baseObject] });
+      await writeDesignerConfiguration(target, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.catalogLocal)] });
+      await writeDesignerConfiguration(source, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.secondCatalog)] });
+      await writeCompareBytes(base, modulePath, baseModule);
+      await writeCompareBytes(target, modulePath, targetModule);
+      await writeCompareBytes(source, modulePath, sourceModule);
+      const sourceBefore = await fs.readFile(path.join(source, modulePath));
+
+      const compare = await openCompare(tempRoot, target, source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: base, right: base },
+      });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+        );
+        const check = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'CheckCommit');
+        assert.ok(check?.mergeable, `proved adopted C&V routine must be mergeable: ${JSON.stringify(check)}`);
+        const preview = await createPreview(compare.result, [check!.id]);
+        await execute(compare.result, preview.previewId);
+
+        const rawOutput = await fs.readFile(path.join(target, modulePath));
+        const output = rawOutput.toString('utf8');
+        assert.strictEqual(output.startsWith('\uFEFF'), true, 'target UTF-8 BOM must be preserved');
+        assert.strictEqual(output.includes('\r\n') && !/(^|[^\r])\n|\r(?!\n)/u.test(output), true, 'target CRLF must be preserved');
+        assert.match(output, /Result = "source \$\$ \$& end";/u, 'dollar sequences must be preserved verbatim without String.replace escaping');
+        assert.doesNotMatch(output, /Result = "target";/u, 'old target C&V body must be replaced');
+        assert.match(output, /Procedure TargetOnly\(\)/u, 'unselected target-only routine must be preserved');
+        assert.deepStrictEqual(await fs.readFile(path.join(source, modulePath)), sourceBefore, 'source module bytes must remain untouched');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('composes adopted ChangeAndValidate replacement with ordinary routine and logical insertion in one write', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const base = path.join(tempRoot, 'base-cf');
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const baseObject: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Products', uuid: UUID.catalog };
+      const adopted = (uuid: string): ExtensionCompareObjectFixture => {
+        const fixture: ExtensionCompareObjectFixture = {
+          type: 'Catalog', name: 'Products', uuid, belonging: 'Adopted', anchorUuid: UUID.catalog,
+        };
+        return {
+          ...fixture,
+          descriptorXml: metadataObjectXml(fixture, '2.20').replace('</InternalInfo>',
+            '<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>Extended</xr:State></xr:PropertyState></InternalInfo>'),
+        };
+      };
+      const baseModule = [
+        'Procedure Commit()',
+        '  Value = 1;',
+        '  Return;',
+        'EndProcedure',
+        '',
+      ].join('\n');
+      const targetModule = [
+        '&ИзменениеИКонтроль("Commit")',
+        'Procedure CheckCommit()',
+        '#Удаление',
+        '  Value = 1;',
+        '#КонецУдаления',
+        '#Вставка',
+        '  Value = 2;',
+        '#КонецВставки',
+        '  Return;',
+        'EndProcedure',
+        '',
+        'Procedure LocalFeature()',
+        '  If A Then',
+        '    A = 1;',
+        '  EndIf;',
+        '  If B Then',
+        '    B = 1;',
+        '  EndIf;',
+        'EndProcedure',
+        '',
+        'Procedure TargetOnly()',
+        '  Keep = True;',
+        'EndProcedure',
+        '',
+      ].join('\n');
+      const sourceModule = [
+        '&ИзменениеИКонтроль("Commit")',
+        'Procedure CheckCommit()',
+        '#Удаление',
+        '  Value = 1;',
+        '#КонецУдаления',
+        '#Вставка',
+        '  Value = 3;',
+        '#КонецВставки',
+        '  Return;',
+        'EndProcedure',
+        '',
+        'Procedure LocalFeature()',
+        '  If A Then',
+        '    A = 1;',
+        '  EndIf;',
+        '  Try',
+        '    Inserted = 1;',
+        '  Except',
+        '    Inserted = 0;',
+        '  EndTry;',
+        '  If B Then',
+        '    B = 1;',
+        '  EndIf;',
+        'EndProcedure',
+        '',
+        'Procedure SourceOnly()',
+        '  Added = 1;',
+        'EndProcedure',
+        '',
+      ].join('\n');
+      const modulePath = 'Catalogs/Products/Ext/ObjectModule.bsl';
+      await writeDesignerConfiguration(base, { name: 'Shared', objects: [baseObject] });
+      await writeDesignerConfiguration(target, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.catalogLocal)] });
+      await writeDesignerConfiguration(source, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.secondCatalog)] });
+      await writeCompareBytes(base, modulePath, baseModule);
+      await writeCompareBytes(target, modulePath, targetModule);
+      await writeCompareBytes(source, modulePath, sourceModule);
+
+      const compare = await openCompare(tempRoot, target, source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: base, right: base },
+      });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+        );
+        const check = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'CheckCommit');
+        const logical = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'LocalFeature');
+        const sourceOnly = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'SourceOnly');
+        assert.ok(check?.mergeable && logical?.mergeable && sourceOnly?.mergeable,
+          `all three selections must be mergeable: ${JSON.stringify({ check, logical, sourceOnly })}`);
+
+        const preview = await createPreview(compare.result, [check!.id, logical!.id, sourceOnly!.id]);
+        const moduleWrites = preview.items.filter((item) =>
+          (item.previewPath ?? '').replace(/\\/gu, '/').endsWith('Catalogs/Products/Ext/ObjectModule.bsl'));
+        assert.strictEqual(moduleWrites.length, 1, 'C&V, logical insertion, and source-only routine must coalesce into one write');
+
+        await execute(compare.result, preview.previewId);
+        const output = await readUtf8(target, modulePath);
+        assert.match(output, /Value = 3;/u);
+        assert.doesNotMatch(output, /Value = 2;/u);
+        assert.match(output, /Inserted = 1;/u);
+        assert.match(output, /Procedure SourceOnly\(\)/u);
+        assert.match(output, /Procedure TargetOnly\(\)/u);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('keeps identical proved ChangeAndValidate routine equal and read-only', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const base = path.join(tempRoot, 'base-cf');
+      const target = path.join(tempRoot, 'target-cfe');
+      const source = path.join(tempRoot, 'source-cfe');
+      const baseObject: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Products', uuid: UUID.catalog };
+      const adopted = (uuid: string): ExtensionCompareObjectFixture => {
+        const fixture: ExtensionCompareObjectFixture = {
+          type: 'Catalog', name: 'Products', uuid, belonging: 'Adopted', anchorUuid: UUID.catalog,
+        };
+        return {
+          ...fixture,
+          descriptorXml: metadataObjectXml(fixture, '2.20').replace('</InternalInfo>',
+            '<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>Extended</xr:State></xr:PropertyState></InternalInfo>'),
+        };
+      };
+      const baseModule = 'Procedure Commit()\n  Value = 1;\nEndProcedure\n';
+      const controlledModule = [
+        '&ИзменениеИКонтроль("Commit")',
+        'Procedure CheckCommit()',
+        '#Удаление',
+        '  Value = 1;',
+        '#КонецУдаления',
+        '#Вставка',
+        '  Value = 2;',
+        '#КонецВставки',
+        'EndProcedure',
+        '',
+      ].join('\n');
+      const modulePath = 'Catalogs/Products/Ext/ObjectModule.bsl';
+      await writeDesignerConfiguration(base, { name: 'Shared', objects: [baseObject] });
+      await writeDesignerConfiguration(target, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.catalogLocal)] });
+      await writeDesignerConfiguration(source, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.secondCatalog)] });
+      await writeCompareBytes(base, modulePath, baseModule);
+      await writeCompareBytes(target, modulePath, controlledModule);
+      await writeCompareBytes(source, modulePath, controlledModule);
+
+      const compare = await openCompare(tempRoot, target, source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: base, right: base },
+      });
+      try {
+        const module = collectNodes(compare.result.projection.root).find((node) =>
+          node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+        );
+        const check = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'CheckCommit');
+        assert.ok(check, 'unchanged C&V routine must be visible');
+        assert.strictEqual(check!.status, 'equal');
+        assert.strictEqual(check!.mergeable, false, 'unchanged C&V routine must not be mergeable');
+        assert.strictEqual(check!.mergeState?.state, 'readOnly', 'unchanged C&V routine must be readOnly');
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('blocks ChangeAndValidate on invalid PropertyState, interceptor collision, malformed markers, and ambiguous or missing base method', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const baseObject: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Products', uuid: UUID.catalog };
+      const adopted = (uuid: string, state = 'Extended'): ExtensionCompareObjectFixture => {
+        const fixture: ExtensionCompareObjectFixture = {
+          type: 'Catalog', name: 'Products', uuid, belonging: 'Adopted', anchorUuid: UUID.catalog,
+        };
+        return {
+          ...fixture,
+          descriptorXml: metadataObjectXml(fixture, '2.20').replace('</InternalInfo>',
+            `<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>${state}</xr:State></xr:PropertyState></InternalInfo>`),
+        };
+      };
+      const standardBase = 'Procedure Commit()\n  Value = 1;\nEndProcedure\n';
+      const validTarget = [
+        '&ИзменениеИКонтроль("Commit")',
+        'Procedure CheckCommit()',
+        '#Удаление',
+        '  Value = 1;',
+        '#КонецУдаления',
+        '#Вставка',
+        '  Value = 2;',
+        '#КонецВставки',
+        'EndProcedure',
+        '',
+      ].join('\n');
+      const validSource = [
+        '&ИзменениеИКонтроль("Commit")',
+        'Procedure CheckCommit()',
+        '#Удаление',
+        '  Value = 1;',
+        '#КонецУдаления',
+        '#Вставка',
+        '  Value = 3;',
+        '#КонецВставки',
+        'EndProcedure',
+        '',
+      ].join('\n');
+      const cases = [
+        {
+          name: 'invalid-target-state',
+          targetState: 'Notify',
+          baseModule: standardBase,
+          targetModule: validTarget,
+          sourceModule: validSource,
+        },
+        {
+          name: 'source-collision',
+          targetState: 'Extended',
+          baseModule: standardBase,
+          targetModule: validTarget,
+          sourceModule: `${validSource}\n&ИзменениеИКонтроль("Commit")\nProcedure SecondCheck()\n#Удаление\n  Value = 1;\n#КонецУдаления\nEndProcedure\n`,
+        },
+        {
+          name: 'target-collision',
+          targetState: 'Extended',
+          baseModule: standardBase,
+          targetModule: `${validTarget}\n&ИзменениеИКонтроль("Commit")\nProcedure SecondCheck()\n#Удаление\n  Value = 1;\n#КонецУдаления\nEndProcedure\n`,
+          sourceModule: validSource,
+        },
+        {
+          name: 'malformed-markers',
+          targetState: 'Extended',
+          baseModule: standardBase,
+          targetModule: validTarget,
+          sourceModule: '&ИзменениеИКонтроль("Commit")\nProcedure CheckCommit()\n#Удаление\n  Value = 1;\nEndProcedure\n',
+        },
+        {
+          name: 'missing-base-method',
+          targetState: 'Extended',
+          baseModule: 'Procedure Other()\n  Value = 1;\nEndProcedure\n',
+          targetModule: validTarget,
+          sourceModule: validSource,
+        },
+        {
+          name: 'ambiguous-base-method',
+          targetState: 'Extended',
+          baseModule: `${standardBase}\n${standardBase}`,
+          targetModule: validTarget,
+          sourceModule: validSource,
+        },
+      ] as const;
+
+      for (const item of cases) {
+        const caseRoot = path.join(tempRoot, item.name);
+        const base = path.join(caseRoot, 'base-cf');
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        await writeDesignerConfiguration(base, { name: 'Shared', objects: [baseObject] });
+        await writeDesignerConfiguration(target, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.catalogLocal, item.targetState)] });
+        await writeDesignerConfiguration(source, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.secondCatalog)] });
+        const modulePath = 'Catalogs/Products/Ext/ObjectModule.bsl';
+        await writeCompareBytes(base, modulePath, item.baseModule);
+        await writeCompareBytes(target, modulePath, item.targetModule);
+        await writeCompareBytes(source, modulePath, item.sourceModule);
+
+        const compare = await openCompare(tempRoot, target, source, {
+          withRuntime: true,
+          extensionBaseRoots: { left: base, right: base },
+        });
+        try {
+          const module = collectNodes(compare.result.projection.root).find((node) =>
+            node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+          );
+          const check = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'CheckCommit');
+          assert.strictEqual(Boolean(check?.mergeable), false, `${item.name}: C&V must stay blocked`);
+        } finally {
+          await compare.dispose();
+        }
+      }
+    });
+  });
+
+  test('rejects ChangeAndValidate execution on target, source, and base module drift before preview and after approval', async function (this: Mocha.Context) {
+    this.timeout(120000);
+    await withTempRoot(async (tempRoot) => {
+      const baseObject: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Products', uuid: UUID.catalog };
+      const adopted = (uuid: string): ExtensionCompareObjectFixture => {
+        const fixture: ExtensionCompareObjectFixture = {
+          type: 'Catalog', name: 'Products', uuid, belonging: 'Adopted', anchorUuid: UUID.catalog,
+        };
+        return {
+          ...fixture,
+          descriptorXml: metadataObjectXml(fixture, '2.20').replace('</InternalInfo>',
+            '<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>Extended</xr:State></xr:PropertyState></InternalInfo>'),
+        };
+      };
+      const modulePath = 'Catalogs/Products/Ext/ObjectModule.bsl';
+      const baseModule = 'Procedure Commit()\n  Value = 1;\nEndProcedure\n';
+      const targetModule = [
+        '&ИзменениеИКонтроль("Commit")',
+        'Procedure CheckCommit()',
+        '#Удаление',
+        '  Value = 1;',
+        '#КонецУдаления',
+        '#Вставка',
+        '  Value = 2;',
+        '#КонецВставки',
+        'EndProcedure',
+        '',
+      ].join('\n');
+      const sourceModule = [
+        '&ИзменениеИКонтроль("Commit")',
+        'Procedure CheckCommit()',
+        '#Удаление',
+        '  Value = 1;',
+        '#КонецУдаления',
+        '#Вставка',
+        '  Value = 3;',
+        '#КонецВставки',
+        'EndProcedure',
+        '',
+      ].join('\n');
+
+      for (const stage of ['beforePreview', 'afterApproval'] as const) {
+        for (const drift of ['targetModule', 'sourceModule', 'baseModule'] as const) {
+          const caseRoot = path.join(tempRoot, `${stage}-${drift}`);
+          const base = path.join(caseRoot, 'base-cf');
+          const target = path.join(caseRoot, 'target-cfe');
+          const source = path.join(caseRoot, 'source-cfe');
+          await writeDesignerConfiguration(base, { name: 'Shared', objects: [baseObject] });
+          await writeDesignerConfiguration(target, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.catalogLocal)] });
+          await writeDesignerConfiguration(source, { name: 'Shared', purpose: 'Customization', objects: [adopted(UUID.secondCatalog)] });
+          await writeCompareBytes(base, modulePath, baseModule);
+          await writeCompareBytes(target, modulePath, targetModule);
+          await writeCompareBytes(source, modulePath, sourceModule);
+
+          const compare = await openCompare(tempRoot, target, source, {
+            withRuntime: true,
+            extensionBaseRoots: { left: base, right: base },
+          });
+          try {
+            const module = collectNodes(compare.result.projection.root).find((node) =>
+              node.kind === 'bslModule' && node.id.includes('Catalog.Products'),
+            );
+            const check = module?.children.find((node) => node.kind === 'bslRoutine' && node.label === 'CheckCommit');
+            assert.ok(check?.mergeable, `${drift}/${stage}: C&V must initially be mergeable`);
+            let previewId: string | undefined;
+            if (stage === 'afterApproval') {
+              const preview = await createPreview(compare.result, [check!.id]);
+              previewId = preview.previewId;
+              assert.strictEqual(compare.result.workspace.approvePreview(previewId).ok, true);
+            }
+            const targetBefore = await fs.readFile(path.join(target, modulePath));
+            const driftRoot = drift === 'baseModule' ? base : drift === 'sourceModule' ? source : target;
+            const prev = await readUtf8(driftRoot, modulePath);
+            await writeCompareBytes(driftRoot, modulePath, `${prev}\n// drift\n`);
+
+            if (stage === 'beforePreview') {
+              const created = await compare.result.workspace.createPreviewForNodeIds([check!.id]);
+              assert.strictEqual(created.ok, false, `${drift} drift before preview must block C&V`);
+            } else {
+              const executed = await compare.result.workspace.executeApprovedPreview(previewId!);
+              assert.strictEqual(executed.ok, false, `${drift} drift after approval must block C&V`);
+              if (drift !== 'targetModule') {
+                assert.deepStrictEqual(await fs.readFile(path.join(target, modulePath)), targetBefore);
+              }
+            }
+          } finally {
+            await compare.dispose();
+          }
+        }
       }
     });
   });

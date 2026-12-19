@@ -190,3 +190,16 @@ Reuse the paired BSL routine node builder, candidate factories, linked materiali
 ### Quality gate
 
 Use the existing fixture cleanup helpers. Verify with `npx tsc --noEmit` and only the focused `extensionCompare.test.js` Mocha cases. Do not run full test, smoke, matrix or native Designer workflows for this increment. No commit or push.
+
+## C&V base-body proof parser contract
+
+The pure proof helper accepts the pinned base method body and a controlled method body. It recognizes marker directives only when a complete standalone line occurs outside BSL strings and `//` comments. Marker matching is case-insensitive; whitespace around the complete marker line is allowed. A code line that begins with a marker name but has extra text is malformed and blocks proof. String masking retains line boundaries and honors doubled-quote escapes.
+
+The parser balances `#Вставка/#КонецВставки` and `#Удаление/#КонецУдаления` with a typed stack. Nested and alternating insertion blocks are accepted. A deletion block nested inside another marked block, or any other marked block nested inside a deletion block, is rejected: this tranche does not infer the platform's reconstruction semantics for nested deleted spans. Every top-level deletion block must contain non-whitespace text, match exactly one line-boundary-aligned span of the pinned base body after EOL normalization, and appear in increasing, non-overlapping base order.
+
+Before returning proof, the helper removes insertion-block contents and all marker directive lines, retains deletion-block contents and ordinary lines, then requires that reconstructed body to equal the complete pinned base method body after EOL normalization. This rejects unmarked edits, omitted baseline code, moved blocks and formatting changes that cannot be proved exactly. The current acceptance permits this conservative proof helper only; it does not enable C&V routine or whole-file selection. The later merge integration must keep annotation plus routine body atomic and attach the base method/module witnesses.
+## Borrowed Form BSL admission (CFE↔CFE)
+
+Borrowed Form modules reuse the already captured `adopted-form` host recipe; a sidecar path alone cannot authorize deep analysis. The route requires an `adopted-to-adopted` recipe, two CFE roots with the same proven CF base, adopted owner identities, a Form anchor to the captured base Form UUID, exact raw Form witnesses, and both captured `Form/Module.bsl` files. The projector compares BaseForm-stripped logical bodies with recipe snapshots and carries all recipe dependency witnesses, including both CF-base captures. CF↔CFE, missing captures, identity/anchor drift, and witness mismatch remain blocked on the existing XML-only route.
+
+The public acceptance fixture covers a source-only routine insertion, executes that routine while asserting both raw Form.xml files remain unchanged, and separately rejects execution after the second CF-base Form body drifts.
