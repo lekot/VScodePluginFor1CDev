@@ -14,7 +14,11 @@ import {
 import { buildXmlSourceWitnesses } from '../../../src/compareMerge/adapters/semanticXml/semanticXmlSourceWitnesses';
 import { validateSemanticXmlMerge } from '../../../src/compareMerge/adapters/semanticXml/semanticXmlValidator';
 import { captureLinkedTemplateTypeTransitions } from '../../../src/compareMerge/linkedDesignerTemplateTransitions';
+import { captureLinkedFormXmlSnapshots } from '../../../src/compareMerge/linkedDesignerCapture';
+import { materializeLinkedDesignerSelection } from '../../../src/compareMerge/linkedDesignerMaterializer';
+import { parseBslRoutines } from '../../../src/bsl/routineRangeProvider';
 import { CompareSession } from '../../../src/compareMerge/domain/compareSession';
+import { pathToFileURL } from 'url';
 import { parseLinkedFormReferenceOwnerState } from '../../../src/compareMerge/linkedDesignerValidation';
 import type { LinkedFormModuleSnapshot, LinkedFormReferenceOwnerReference } from '../../../src/compareMerge/linkedDesignerTypes';
 import { elementChildren, parseXmlDocument, textContent } from '../../../src/compareMerge/xml/xmlDom';
@@ -2150,6 +2154,261 @@ suite('Linked Designer packages', () => {
     } finally {
       Object.defineProperty(fsPromisesRuntime, 'open', originalOpenDescriptor);
       Object.defineProperty(fsPromisesRuntime, 'readFile', originalReadFileDescriptor);
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('captureLinkedFormXmlSnapshots stays hash-only without reading Form.xml when inventory hash is known', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'form-xml-hash-only-'));
+    const formDescPath = path.join(tempRoot, 'Catalogs', 'Products', 'Forms', 'Main.xml');
+    const formXmlPath = path.join(tempRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form.xml');
+    const formContent = formXml('OnChangeHandler');
+    const crypto = await import('crypto');
+    const formHash = crypto.createHash('sha256').update(Buffer.from(formContent, 'utf8')).digest('hex');
+    const descHash = crypto.createHash('sha256').update(Buffer.from('<Form/>', 'utf8')).digest('hex');
+    await writeFile(formDescPath, '<Form/>');
+    await writeFile(formXmlPath, formContent);
+
+    const formObject = {
+      objectId: 'form-main',
+      metadataType: 'Form',
+      qualifiedName: 'Catalog.Products.Form.Main',
+      descriptorPath: formDescPath,
+      containerPath: path.join(tempRoot, 'Catalogs', 'Products', 'Forms', 'Main'),
+    };
+    const inventory = {
+      rootPath: tempRoot,
+      objects: [formObject],
+      objectsByDescriptorPath: new Map([[path.normalize(formDescPath).toLowerCase(), formObject]]),
+      artifactsByObjectId: new Map([['form-main', [
+        {
+          artifactId: 'form-desc',
+          ownerObjectId: 'form-main',
+          kind: 'metadataXml' as const,
+          relativePath: 'Catalogs/Products/Forms/Main.xml',
+          filePath: formDescPath,
+          contentHash: `sha256:${descHash}`,
+          mergeMode: 'xmlPatch' as const,
+        },
+        {
+          artifactId: 'form-xml',
+          ownerObjectId: 'form-main',
+          kind: 'formXml' as const,
+          relativePath: 'Catalogs/Products/Forms/Main/Ext/Form.xml',
+          filePath: formXmlPath,
+          contentHash: `sha256:${formHash}`,
+          mergeMode: 'xmlPatch' as const,
+        },
+      ]]]),
+    };
+
+    const originalOpen = fsPromisesRuntime.open;
+    const originalOpenDescriptor = Object.getOwnPropertyDescriptor(fsPromisesRuntime, 'open')!;
+    const originalReadFile = fsPromisesRuntime.readFile;
+    const originalReadFileDescriptor = Object.getOwnPropertyDescriptor(fsPromisesRuntime, 'readFile')!;
+    let formReads = 0;
+    const targetFormKey = path.resolve(formXmlPath).toLowerCase();
+    Object.defineProperty(fsPromisesRuntime, 'open', {
+      ...originalOpenDescriptor,
+      value: (async (...args: Parameters<typeof originalOpen>) => {
+        if (path.resolve(String(args[0])).toLowerCase() === targetFormKey) {formReads += 1;}
+        return Reflect.apply(originalOpen, fsPromisesRuntime, args);
+      }) as typeof originalOpen,
+    });
+    Object.defineProperty(fsPromisesRuntime, 'readFile', {
+      ...originalReadFileDescriptor,
+      value: (async (...args: Parameters<typeof originalReadFile>) => {
+        if (path.resolve(String(args[0])).toLowerCase() === targetFormKey) {formReads += 1;}
+        return Reflect.apply(originalReadFile, fsPromisesRuntime, args);
+      }) as typeof originalReadFile,
+    });
+
+    try {
+      const captured = await captureLinkedFormXmlSnapshots(inventory, { includeReferenceOwnerSnapshots: false });
+      assert.strictEqual(captured.snapshots.length, 1);
+      assert.strictEqual(captured.snapshots[0]?.targetHash, formHash);
+      assert.strictEqual(captured.snapshots[0]?.targetContent, undefined, 'hash-only snapshot must not retain Form.xml text');
+      assert.strictEqual(formReads, 0, 'Form.xml must not be reread when inventory already has its sha256 hash');
+    } finally {
+      Object.defineProperty(fsPromisesRuntime, 'open', originalOpenDescriptor);
+      Object.defineProperty(fsPromisesRuntime, 'readFile', originalReadFileDescriptor);
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('captureLinkedFormXmlSnapshots falls back to hash-only disk check for non-sha256 hashes and reports invalid entries', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'form-xml-fallback-'));
+    const crypto = await import('crypto');
+    try {
+      const descPath = path.join(tempRoot, 'Catalogs', 'Products', 'Forms', 'Main.xml');
+      const formPath = path.join(tempRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form.xml');
+      const badDescPath = path.join(tempRoot, 'Catalogs', 'Bad', 'Forms', 'Main.xml');
+      const badFormPath = path.join(tempRoot, 'Catalogs', 'Bad', 'Forms', 'Main', 'Ext', 'Form.xml');
+      const formContent = formXml('OnChange');
+      const formHash = crypto.createHash('sha256').update(Buffer.from(formContent, 'utf8')).digest('hex');
+      await writeFile(descPath, '<Form/>');
+      await writeFile(formPath, formContent);
+      await writeFile(badDescPath, '<Form/>');
+      await writeFile(badFormPath, formContent);
+
+      const goodObj = {
+        objectId: 'form-good',
+        metadataType: 'Form',
+        qualifiedName: 'Catalog.Products.Form.Main',
+        descriptorPath: descPath,
+        containerPath: path.dirname(formPath),
+      };
+      const badObj = {
+        objectId: 'form-bad',
+        metadataType: 'Form',
+        qualifiedName: 'Catalog.Bad.Form.Main',
+        descriptorPath: badDescPath,
+        containerPath: path.dirname(badFormPath),
+      };
+      const outsideObj = {
+        objectId: 'form-outside',
+        metadataType: 'Form',
+        qualifiedName: 'Catalog.Outside.Form.Main',
+        descriptorPath: path.join(tempRoot, 'Catalogs', 'Outside', 'Forms', 'Main.xml'),
+        containerPath: path.join(tempRoot, 'Catalogs', 'Outside', 'Forms', 'Main'),
+      };
+      await writeFile(outsideObj.descriptorPath, '<Form/>');
+
+      const inventory = {
+        rootPath: tempRoot,
+        objects: [goodObj, badObj, outsideObj],
+        objectsByDescriptorPath: new Map([
+          [path.normalize(descPath).toLowerCase(), goodObj],
+          [path.normalize(badDescPath).toLowerCase(), badObj],
+          [path.normalize(outsideObj.descriptorPath).toLowerCase(), outsideObj],
+        ]),
+        artifactsByObjectId: new Map([
+          ['form-good', [
+            { artifactId: 'g-desc', ownerObjectId: 'form-good', kind: 'metadataXml' as const, relativePath: 'Catalogs/Products/Forms/Main.xml', filePath: descPath, contentHash: 'sha256:' + 'a'.repeat(64), mergeMode: 'xmlPatch' as const },
+            { artifactId: 'g-xml', ownerObjectId: 'form-good', kind: 'formXml' as const, relativePath: 'Catalogs/Products/Forms/Main/Ext/Form.xml', filePath: formPath, contentHash: formHash, mergeMode: 'xmlPatch' as const },
+          ]],
+          ['form-bad', [
+            { artifactId: 'b-desc', ownerObjectId: 'form-bad', kind: 'metadataXml' as const, relativePath: 'Catalogs/Bad/Forms/Main.xml', filePath: badDescPath, contentHash: 'sha256:' + 'b'.repeat(64), mergeMode: 'xmlPatch' as const },
+            { artifactId: 'b-xml', ownerObjectId: 'form-bad', kind: 'formXml' as const, relativePath: 'Catalogs/Bad/Forms/Main/Ext/Form.xml', filePath: badFormPath, contentHash: '0'.repeat(64), mergeMode: 'xmlPatch' as const },
+          ]],
+          ['form-outside', [
+            { artifactId: 'o-desc', ownerObjectId: 'form-outside', kind: 'metadataXml' as const, relativePath: 'Catalogs/Outside/Forms/Main.xml', filePath: outsideObj.descriptorPath, contentHash: 'sha256:' + 'c'.repeat(64), mergeMode: 'xmlPatch' as const },
+            { artifactId: 'o-xml', ownerObjectId: 'form-outside', kind: 'formXml' as const, relativePath: 'Catalogs/Outside/Forms/Main/Ext/Form.xml', filePath: path.join(tempRoot, '..', 'outside', 'Catalogs', 'Outside', 'Forms', 'Main', 'Ext', 'Form.xml'), contentHash: 'sha256:' + 'd'.repeat(64), mergeMode: 'xmlPatch' as const },
+          ]],
+        ]),
+      };
+
+      const captured = await captureLinkedFormXmlSnapshots(inventory, { includeReferenceOwnerSnapshots: false });
+      assert.strictEqual(captured.snapshots.length, 1);
+      assert.strictEqual(captured.snapshots[0]?.qualifiedName, 'Catalog.Products.Form.Main');
+      assert.strictEqual(captured.snapshots[0]?.targetHash, formHash);
+      assert.strictEqual(captured.snapshots[0]?.targetContent, undefined);
+      assert.strictEqual(captured.issues.length, 2);
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('materializeLinkedDesignerSelection verifies hash-only Form.xml snapshots on demand and blocks drift on deleteRoutine', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'form-xml-ondemand-'));
+    const leftRoot = path.join(tempRoot, 'left');
+    const rightRoot = path.join(tempRoot, 'right');
+    const crypto = await import('crypto');
+    const sha256 = (text: string): string => crypto.createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
+
+    const formRel = 'Catalogs/Products/Forms/Main/Ext/Form.xml';
+    const otherFormRel = 'Catalogs/Other/Forms/Main/Ext/Form.xml';
+    const modRel = 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl';
+    const formPath = path.join(leftRoot, ...formRel.split('/'));
+    const otherFormPath = path.join(leftRoot, ...otherFormRel.split('/'));
+    const modPath = path.join(leftRoot, ...modRel.split('/'));
+    const initialForm = formXmlWithoutEvent();
+    const initialMod = routine('UnusedHandler');
+    const formHash = sha256(initialForm);
+    const modHash = sha256(initialMod);
+
+    await writeFile(formPath, initialForm);
+    await writeFile(otherFormPath, formXml('OtherHandler'));
+    await writeFile(modPath, initialMod);
+
+    const session = CompareSession.create({
+      sessionId: 'ondemand-form-xml',
+      createdAt: '2026-12-20T12:00:00.000Z',
+      sources: [
+        { sourceId: 'left-source', side: 'left', kind: 'workspace', displayName: 'left', rootUri: pathToFileURL(leftRoot).toString(), writable: true },
+        { sourceId: 'right-source', side: 'right', kind: 'file', displayName: 'right', rootUri: pathToFileURL(rightRoot).toString(), writable: false },
+      ],
+    });
+    const moduleId = 'Catalog.Products.Form.Main.FormModule';
+    const nodeId = `bsl:routine:${moduleId}:unusedhandler`;
+    const candidateFactory = async () => ({
+      ok: true as const,
+      candidate: {
+        kind: 'bslRoutineDelete' as const,
+        sourceId: 'right-source',
+        snapshotId: 'snap-right',
+        nodeId,
+        targetUri: pathToFileURL(modPath).toString(),
+        expectedOldHash: modHash,
+        newHash: sha256(''),
+        bslRoutine: {
+          kind: 'deleteRoutine' as const,
+          targetPath: modPath,
+          expectedOldHash: modHash,
+          newHash: sha256(''),
+          sourceText: initialMod,
+          routine: parseBslRoutines(initialMod).routines[0]!,
+          targetRange: parseBslRoutines(initialMod).routines[0]!.range,
+        },
+      },
+    });
+    const moduleSnapshot = {
+      moduleId,
+      targetRelativePath: modRel,
+      sourceRelativePath: modRel,
+      targetHash: modHash,
+      sourceHash: modHash,
+      hasTargetSnapshot: true,
+      targetRoutineNames: new Set(['unusedhandler']),
+      routineCandidateIds: new Map([['unusedhandler', nodeId]]),
+    };
+    const baseContext = {
+      targetRootPath: leftRoot,
+      sourceRootPath: rightRoot,
+      targetSourceId: 'left-source',
+      sourceId: 'right-source',
+      rightSnapshotId: 'snap-right',
+      session,
+      candidateFactories: new Map([[nodeId, candidateFactory]]),
+      formModules: [moduleSnapshot],
+      modulesByTargetPath: new Map([[path.resolve(modPath).toLowerCase(), moduleSnapshot]]),
+      formXmlSnapshots: [
+        { targetRelativePath: formRel, targetHash: formHash, moduleId, qualifiedName: 'Catalog.Products.Form.Main' },
+        { targetRelativePath: otherFormRel, targetHash: sha256(formXml('OtherHandler')), moduleId: 'Catalog.Other.Form.Main.FormModule', qualifiedName: 'Catalog.Other.Form.Main' },
+      ],
+    };
+
+    try {
+      // 1. Success path with modulesByTargetPath + cache reuse across deleteRoutine check and final validation.
+      const okResult = await materializeLinkedDesignerSelection(baseContext, [nodeId]);
+      assert.strictEqual(okResult.ok, true, JSON.stringify(okResult));
+
+      // 2. Fallback moduleId resolution via nodeId prefix when modulesByTargetPath is empty.
+      const fallbackResult = await materializeLinkedDesignerSelection(
+        { ...baseContext, modulesByTargetPath: new Map() },
+        [nodeId],
+      );
+      assert.strictEqual(fallbackResult.ok, true, JSON.stringify(fallbackResult));
+
+      // 3. Drift on touched hash-only Form.xml fails closed.
+      await writeFile(formPath, formXml('UnusedHandler'));
+      const driftedResult = await materializeLinkedDesignerSelection(baseContext, [nodeId]);
+      assert.strictEqual(driftedResult.ok, false);
+      if (!driftedResult.ok) {
+        assert.match(JSON.stringify(driftedResult.diagnostics), /Form\.xml.*изменился/u);
+      }
+    } finally {
+      session.dispose();
       await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });

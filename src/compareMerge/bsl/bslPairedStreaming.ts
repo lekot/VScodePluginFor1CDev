@@ -1,14 +1,15 @@
+import * as path from 'path';
 import { compareCodeUnits } from '../../utils/compareCodeUnits';
 import { throwIfCompareCancelled, type CompareCancellationToken } from '../compareCancellation';
 import type { ExecutableCandidateFactory } from '../adapters/mergeAdapter';
 import type { CompareSession } from '../domain/compareSession';
 import { createCompactLinkedModuleSnapshot } from '../linkedDesignerContext';
 import type { LinkedFormModuleSnapshot } from '../linkedDesignerTypes';
-import { normalizeAbsolutePath } from '../linkedDesignerUtils';
+import { normalizeAbsolutePath, stripHash } from '../linkedDesignerUtils';
 import type { BslRoutineDiffProjectionInput } from '../projection/compareTreeProjection';
 import { hashTextUtf8, type BslModuleComparisonReference } from './bslModuleComparison';
 import { indexBslModuleSource, type BslModuleIndexEntry } from './bslModuleIndexer';
-import { diffBslModules, type BslRoutineDiffItem, type BslRoutineDiffResult } from './bslRoutineDiff';
+import { diffBslModules, type BslRoutineDiffResult } from './bslRoutineDiff';
 import type { ResolvedBslInventoryFile } from './bslSourceRetention';
 
 const BSL_PAIR_BATCH_SIZE = 64;
@@ -17,6 +18,7 @@ export interface StreamPairedBslModulesInput {
   readonly leftFiles: readonly ResolvedBslInventoryFile[];
   readonly rightFiles: readonly ResolvedBslInventoryFile[];
   readonly excludedModuleIds: ReadonlySet<string>;
+  readonly changedFormModuleIds?: ReadonlySet<string>;
   readonly leftSuppressedUnmatchedPaths: ReadonlySet<string>;
   readonly rightSuppressedUnmatchedPaths: ReadonlySet<string>;
   readonly leftRawHashes?: ReadonlyMap<string, string>;
@@ -114,13 +116,19 @@ export async function streamPairedBslModules(
     throwIfCompareCancelled(input.cancellation);
     const batch = paired.slice(offset, offset + BSL_PAIR_BATCH_SIZE);
     const readTasks: Array<{ pairIndex: number; side: 'left' | 'right'; filePath: string }> = [];
+    const sameRawFlags = new Array<boolean>(batch.length);
     for (let i = 0; i < batch.length; i += 1) {
-      const { leftFile, rightFile } = batch[i]!;
+      const { moduleId, leftFile, rightFile } = batch[i]!;
       const leftRawHash = input.leftRawHashes?.get(leftFile.filePath);
       const rightRawHash = input.rightRawHashes?.get(rightFile.filePath);
       const sameRawFile = Boolean(leftRawHash && rightRawHash && leftRawHash === rightRawHash);
-      readTasks.push({ pairIndex: i, side: 'left', filePath: leftFile.filePath });
-      if (!sameRawFile) {
+      sameRawFlags[i] = sameRawFile;
+      if (sameRawFile) {
+        if (input.changedFormModuleIds?.has(moduleId)) {
+          readTasks.push({ pairIndex: i, side: 'left', filePath: leftFile.filePath });
+        }
+      } else {
+        readTasks.push({ pairIndex: i, side: 'left', filePath: leftFile.filePath });
         readTasks.push({ pairIndex: i, side: 'right', filePath: rightFile.filePath });
       }
     }
@@ -169,15 +177,40 @@ export async function streamPairedBslModules(
     for (let i = 0; i < batch.length; i += 1) {
       throwIfCompareCancelled(input.cancellation);
       const { moduleId, leftFile, rightFile } = batch[i]!;
-      const leftSource = leftTexts[i]!;
+      const sameRawFile = sameRawFlags[i]!;
+      const leftSource = leftTexts[i];
       const rightSource = rightTexts[i];
-      const leftTextHash = input.leftTextHashes?.get(leftFile.filePath) ?? hashTextUtf8(leftSource);
+      const leftRawHash = input.leftRawHashes?.get(leftFile.filePath);
+      const rightRawHash = input.rightRawHashes?.get(rightFile.filePath);
+      const leftTextHash = input.leftTextHashes?.get(leftFile.filePath)
+        ?? (leftSource !== undefined ? hashTextUtf8(leftSource) : leftRawHash ? stripHash(leftRawHash) : '');
       const rightTextHash = input.rightTextHashes?.get(rightFile.filePath)
         ?? (rightSource !== undefined ? hashTextUtf8(rightSource) : leftTextHash);
 
-      const leftEntry = indexBslModuleSource({ identity: leftFile.identity, source: leftSource });
-      if (rightSource === undefined && leftEntry.diagnostics.length === 0) {
-        const diff = buildUnchangedBslDiff(leftEntry, rightFile.identity);
+      if (sameRawFile && leftSource === undefined) {
+        const diff = buildEmptyEqualBslDiff(leftFile.identity, rightFile.identity);
+        items.push({
+          diff,
+          targetFilePath: leftFile.identity.filePath,
+          mergeableRoutineIds: [],
+          blockedRoutineReasons: new Map(),
+        });
+        const targetHash = input.leftHashIndex.get(pathKey(leftFile.identity.filePath))
+          ?? (leftRawHash ? stripHash(leftRawHash) : undefined);
+        const sourceHash = input.rightHashIndex.get(pathKey(rightFile.identity.filePath))
+          ?? (rightRawHash ? stripHash(rightRawHash) : targetHash);
+        linkedModules.push({
+          moduleId,
+          targetRelativePath: path.relative(input.leftRootPath, leftFile.identity.filePath).split(path.sep).join('/'),
+          sourceRelativePath: path.relative(input.rightRootPath, rightFile.identity.filePath).split(path.sep).join('/'),
+          ...(targetHash !== undefined ? { targetHash } : {}),
+          ...(sourceHash !== undefined ? { sourceHash } : {}),
+          hasTargetSnapshot: true,
+          routineCandidateIds: new Map(),
+        });
+      } else if (sameRawFile && leftSource !== undefined) {
+        const leftEntry = indexBslModuleSource({ identity: leftFile.identity, source: leftSource });
+        const diff = buildEmptyEqualBslDiff(leftFile.identity, rightFile.identity);
         items.push({
           diff,
           targetFilePath: leftFile.identity.filePath,
@@ -196,7 +229,9 @@ export async function streamPairedBslModules(
           routineCandidateIds: new Map(),
         }));
       } else {
-        const effectiveRightSource = rightSource ?? leftSource;
+        const effectiveLeftSource = leftSource!;
+        const effectiveRightSource = rightSource ?? effectiveLeftSource;
+        const leftEntry = indexBslModuleSource({ identity: leftFile.identity, source: effectiveLeftSource });
         const rightEntry = indexBslModuleSource({ identity: rightFile.identity, source: effectiveRightSource });
         const diff = diffBslModules({ left: leftEntry, right: rightEntry });
         const candidateFactoriesForModule = new Map<string, ExecutableCandidateFactory>();
@@ -204,7 +239,7 @@ export async function streamPairedBslModules(
           left: leftEntry,
           right: rightEntry,
           diff,
-          leftSource,
+          leftSource: effectiveLeftSource,
           rightSource: effectiveRightSource,
           rightSnapshotId: input.rightSnapshotId,
           candidateFactories: candidateFactoriesForModule,
@@ -230,7 +265,7 @@ export async function streamPairedBslModules(
           rightRootPath: input.rightRootPath,
           leftHashIndex: input.leftHashIndex,
           rightHashIndex: input.rightHashIndex,
-          leftSource,
+          leftSource: effectiveLeftSource,
           rightSource: effectiveRightSource,
           routineCandidateIds,
         }));
@@ -255,24 +290,15 @@ export async function streamPairedBslModules(
   return { items, candidateFactories, linkedModules, bslModuleComparisons };
 }
 
-function buildUnchangedBslDiff(
-  left: BslModuleIndexEntry,
+function buildEmptyEqualBslDiff(
+  leftIdentity: BslModuleIndexEntry['identity'],
   rightIdentity: BslModuleIndexEntry['identity'],
 ): BslRoutineDiffResult {
-  const routines: BslRoutineDiffItem[] = left.routines.map((routine, index) => ({
-    name: routine.name,
-    normalizedName: routine.normalizedName,
-    status: 'unchanged',
-    left: routine,
-    right: routine,
-    leftIndex: index,
-    rightIndex: index,
-  }));
   return {
-    moduleId: left.identity.moduleId,
-    leftIdentity: left.identity,
+    moduleId: leftIdentity.moduleId,
+    leftIdentity,
     rightIdentity,
-    routines,
+    routines: [],
     diagnostics: [],
     canAutoMatch: true,
     summary: {
@@ -280,9 +306,14 @@ function buildUnchangedBslDiff(
       changed: 0,
       deleted: 0,
       reordered: 0,
-      unchanged: routines.length,
+      unchanged: 0,
     },
   };
+}
+
+function pathKey(value: string): string {
+  const resolved = path.resolve(value);
+  return process.platform === 'win32' ? resolved.toLocaleLowerCase('en-US') : resolved;
 }
 
 function groupResolvedFilesById(

@@ -105,11 +105,12 @@ function buildExistingFinalForms(
     const key = canonicalQualifiedName(snapshot.qualifiedName);
     if (deletedForms.has(key)) {continue;}
     const outputPath = normalizeAbsolutePath(path.join(input.targetRootPath, snapshot.targetRelativePath));
+    const xml = finalXmlOutputs.get(outputPath) ?? snapshot.targetContent;
     finalForms.set(key, {
       qualifiedName: snapshot.qualifiedName,
       moduleId: snapshot.moduleId,
-      xml: finalXmlOutputs.get(outputPath) ?? snapshot.targetContent,
-      baselineXml: snapshot.targetContent,
+      ...(xml !== undefined ? { xml } : {}),
+      ...(snapshot.targetContent !== undefined ? { baselineXml: snapshot.targetContent } : {}),
       isNew: false,
     });
   }
@@ -171,6 +172,7 @@ function validateFormHandlers(
   finalBslOutputs: ReadonlyMap<string, string>,
   copiedFormModules: ReadonlyMap<string, string>,
 ): CompareMessage[] {
+  if (form.xml === undefined) {return [];}
   const handlers = readEventHandlers(form.xml);
   if (!handlers) {return [blocked(`Итоговый Form.xml ${form.qualifiedName} не удалось разобрать для проверки обработчиков.`, input.targetSourceId, changedBslNodeIds[0])];}
   const module = findModule(input, form.moduleId);
@@ -442,7 +444,7 @@ function detachText(value: string): string {
 interface FinalFormSnapshot {
   readonly qualifiedName: string;
   readonly moduleId: string;
-  readonly xml: string;
+  readonly xml?: string;
   readonly baselineXml?: string;
   readonly isNew: boolean;
 }

@@ -60,17 +60,27 @@ async function captureTargetFormXmlSnapshot(
   if (formArtifacts.length !== 1) {return { issue: requiredFormXml };}
   const artifact = formArtifacts[0]!;
   const relativePath = canonicalRelativePath(inventory.rootPath, artifact.filePath);
-  const captured = relativePath
-    ? await captureMergePath(path.join(inventory.rootPath, ...relativePath.split('/')), { retainContent: true }).catch(() => undefined)
-    : undefined;
-  if (captured?.state !== 'file' || !captured.contentBase64 || captured.hash !== stripHash(artifact.contentHash)) {
+  if (!relativePath) {
+    return { issue: artifact.relativePath.replace(/\\/gu, '/') };
+  }
+  if (/^sha256:[\da-f]{64}$/u.test(artifact.contentHash)) {
+    return {
+      snapshot: {
+        targetRelativePath: relativePath,
+        targetHash: stripHash(artifact.contentHash),
+        moduleId: `${object.qualifiedName}.FormModule`,
+        qualifiedName: object.qualifiedName,
+      },
+    };
+  }
+  const captured = await captureMergePath(path.join(inventory.rootPath, ...relativePath.split('/')), { retainContent: false }).catch(() => undefined);
+  if (captured?.state !== 'file' || captured.hash !== stripHash(artifact.contentHash)) {
     return { issue: artifact.relativePath.replace(/\\/gu, '/') };
   }
   return {
     snapshot: {
-      targetRelativePath: relativePath!,
+      targetRelativePath: relativePath,
       targetHash: captured.hash,
-      targetContent: Buffer.from(captured.contentBase64, 'base64').toString('utf8'),
       moduleId: `${object.qualifiedName}.FormModule`,
       qualifiedName: object.qualifiedName,
     },

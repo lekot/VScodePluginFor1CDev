@@ -19,7 +19,7 @@ import { materializeLinkedTemplateTypeTransition } from './linkedDesignerTemplat
 import { resolveSelectedLinkedDesignerPackages } from './linkedDesignerPackageHydration';
 import { captureSelectedFormReferenceOwnerStates } from './linkedDesignerReferenceOwners';
 import { elementChildren, parseXmlDocument, textContent } from './xml/xmlDom';
-import type { LinkedDesignerMaterializerContext, LinkedDesignerMaterializationResult, LinkedDesignerPackageRecipe, LinkedRootObjectCopyRecipe } from './linkedDesignerTypes';
+import type { LinkedDesignerMaterializerContext, LinkedDesignerMaterializationResult, LinkedDesignerPackageRecipe, LinkedFormXmlSnapshot, LinkedRootObjectCopyRecipe } from './linkedDesignerTypes';
 import type { ConfigurationRootPropertySelection } from './configurationRootPropertiesTypes';
 import { materializeConfigurationRootProperties } from './configurationRootPropertiesMaterializer';
 import { selectedConfigurationRootMetadataDelta } from './configurationRootPropertiesReferenceResolver';
@@ -182,6 +182,8 @@ export async function materializeLinkedDesignerSelection(
   }
   const deletedFormReferenceWitnesses = referenceOwnerCapture.witnesses;
 
+  const formXmlContentCache = new Map<string, string>();
+  const touchedFormModuleIds = new Set<string>();
   for (let index = 0; index < selectedCandidates.length; index += 1) {
     const candidate = selectedCandidates[index]!;
     const witnesses: MergeFileWitness[] = [
@@ -190,8 +192,19 @@ export async function materializeLinkedDesignerSelection(
     ];
     const deletedRoutine = candidate.bslRoutine?.kind === 'deleteRoutine' ? candidate.bslRoutine.routine.normalizedName : undefined;
     if (deletedRoutine) {
+      const candidateModuleId = resolveCandidateModuleId(input, candidate);
+      if (candidateModuleId) {
+        touchedFormModuleIds.add(candidateModuleId);
+      }
       for (const form of input.formXmlSnapshots ?? []) {
-        if (formXmlReferencesHandler(form.targetContent, deletedRoutine)) {
+        if (candidateModuleId && form.moduleId !== candidateModuleId) {
+          continue;
+        }
+        const loaded = await loadVerifiedFormXmlContent(input.targetRootPath, form, formXmlContentCache);
+        if (!loaded.ok) {
+          return { ok: false, diagnostics: [blocked(loaded.message, input.targetSourceId, candidate.nodeId)] };
+        }
+        if (formXmlReferencesHandler(loaded.content, deletedRoutine)) {
           witnesses.push({
             sourceId: input.targetSourceId,
             relativePath: form.targetRelativePath,
@@ -312,8 +325,28 @@ export async function materializeLinkedDesignerSelection(
   const witnessCarrierFailure = attachFormDeleteWitnessCarrier(input, candidates, selectedPackages, deletedFormReferenceWitnesses);
   if (witnessCarrierFailure) {return { ok: false, diagnostics: [witnessCarrierFailure] };}
 
+  for (const outputPath of bslResult.outputs.keys()) {
+    const module = input.modulesByTargetPath?.get(normalizeAbsolutePath(outputPath));
+    if (module) {
+      touchedFormModuleIds.add(module.moduleId);
+    }
+  }
+  const hydratedFormXmlSnapshots: LinkedFormXmlSnapshot[] = [];
+  for (const snapshot of input.formXmlSnapshots ?? []) {
+    const outputPath = normalizeAbsolutePath(path.join(input.targetRootPath, snapshot.targetRelativePath));
+    if (xmlResult.outputs.has(outputPath) || touchedFormModuleIds.has(snapshot.moduleId)) {
+      const loaded = await loadVerifiedFormXmlContent(input.targetRootPath, snapshot, formXmlContentCache);
+      if (!loaded.ok) {
+        return { ok: false, diagnostics: [blocked(loaded.message, input.targetSourceId)] };
+      }
+      hydratedFormXmlSnapshots.push(snapshot.targetContent !== undefined ? snapshot : { ...snapshot, targetContent: loaded.content });
+    } else {
+      hydratedFormXmlSnapshots.push(snapshot);
+    }
+  }
+
   const linkedStateDiagnostics = await validateFinalLinkedDesignerState(
-    input,
+    { ...input, formXmlSnapshots: hydratedFormXmlSnapshots },
     selectedPackages,
     selectedCandidates,
     bslResult.outputs,
@@ -339,6 +372,55 @@ export async function materializeLinkedDesignerSelection(
   const witnessDiagnostics = await verifyLinkedCandidateWitnesses(input, candidates);
   if (witnessDiagnostics.length > 0) {return { ok: false, diagnostics: witnessDiagnostics};}
   return { ok: true, candidates };
+}
+
+async function loadVerifiedFormXmlContent(
+  targetRootPath: string,
+  form: LinkedFormXmlSnapshot,
+  cache: Map<string, string>,
+): Promise<{ ok: true; content: string } | { ok: false; message: string }> {
+  if (form.targetContent !== undefined) {
+    return { ok: true, content: form.targetContent };
+  }
+  const cacheKey = normalizePath(form.targetRelativePath);
+  const cached = cache.get(cacheKey);
+  if (cached !== undefined) {
+    return { ok: true, content: cached };
+  }
+  const fullPath = path.join(targetRootPath, ...form.targetRelativePath.replace(/\\/gu, '/').split('/'));
+  const captured = await captureMergePath(fullPath, { retainContent: true }).catch(() => undefined);
+  if (captured?.state !== 'file' || !captured.contentBase64 || captured.hash !== stripHash(form.targetHash)) {
+    return { ok: false, message: 'Связанный Form.xml изменился после сравнения. Повторите сравнение.' };
+  }
+  const content = Buffer.from(captured.contentBase64, 'base64').toString('utf8');
+  cache.set(cacheKey, content);
+  return { ok: true, content };
+}
+
+function resolveCandidateModuleId(
+  input: LinkedDesignerMaterializerContext,
+  candidate: MergeCandidate,
+): string | undefined {
+  if (candidate.targetUri) {
+    try {
+      const targetPath = normalizeAbsolutePath(fileURLToPath(candidate.targetUri));
+      const matched = input.modulesByTargetPath?.get(targetPath);
+      if (matched) {
+        return matched.moduleId;
+      }
+    } catch {
+      // Fall through to nodeId prefix parsing.
+    }
+  }
+  const prefix = 'bsl:routine:';
+  if (candidate.nodeId.startsWith(prefix)) {
+    const rest = candidate.nodeId.slice(prefix.length);
+    const separator = rest.lastIndexOf(':');
+    if (separator > 0) {
+      return rest.slice(0, separator);
+    }
+  }
+  return undefined;
 }
 
 async function materializeWholeObjectCopy(

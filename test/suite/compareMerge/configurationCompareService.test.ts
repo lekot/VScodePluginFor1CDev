@@ -879,8 +879,8 @@ suite('ConfigurationCompareService', () => {
 
       assert.strictEqual(
         bslReads,
-        18,
-        '2-pass bounded streaming performs 12 hash-pass reads plus 6 single-side reads for identical pairs',
+        12,
+        'byte-identical paired BSL modules must not be reread in Pass 2',
       );
       assert.ok(peakReads <= 2, `Expected no more than 2 concurrent reads, got ${peakReads}`);
     } finally {
@@ -1427,7 +1427,7 @@ suite('ConfigurationCompareService', () => {
       await writeCatalog(leftRoot, 'Products', 'catalog-products');
       await writeCatalog(rightRoot, 'Products', 'catalog-products');
       await writeFile(leftModulePath, duplicateRoutineSource());
-      await writeFile(rightModulePath, duplicateRoutineSource());
+      await writeFile(rightModulePath, `${duplicateRoutineSource()}\n// right side differs`);
 
       const result = await buildConfigurationCompare({
         leftRootPath: leftRoot,
@@ -1959,17 +1959,14 @@ suite('ConfigurationCompareService', () => {
 
       assert.strictEqual(
         indexedModules.length,
-        3,
-        'byte-identical clean pairs parse once while changed pairs parse both sides',
+        2,
+        'byte-identical paired modules must skip parsing while changed pairs parse both sides',
       );
       const identicalCalls = indexedModules.filter((entry) => entry.filePath.includes(path.join('Catalogs', 'Identical')));
-      assert.strictEqual(identicalCalls.length, 1, 'Identical: clean byte-identical pair should parse once');
-      assert.strictEqual(identicalCalls[0]?.side, 'left');
-      assert.strictEqual(identicalCalls[0]?.source, identicalSource);
-      assert.strictEqual(
-        requireNode(result.projection.root, 'bsl:routine:Catalog.Identical.Object:shared').status,
-        'equal',
-      );
+      assert.strictEqual(identicalCalls.length, 0, 'Identical: clean byte-identical pair must skip routine parsing');
+      const identicalNode = requireNode(result.projection.root, 'bsl:module:Catalog.Identical.Object');
+      assert.strictEqual(identicalNode.status, 'equal');
+      assert.strictEqual(identicalNode.children.length, 0, 'byte-identical paired module must not materialize equal routine leaves');
       const changedCalls = indexedModules.filter((entry) => entry.filePath.includes(path.join('Catalogs', 'Changed')));
       assert.strictEqual(changedCalls.length, 2, 'Changed: both paired sides should be parsed');
       assert.deepStrictEqual(new Set(changedCalls.map((entry) => entry.side)), new Set(['left', 'right']));
@@ -3992,6 +3989,12 @@ suite('ConfigurationCompareService', () => {
     const analysisBySide = new Map<string, string[]>();
     let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
 
+    const originalIndexer = bslModuleIndexerRuntime.indexBslModuleSource;
+    const indexedPaths: string[] = [];
+    bslModuleIndexerRuntime.indexBslModuleSource = (input) => {
+      indexedPaths.push(input.identity.filePath);
+      return originalIndexer(input);
+    };
     bslInventoryCollectionRuntime.collectBslInventorySources = async (input) => {
       const side = input.resolution.files[0]?.identity?.side ?? 'unknown';
       retainedBySide.set(side, [...input.retainedPaths]);
@@ -4016,7 +4019,7 @@ suite('ConfigurationCompareService', () => {
 
       const dupSource = duplicateRoutineSource();
       await writeFile(path.join(leftRoot, 'Catalogs', 'Dup', 'Ext', 'ObjectModule.bsl'), dupSource);
-      await writeFile(path.join(rightRoot, 'Catalogs', 'Dup', 'Ext', 'ObjectModule.bsl'), dupSource);
+      await writeFile(path.join(rightRoot, 'Catalogs', 'Dup', 'Ext', 'ObjectModule.bsl'), `${dupSource}\n// right side differs`);
 
       const result = await buildConfigurationCompare({
         leftRootPath: leftRoot,
@@ -4030,13 +4033,19 @@ suite('ConfigurationCompareService', () => {
       assert.deepStrictEqual(analysisBySide.get('left'), [], 'left paired BSL modules must not be parsed during Pass 1');
       assert.deepStrictEqual(retainedBySide.get('right'), [], 'right paired BSL modules must not be retained during Pass 1');
       assert.deepStrictEqual(analysisBySide.get('right'), [], 'right paired BSL modules must not be parsed during Pass 1');
+      assert.ok(
+        !indexedPaths.some((filePath) => filePath.includes(path.join('Catalogs', 'Same'))),
+        'byte-identical paired module Same must not be parsed',
+      );
+      assert.ok(indexedPaths.some((filePath) => filePath.includes(path.join('Catalogs', 'Changed'))));
+      assert.ok(indexedPaths.some((filePath) => filePath.includes(path.join('Catalogs', 'Dup'))));
 
       assert.ok(workspace.listMergeableNodeIds().includes('bsl:routine:Catalog.Changed.Object:run'));
       const duplicateDiagnostics = collectNodes(
         result.projection.root,
         (node) => node.kind === 'diagnostic' && node.label === 'BSL_MODULE_DUPLICATE_ROUTINE',
       );
-      assert.strictEqual(duplicateDiagnostics.length, 2, 'identical paired modules with parse/duplicate diagnostics must still emit both sides');
+      assert.strictEqual(duplicateDiagnostics.length, 2, 'differing paired modules with parse/duplicate diagnostics must emit both sides');
       const bslComparisonNodeIds = workspace.listBslModuleComparisonNodeIds();
       assert.ok(bslComparisonNodeIds.includes('bsl:module:Catalog.Changed.Object'));
       assert.ok(bslComparisonNodeIds.includes('bsl:module:Catalog.Dup.Object'));
@@ -4047,7 +4056,55 @@ suite('ConfigurationCompareService', () => {
         assert.strictEqual(sameComparison.ok, true);
       }
     } finally {
+      bslModuleIndexerRuntime.indexBslModuleSource = originalIndexer;
       bslInventoryCollectionRuntime.collectBslInventorySources = originalCollect;
+      workspace?.dispose();
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('resolves existing handler in a byte-identical FormModule when Form.xml adds an Event', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-compare-identical-form-module-event-'));
+    const leftRoot = path.join(tempRoot, 'left');
+    const rightRoot = path.join(tempRoot, 'right');
+    let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
+    try {
+      const formUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const catUuid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const configXml = configurationXml('TestCfg', '11111111-1111-4111-8111-111111111111', []);
+      const catalogXml = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="${catUuid}"><Properties><Name>Products</Name></Properties><ChildObjects><Form>Main</Form></ChildObjects></Catalog></MetaDataObject>`;
+      const formDescriptorXml = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Form uuid="${formUuid}"><Properties><Name>Main</Name><FormType>Managed</FormType></Properties></Form></MetaDataObject>`;
+      const leftFormXml = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><ChildItems><InputField name="Field" id="1"/></ChildItems></Form>';
+      const rightFormXml = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><ChildItems><InputField name="Field" id="1"><Events><Event name="OnChange">FieldOnChange</Event></Events></InputField></ChildItems></Form>';
+      const identicalModule = '&AtClient\nProcedure FieldOnChange(Item)\n  Value = 1;\nEndProcedure\n';
+
+      for (const root of [leftRoot, rightRoot]) {
+        await writeFile(path.join(root, 'Configuration.xml'), configXml);
+        await writeFile(path.join(root, 'Catalogs', 'Products.xml'), catalogXml);
+        await writeFile(path.join(root, 'Catalogs', 'Products', 'Forms', 'Main.xml'), formDescriptorXml);
+        await writeFile(path.join(root, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form', 'Module.bsl'), identicalModule);
+      }
+      await writeFile(path.join(leftRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form.xml'), leftFormXml);
+      await writeFile(path.join(rightRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form.xml'), rightFormXml);
+
+      const result = await buildConfigurationCompare({
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: path.join(tempRoot, 'backups'),
+        createdAt: new Date('2026-12-20T12:05:00.000Z'),
+      });
+      workspace = result.workspace;
+      const eventNode = collectNodes(
+        result.projection.root,
+        (node) => Boolean(node.mergeable) && /OnChange|FieldOnChange/iu.test(`${node.label} ${node.rightValue ?? ''} ${node.payloadRef ?? ''}`),
+      )[0];
+      assert.ok(eventNode, 'Event change referencing an existing handler in byte-identical FormModule must be mergeable');
+      const preview = await workspace.createPreviewForNodeIds([eventNode.id]);
+      assert.strictEqual(preview.ok, true, JSON.stringify(preview));
+      const formModuleNode = requireNode(result.projection.root, 'bsl:module:Catalog.Products.Form.Main.FormModule');
+      assert.strictEqual(formModuleNode.status, 'equal');
+      assert.strictEqual(formModuleNode.children.length, 0);
+    } finally {
       workspace?.dispose();
       await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
