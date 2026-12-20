@@ -12,7 +12,11 @@ import {
   type BslModuleDiagnostic,
 } from './bsl/bslModuleIndexer';
 import { collectBslInventorySources, resolveBslInventoryIdentities } from './bsl/bslInventoryCollection';
-import { createBslModuleComparisonReferences } from './bsl/bslModuleComparison';
+import {
+  createBslModuleComparisonReferences,
+  type BslModuleComparisonReference,
+} from './bsl/bslModuleComparison';
+import { streamPairedBslModules } from './bsl/bslPairedStreaming';
 import { selectBslSourceRetention } from './bsl/bslSourceRetention';
 import { createBslRoutineLogicalMergePlan } from './bsl/bslRoutineLogicalMerge';
 import {
@@ -59,6 +63,7 @@ import {
 import { type CompareCancellationToken, throwIfCompareCancelled } from './compareCancellation';
 import {
   buildFormXmlModulePathMap,
+  createBslArtifactHashIndex,
   mapLinkedModulesByTargetPath,
 } from './linkedDesignerContext';
 import { captureLinkedFormXmlSnapshots } from './linkedDesignerCapture';
@@ -188,7 +193,9 @@ async function buildConfigurationCompareState(
     publishProjectionProgress(input, 'projecting', edtState.projection);
     return edtState;
   }
-  const extensionState = await tryBuildExtensionCompareState(input, strategy);
+  const extensionState = await tryBuildExtensionCompareState(input, strategy, {
+    skipObjectMarkerScanWhenValidCf: true,
+  });
   if (extensionState) {
     throwIfCompareCancelledAndDispose(input.cancellation, extensionState.session);
     publishProjectionProgress(input, 'projecting', extensionState.projection);
@@ -228,7 +235,7 @@ async function buildConfigurationCompareState(
     publishCompareBuildProgress(input, { phase: 'metadata' });
     const leftDescriptorRawHashes = new Map<string, string>();
     const rightDescriptorRawHashes = new Map<string, string>();
-    const { leftMetadata, rightMetadata, metadata } = await discoverConfigurationCompareManifest({
+    const { leftMetadata, rightMetadata, metadata, cfeMarkerSeen } = await discoverConfigurationCompareManifest({
       left: { sourceId: LEFT_SOURCE_ID, rootPath: leftRootPath, allowMissingRoot: true },
       right: { sourceId: RIGHT_SOURCE_ID, rootPath: rightRootPath },
       metadataReadConcurrency: limits.metadataReadConcurrency,
@@ -237,6 +244,16 @@ async function buildConfigurationCompareState(
       leftDescriptorRawHashes,
       rightDescriptorRawHashes,
     });
+    if (cfeMarkerSeen) {
+      session.dispose();
+      const fallbackExtensionState = await tryBuildExtensionCompareState(input, strategy);
+      if (fallbackExtensionState) {
+        throwIfCompareCancelledAndDispose(input.cancellation, fallbackExtensionState.session);
+        publishProjectionProgress(input, 'projecting', fallbackExtensionState.projection);
+        return fallbackExtensionState;
+      }
+      throw new Error('Deferred CFE marker was detected during metadata indexing, but extension compare did not activate.');
+    }
     const partialMetadata = { ...metadata, matches: [] };
     const indexedMetadataCount = leftMetadata.length + rightMetadata.length;
     publishCompareBuildProgress(input, {
@@ -334,10 +351,20 @@ async function buildConfigurationCompareState(
       analysisPaths: retention.rightPaths,
       deferredPackagePaths: deferredPackageBslPaths.right,
     });
+    const leftResolutionModuleIds = new Set(
+      leftResolution.files.flatMap((file) => file.identity ? [file.identity.moduleId] : []),
+    );
+    const missingTargetFormRightPaths = new Set(
+      rightResolution.files
+        .filter((file) => file.identity?.moduleKind === 'Form'
+          && retention.rightPaths.has(file.filePath)
+          && !leftResolutionModuleIds.has(file.identity.moduleId))
+        .map((file) => file.filePath),
+    );
     const leftCollection = await collectBslInventorySources({
       resolution: leftResolution,
-      retainedPaths: retention.leftPaths,
-      analysisPaths: retention.leftPaths,
+      retainedPaths: new Set(),
+      analysisPaths: new Set(),
       readPaths: leftReadPaths,
       concurrency: limits.bslReadConcurrency,
       cancellation: input.cancellation,
@@ -346,8 +373,8 @@ async function buildConfigurationCompareState(
     });
     const rightCollection = await collectBslInventorySources({
       resolution: rightResolution,
-      retainedPaths: retention.rightPaths,
-      analysisPaths: retention.rightPaths,
+      retainedPaths: missingTargetFormRightPaths,
+      analysisPaths: missingTargetFormRightPaths,
       readPaths: rightReadPaths,
       concurrency: limits.bslReadConcurrency,
       cancellation: input.cancellation,
@@ -474,9 +501,33 @@ async function buildConfigurationCompareState(
       contentHash: rightCollection.contentHash,
     });
 
-    const bsl = buildBslProjectionInputs({
-      leftModules: leftBsl.modules,
-      rightModules: rightBsl.modules,
+    const leftBslHashIndex = createBslArtifactHashIndex(leftInventory);
+    const rightBslHashIndex = createBslArtifactHashIndex(rightInventory);
+    const streamedBsl = await streamPairedBslModules({
+      leftFiles: leftResolution.files,
+      rightFiles: rightResolution.files,
+      excludedModuleIds: rootModuleIds,
+      leftSuppressedUnmatchedPaths: collectBslPathsOwnedBy(metadata.unmatchedLeft, leftManifest),
+      rightSuppressedUnmatchedPaths: collectBslPathsOwnedBy(metadata.unmatchedRight, rightManifest),
+      leftRawHashes: leftCollection.rawFileHashes,
+      rightRawHashes: rightCollection.rawFileHashes,
+      leftTextHashes: leftCollection.textHashes,
+      rightTextHashes: rightCollection.textHashes,
+      leftHashIndex: leftBslHashIndex,
+      rightHashIndex: rightBslHashIndex,
+      leftRootPath,
+      rightRootPath,
+      readTextFile: input.io?.readTextFile ?? ((filePath: string) => fs.readFile(filePath, 'utf-8')),
+      concurrency: limits.bslReadConcurrency,
+      cancellation: input.cancellation,
+      session,
+      rightSnapshotId,
+      registerCandidates: registerExecutableRoutineCandidates,
+      onUnmatchedModule: addUnmatchedBslMessage,
+    });
+    const rootBsl = buildBslProjectionInputs({
+      leftModules: rootModules.leftModules,
+      rightModules: rootModules.rightModules,
       leftSuppressedUnmatchedPaths: collectBslPathsOwnedBy(metadata.unmatchedLeft, leftManifest),
       rightSuppressedUnmatchedPaths: collectBslPathsOwnedBy(metadata.unmatchedRight, rightManifest),
       leftSources,
@@ -484,6 +535,14 @@ async function buildConfigurationCompareState(
       session,
       rightSnapshotId,
     });
+    const bsl = {
+      items: [...streamedBsl.items, ...rootBsl.items],
+      matchedDiagnostics: new Set([...rootBsl.matchedDiagnostics]),
+      candidateFactories: new Map<string, ExecutableCandidateFactory>([
+        ...streamedBsl.candidateFactories,
+        ...rootBsl.candidateFactories,
+      ]),
+    };
     guardConfigurationRootBslCandidateFactories({
       candidateFactories: bsl.candidateFactories,
       context: rootModules,
@@ -514,6 +573,7 @@ async function buildConfigurationCompareState(
       formXmlSnapshots: linkedFormXmlCapture.snapshots,
       bslItems: bsl.items,
       candidateFactories: bsl.candidateFactories,
+      precomputedLinkedModules: streamedBsl.linkedModules,
     });
     if (input.onProgress) {
       publishProjectionProgress(
@@ -528,12 +588,16 @@ async function buildConfigurationCompareState(
     }
     const linkedModules = [...linkedBslContext.modules, ...rootComposerModules];
     const { eventRoutineDependencies, defaultFormDependencies } = linkedBslContext;
-    const bslModuleComparisons = createBslModuleComparisonReferences({
-      leftModules: leftBsl.modules,
-      rightModules: rightBsl.modules,
+    const rootModuleComparisons = createBslModuleComparisonReferences({
+      leftModules: rootModules.leftModules,
+      rightModules: rootModules.rightModules,
       leftSources,
       rightSources,
     });
+    const bslModuleComparisons = new Map<string, BslModuleComparisonReference>([
+      ...streamedBsl.bslModuleComparisons,
+      ...rootModuleComparisons,
+    ]);
     // Candidate factories and linked snapshots retain the module details they still need.
     leftBsl.modules.length = 0;
     rightBsl.modules.length = 0;

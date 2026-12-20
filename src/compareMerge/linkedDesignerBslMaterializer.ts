@@ -49,7 +49,7 @@ export async function composeBslCandidates(
         return { diagnostics: [blocked(reason, input.sourceId, group[0]!.nodeId)] };
       }
     }
-    if (!module.targetHash || (module.targetContent === undefined && !module.targetMissing)) {
+    if (!module.targetHash || (module.targetContent === undefined && !module.hasTargetSnapshot && !module.targetMissing)) {
       return { diagnostics: [blocked('Compare snapshot не сохранил BSL module context для выбранного изменения.', input.targetSourceId, group[0]!.nodeId)] };
     }
     const current = await captureMergePath(path.join(input.targetRootPath, module.targetRelativePath), { retainContent: true }).catch(() => ({ state: 'missing' as const }));

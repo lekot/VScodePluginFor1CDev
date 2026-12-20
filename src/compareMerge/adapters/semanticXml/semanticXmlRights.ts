@@ -2,6 +2,7 @@ import { getRoleRightByXmlName } from '../../../rolesEditor/roleRightsRegistry';
 import { getMetadataTypeDescriptorByRootTag } from '../../../constants/metadataTypeDescriptors';
 import { buildXmlAddress, elementChildren, textContent, type XmlElement } from '../../xml/xmlDom';
 import { normalizeReferenceValue, namespaceUriForName } from './semanticXmlIdentity';
+import { getNormalizedMetadataReferenceSet } from './semanticXmlSourceWitnesses';
 import type { SemanticXmlDiagnostic, SemanticXmlValidationContext } from './semanticXmlValidator';
 
 export const ROLE_RIGHTS_NAMESPACE = 'http://v8.1c.ru/8.2/roles';
@@ -75,7 +76,7 @@ export function roleRightsDiagnostics(
 
   const available = context?.availableMetadataReferences;
   if (available !== undefined) {
-    const known = new Set(available.map(normalizeReferenceValue));
+    const known = getNormalizedMetadataReferenceSet(available);
     for (const object of direct(root, 'object')) {
       const value = singleDirectText(object, 'name');
       if (!value) {continue;}

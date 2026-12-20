@@ -1,6 +1,7 @@
 import * as path from 'path';
 
 import { captureMergePath } from './merge/mergeSnapshot';
+import { mapLimit } from './compareBuildPipeline';
 import type { ConfigurationInventory } from './inventory/configurationInventory';
 import { canonicalRelativePath, LINKED_FORM_REFERENCE_PROPERTIES, stripHash } from './linkedDesignerUtils';
 import type { LinkedFormReferenceOwnerReference, LinkedFormReferenceOwnerSnapshot, LinkedFormXmlSnapshot } from './linkedDesignerTypes';
@@ -33,11 +34,11 @@ export async function captureLinkedFormXmlSnapshots(
 async function captureTargetFormXmlSnapshots(
   inventory: ConfigurationInventory,
 ): Promise<{ readonly snapshots: LinkedFormXmlSnapshot[]; readonly issues: string[] }> {
+  const forms = inventory.objects.filter((object) => object.metadataType === 'Form' || object.metadataType === 'CommonForm');
+  const capturedEntries = await mapLimit(forms, 16, (object) => captureTargetFormXmlSnapshot(inventory, object));
   const snapshots: LinkedFormXmlSnapshot[] = [];
   const issues: string[] = [];
-  const forms = inventory.objects.filter((object) => object.metadataType === 'Form' || object.metadataType === 'CommonForm');
-  for (const object of forms) {
-    const captured = await captureTargetFormXmlSnapshot(inventory, object);
+  for (const captured of capturedEntries) {
     if (captured.snapshot) {snapshots.push(captured.snapshot);}
     if (captured.issue) {issues.push(captured.issue);}
   }

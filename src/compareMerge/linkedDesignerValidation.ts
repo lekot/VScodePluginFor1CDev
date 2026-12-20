@@ -178,8 +178,10 @@ function validateFormHandlers(
   const finalModuleText = (modulePath && finalBslOutputs.get(modulePath))
     ?? copiedFormModules.get(form.moduleId)
     ?? module?.targetContent;
-  const finalRoutineSet = parseRoutineSet(finalModuleText);
-  const baselineRoutineSet = parseRoutineSet(module?.targetContent);
+  const finalRoutineSet = finalModuleText !== undefined
+    ? parseRoutineSet(finalModuleText)
+    : module?.targetRoutineNames ?? new Set<string>();
+  const baselineRoutineSet = module?.targetRoutineNames ?? parseRoutineSet(module?.targetContent);
   const baselineHandlers = form.isNew ? new Set<string>() : readEventHandlers(form.baselineXml ?? '') ?? new Set<string>();
   return [...handlers].flatMap((handler) => validateSingleHandler(input, form, handler, finalRoutineSet, baselineRoutineSet, baselineHandlers, changedBslNodeIds));
 }

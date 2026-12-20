@@ -37,6 +37,7 @@ export interface ExtensionCompareInput extends CompareBuildOptions {
 export async function tryBuildExtensionCompareState(
   input: ExtensionCompareInput,
   strategy: CompareJoinStrategy,
+  options?: { readonly skipObjectMarkerScanWhenValidCf?: boolean },
 ): Promise<ConfigurationCompareWorkspaceState | undefined> {
   void strategy;
   throwIfCompareCancelled(input.cancellation);
@@ -53,8 +54,16 @@ export async function tryBuildExtensionCompareState(
   let rightRootProbe: Awaited<ReturnType<typeof probeExtensionMetadataRoot>> | undefined;
   if (!anyCfeEvidence) {
     [leftRootProbe, rightRootProbe] = await settlePair(
-      probeExtensionMetadataRoot({ rootPath: leftRootPath, cancellation: input.cancellation }),
-      probeExtensionMetadataRoot({ rootPath: rightRootPath, cancellation: input.cancellation }),
+      probeExtensionMetadataRoot({
+        rootPath: leftRootPath,
+        cancellation: input.cancellation,
+        skipObjectMarkerScanWhenValidCf: options?.skipObjectMarkerScanWhenValidCf,
+      }),
+      probeExtensionMetadataRoot({
+        rootPath: rightRootPath,
+        cancellation: input.cancellation,
+        skipObjectMarkerScanWhenValidCf: options?.skipObjectMarkerScanWhenValidCf,
+      }),
     );
     throwIfCompareCancelled(input.cancellation);
     anyCfeEvidence = leftRootProbe.cfeMarkerSeen || rightRootProbe.cfeMarkerSeen;

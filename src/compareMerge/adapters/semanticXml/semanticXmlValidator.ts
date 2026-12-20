@@ -21,6 +21,7 @@ import {
 import { DESCRIPTOR_OBJECT_NAMES, isSupportedOneCXmlNamespace, metadataChildNameScope } from './semanticXmlPolicy';
 import { roleRightsDiagnostics } from './semanticXmlRights';
 import { dcsDiagnostics } from './semanticXmlDcs';
+import { getNormalizedMetadataReferenceSet } from './semanticXmlSourceWitnesses';
 
 export type SemanticXmlKind = 'metadataXml' | 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml';
 
@@ -190,7 +191,7 @@ function knownRootPropertyReferenceDiagnostics(
     diagnostics.push(diagnostic('XML_ROOT_PROPERTY_REFERENCE_CONTEXT_REQUIRED', 'Для проверки ссылки свойства корневого объекта требуется инвентарь целевой конфигурации.', root));
     return diagnostics;
   }
-  const known = new Set(available.map(normalizeReferenceValue));
+  const known = getNormalizedMetadataReferenceSet(available);
   for (const reference of scan.references) {
     if (!known.has(normalizeReferenceValue(reference.qualifiedName))) {
       diagnostics.push(diagnostic('XML_ROOT_PROPERTY_REFERENCE', `Ссылка «${reference.qualifiedName}» в свойстве корневого объекта отсутствует в целевой конфигурации.`, root));
@@ -504,7 +505,7 @@ function metadataReferenceDiagnostics(
   available: readonly string[] | undefined,
   includeSubsystemContent: boolean
 ): SemanticXmlDiagnostic[] {
-  const known = new Set((available ?? []).map(normalizeReferenceValue));
+  const known = available ? getNormalizedMetadataReferenceSet(available) : new Set<string>();
   const hasInventory = available !== undefined;
   const diagnostics: SemanticXmlDiagnostic[] = [];
   walk(root, (element) => {

@@ -19,8 +19,13 @@ export async function discoverConfigurationCompareManifest(input: {
   leftMetadata: MetadataIdentity[];
   rightMetadata: MetadataIdentity[];
   metadata: MatchResult;
+  cfeMarkerSeen: boolean;
 }> {
   throwIfCompareCancelled(input.cancellation);
+  let cfeMarkerSeen = false;
+  const onCfeMarkerDetected = (): void => {
+    cfeMarkerSeen = true;
+  };
   const [leftMetadata, rightMetadata] = await awaitAllSettled([
     indexManifestSide({
       sourceId: input.left.sourceId,
@@ -31,6 +36,7 @@ export async function discoverConfigurationCompareManifest(input: {
       concurrency: input.metadataReadConcurrency,
       directoryConcurrency: input.directoryReadConcurrency,
       descriptorRawHashes: input.leftDescriptorRawHashes,
+      onCfeMarkerDetected,
     }),
     indexManifestSide({
       sourceId: input.right.sourceId,
@@ -41,12 +47,13 @@ export async function discoverConfigurationCompareManifest(input: {
       concurrency: input.metadataReadConcurrency,
       directoryConcurrency: input.directoryReadConcurrency,
       descriptorRawHashes: input.rightDescriptorRawHashes,
+      onCfeMarkerDetected,
     }),
   ]);
   throwIfCompareCancelled(input.cancellation);
   const metadata = matchMetadataIdentities({ left: leftMetadata, right: rightMetadata });
   throwIfCompareCancelled(input.cancellation);
-  return { leftMetadata, rightMetadata, metadata };
+  return { leftMetadata, rightMetadata, metadata, cfeMarkerSeen };
 }
 
 async function indexManifestSide(input: {
@@ -58,6 +65,7 @@ async function indexManifestSide(input: {
   concurrency: number;
   directoryConcurrency: number;
   descriptorRawHashes?: Map<string, string>;
+  onCfeMarkerDetected?: () => void;
 }): Promise<MetadataIdentity[]> {
   try {
     return await indexMetadataFolder({
@@ -68,6 +76,7 @@ async function indexManifestSide(input: {
       concurrency: input.concurrency,
       directoryConcurrency: input.directoryConcurrency,
       descriptorRawHashes: input.descriptorRawHashes,
+      onCfeMarkerDetected: input.onCfeMarkerDetected,
     });
   } catch (error) {
     const fileError = error as NodeJS.ErrnoException | undefined;

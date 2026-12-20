@@ -9,8 +9,10 @@ import type { IndexedChild, XmlElementIdentityKey, XmlElementNode } from './sema
 import type { SemanticXmlKind } from './semanticXmlValidator';
 
 export function hasReorder(left: readonly IndexedChild[], right: readonly IndexedChild[]): boolean {
-  const leftCommon = left.map((item) => item.key).filter((key) => right.some((candidate) => candidate.key === key));
-  const rightCommon = right.map((item) => item.key).filter((key) => left.some((candidate) => candidate.key === key));
+  const leftKeys = new Set(left.map((item) => item.key));
+  const rightKeys = new Set(right.map((item) => item.key));
+  const leftCommon = left.map((item) => item.key).filter((key) => rightKeys.has(key));
+  const rightCommon = right.map((item) => item.key).filter((key) => leftKeys.has(key));
   return leftCommon.length > 1 && leftCommon.some((key, index) => key !== rightCommon[index]);
 }
 
@@ -27,6 +29,13 @@ export function indexChildren(
   const ordinals = new Map<string, number>();
   const map = new Map<string, IndexedChild>();
   const ordered: IndexedChild[] = [];
+  const domChildPositions = new Map<unknown, number>();
+  for (let i = 0; i < parent.dom.children.length; i += 1) {
+    const domChild = parent.dom.children[i];
+    if (!domChildPositions.has(domChild)) {
+      domChildPositions.set(domChild, i);
+    }
+  }
   for (const element of children) {
     const name = localName(element.name);
     const position = ordinals.get(name) ?? 0;
@@ -39,7 +48,7 @@ export function indexChildren(
       element,
       selector: childSelector,
       key,
-      position: element.parent?.dom.children.indexOf(element.dom) ?? position,
+      position: domChildPositions.get(element.dom) ?? position,
     };
     map.set(key, item);
     ordered.push(item);

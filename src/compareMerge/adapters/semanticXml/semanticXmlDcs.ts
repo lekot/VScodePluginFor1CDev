@@ -1,6 +1,7 @@
 import { buildXmlAddress, elementChildren, textContent, type XmlElement } from '../../xml/xmlDom';
 import { normalizeReferenceValue, namespaceUriForName } from './semanticXmlIdentity';
 import { metadataReferenceFromType } from './semanticXmlMetadataReferences';
+import { getNormalizedMetadataReferenceSet } from './semanticXmlSourceWitnesses';
 import type { SemanticXmlDiagnostic, SemanticXmlValidationContext } from './semanticXmlValidator';
 
 export const DCS_SCHEMA_NAMESPACE = 'http://v8.1c.ru/8.1/data-composition-system/schema';
@@ -154,7 +155,7 @@ function directReferenceDiagnostics(
 
 function dcsMetadataReferenceDiagnostics(root: XmlElement, available?: readonly string[]): SemanticXmlDiagnostic[] {
   if (available === undefined) {return [];}
-  const known = new Set(available.map(normalizeReferenceValue));
+  const known = getNormalizedMetadataReferenceSet(available);
   const diagnostics: SemanticXmlDiagnostic[] = [];
   walk(root, (element) => {
     const reference = metadataReferenceFromType(element);

@@ -154,6 +154,103 @@ suite('Extension compare validation', () => {
     });
   });
 
+  test('skips top-level object marker scan during fast CF probe when Configuration.xml is valid CF', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const rootPath = path.join(tempRoot, 'valid-cf-root');
+      await writeDesignerConfiguration(rootPath);
+      const catalogPath = path.join(rootPath, 'Catalogs', 'Unregistered.xml');
+      await writeCompareBytes(
+        rootPath,
+        'Catalogs/Unregistered.xml',
+        Buffer.from('<MetaDataObject><Catalog><Properties><ExtendedConfigurationObject>anchor</ExtendedConfigurationObject></Properties></Catalog></MetaDataObject>', 'utf8'),
+      );
+
+      const mutableFs = fsPromises;
+      const originalReadFile = mutableFs.readFile;
+      const originalReadFileDescriptor = Object.getOwnPropertyDescriptor(mutableFs, 'readFile')!;
+      const readPaths: string[] = [];
+      Object.defineProperty(mutableFs, 'readFile', {
+        ...originalReadFileDescriptor,
+        value: (async (...args: Parameters<typeof originalReadFile>) => {
+          readPaths.push(path.resolve(String(args[0])));
+          return Reflect.apply(originalReadFile, mutableFs, args);
+        }) as typeof originalReadFile,
+      });
+
+      try {
+        const fastEvidence = await probeExtensionMetadataRoot({
+          rootPath,
+          skipObjectMarkerScanWhenValidCf: true,
+        } as Parameters<typeof probeExtensionMetadataRoot>[0]);
+        assert.strictEqual(fastEvidence.rootKind, 'cf');
+        assert.strictEqual(fastEvidence.cfeMarkerSeen, false);
+        assert.ok(
+          !readPaths.some((filePath) => filePath === path.resolve(catalogPath)),
+          'fast CF probe must not read top-level metadata descriptors when Configuration.xml is valid CF',
+        );
+
+        readPaths.length = 0;
+        const fullEvidence = await probeExtensionMetadataRoot({ rootPath });
+        assert.strictEqual(fullEvidence.rootKind, 'cfe');
+        assert.strictEqual(fullEvidence.cfeMarkerSeen, true);
+      } finally {
+        Object.defineProperty(mutableFs, 'readFile', originalReadFileDescriptor);
+      }
+    });
+  });
+
+  test('routes valid CF roots with deferred CFE object markers into extension compare mode (including 64KB boundary)', async () => {
+    const cases = [
+      {
+        name: 'after 96KB UTF-8 BOM-prefixed preamble',
+        buildContent: (): Buffer => Buffer.concat([
+          Buffer.from(`\uFEFF<!--${'x'.repeat(96 * 1024)}-->`, 'utf8'),
+          Buffer.from('<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"><Properties><Name>Unregistered</Name><ExtendedConfigurationObject>bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb</ExtendedConfigurationObject></Properties></Catalog></MetaDataObject>', 'utf8'),
+        ]),
+      },
+      {
+        name: 'straddling the 64KB streaming chunk boundary',
+        buildContent: (): Buffer => {
+          const head = Buffer.from('<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"><Properties><Name>Unregistered</Name>', 'utf8');
+          const marker = Buffer.from('<ExtendedConfigurationObject>bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb</ExtendedConfigurationObject>', 'utf8');
+          const targetMarkerStart = 65536 - 10;
+          const padLen = targetMarkerStart - head.length - '<!---->'.length;
+          return Buffer.concat([
+            head,
+            Buffer.from(`<!--${'x'.repeat(padLen)}-->`, 'utf8'),
+            marker,
+            Buffer.from('</Properties></Catalog></MetaDataObject>', 'utf8'),
+          ]);
+        },
+      },
+    ];
+
+    for (const testCase of cases) {
+      await withTempRoot(async (tempRoot) => {
+        const leftRoot = path.join(tempRoot, 'left');
+        const rightRoot = path.join(tempRoot, 'right');
+        await writeDesignerConfiguration(leftRoot);
+        await writeDesignerConfiguration(rightRoot);
+        await writeCompareBytes(rightRoot, 'Catalogs/Unregistered.xml', testCase.buildContent());
+
+        const result = await buildConfigurationCompare({
+          leftRootPath: leftRoot,
+          rightRootPath: rightRoot,
+          backupRootPath: path.join(tempRoot, 'backups'),
+        });
+        try {
+          assert.strictEqual(
+            result.workspace.payload.comparisonInfo?.mode,
+            'extension',
+            `${testCase.name}: deferred metadata CFE marker must route into extension compare mode`,
+          );
+        } finally {
+          result.workspace.dispose();
+        }
+      });
+    }
+  });
+
   test('binds reusable root evidence to its canonical root and refreshes it when Configuration.xml changes', async () => {
     await withTempRoot(async (tempRoot) => {
       const rootPath = path.join(tempRoot, 'probed-root');

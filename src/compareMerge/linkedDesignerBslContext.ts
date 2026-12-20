@@ -33,6 +33,7 @@ export async function prepareLinkedDesignerBslContext(input: {
   readonly formXmlSnapshots: readonly LinkedFormXmlSnapshot[];
   readonly bslItems: BslRoutineDiffProjectionInput[];
   readonly candidateFactories: Map<string, ExecutableCandidateFactory>;
+  readonly precomputedLinkedModules?: readonly LinkedFormModuleSnapshot[];
 }): Promise<LinkedDesignerBslContext> {
   const missingModules = await projectMissingTargetFormModules({
     metadata: input.metadata,
@@ -50,7 +51,7 @@ export async function prepareLinkedDesignerBslContext(input: {
   missingModules.candidateFactories.forEach((factory, nodeId) => input.candidateFactories.set(nodeId, factory));
 
   const modules = [
-    ...buildLinkedModuleSnapshots({
+    ...(input.precomputedLinkedModules ?? buildLinkedModuleSnapshots({
       leftModules: input.leftModules,
       rightModules: input.rightModules,
       leftSources: input.leftSources,
@@ -60,7 +61,7 @@ export async function prepareLinkedDesignerBslContext(input: {
       leftInventory: input.leftInventory,
       rightInventory: input.rightInventory,
       routineCandidateFactories: input.candidateFactories,
-    }),
+    })),
     ...missingModules.modules,
   ];
   attachFormHandlerReferenceWitnesses({
