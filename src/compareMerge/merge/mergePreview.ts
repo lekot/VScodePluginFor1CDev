@@ -120,6 +120,14 @@ export interface BslRoutineOperationPayload {
   targetTextRange?: BslTextRange;
 }
 
+/** Internal atomic C&V envelope replacement; consumed by extension materialization only. */
+export interface CfeChangeAndValidateReplacementPayload {
+  readonly targetEnvelope: string;
+  readonly sourceEnvelope: string;
+  readonly targetRoutineName: string;
+  readonly expectedTargetModuleHash: string;
+}
+
 export interface MergeCandidate {
   kind: MergeCandidateKind;
   sourceId: string;
@@ -138,6 +146,7 @@ export interface MergeCandidate {
   fileOperation?: FileOperationPayload;
   fileWrite?: CapturedFileWritePayload;
   bslRoutine?: BslRoutineOperationPayload;
+  cfeChangeAndValidate?: CfeChangeAndValidateReplacementPayload;
 }
 
 export interface MergeOperation {
@@ -159,6 +168,7 @@ export interface MergeOperation {
   fileOperation?: FileOperationPayload;
   fileWrite?: CapturedFileWritePayload;
   bslRoutine?: BslRoutineOperationPayload;
+  cfeChangeAndValidate?: CfeChangeAndValidateReplacementPayload;
 }
 
 export interface BackupPlanItem {

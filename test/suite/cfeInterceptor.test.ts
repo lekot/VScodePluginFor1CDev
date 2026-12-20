@@ -11,6 +11,7 @@ import {
   scanBslInterceptorBlocks,
   scanBslMethods,
 } from '../../src/extensionSupport/cfeProject/bslInterceptorScanner';
+import { proveChangeAndValidateBaseSegments } from '../../src/extensionSupport/cfeProject/cfeChangeAndValidateProof';
 import { CfeInterceptorService } from '../../src/extensionSupport/cfeProject/interceptorService';
 import { CfeInterceptorError } from '../../src/extensionSupport/cfeProject/interceptorTypes';
 import { CfeProjectService } from '../../src/extensionSupport/cfeProject/createProject';
@@ -109,6 +110,88 @@ suite('CFE structural interceptors', () => {
     const generated = buildCanonicalInterceptorBlock(withBody, 'changeAndValidate', 'Ext_СТелом');
     assert.match(generated, /\tВозврат Значение;\r\nКонецФункции$/u);
     assert.doesNotMatch(generated, /#(?:Вставка|Удаление)/u);
+  });
+
+  test('proves marked ChangeAndValidate deletion spans against one exact base method body', () => {
+    const baseBody = [
+      '    If Value = 1 Then',
+      '        Return;',
+      '    EndIf;',
+      '    Return;',
+    ].join('\r\n');
+    const controlledBody = [
+      '    If Value = 1 Then',
+      '#Удаление',
+      '        Return;',
+      '#КонецУдаления',
+      '#Вставка',
+      '        Return False;',
+      '#КонецВставки',
+      '    EndIf;',
+      '    Return;',
+    ].join('\n');
+
+    const result = proveChangeAndValidateBaseSegments(baseBody, controlledBody);
+    assert.strictEqual(result.ok, true, result.ok ? '' : result.reason);
+    if (result.ok) {
+      assert.deepStrictEqual(result.deletionSegments.map((segment) => segment.text), ['        Return;']);
+      assert.strictEqual(baseBody.replace(/\r\n|\r|\n/gu, '\n').slice(
+        result.deletionSegments[0]!.baseStartOffset,
+        result.deletionSegments[0]!.baseEndOffset,
+      ), '        Return;');
+    }
+  });
+
+  test('proves nested insertion blocks and ignores marker lookalikes in strings and comments', () => {
+    const baseBody = ['    First();', '    Second();', '    Third();'].join('\n');
+    const controlledBody = [
+      '#Вставка',
+      '    Text = "#Удаление";',
+      '    // #Удаление',
+      '    // a marker-like value remains inert',
+      '    Description = "text',
+      '#Вставка',
+      '        marker inside a multiline string',
+      '#КонецВставки',
+      '    #Удаление is still string text";',
+      '#КонецВставки',
+      '#Удаление',
+      '    First();',
+      '    Second();',
+      '    Third();',
+      '#КонецУдаления',
+    ].join('\n');
+
+    const result = proveChangeAndValidateBaseSegments(baseBody, controlledBody);
+    assert.strictEqual(result.ok, true, result.ok ? '' : result.reason);
+    if (result.ok) {
+      assert.deepStrictEqual(result.deletionSegments.map((segment) => segment.text), [
+        '    First();\n    Second();\n    Third();',
+      ]);
+    }
+  });
+
+  test('rejects empty, malformed, nested cross-kind, unproven, and ambiguous ChangeAndValidate deletions', () => {
+    const baseBody = '    First();\n    Second();';
+    const invalid = [
+      { id: 'no-deletion', body: '#Вставка\n    New();\n#КонецВставки' },
+      { id: 'empty-deletion', body: '#Удаление\n#КонецУдаления' },
+      { id: 'unclosed', body: '#Удаление\n    First();' },
+      { id: 'wrong-close', body: '#Удаление\n    First();\n#КонецВставки' },
+      { id: 'insertion-inside-deletion', body: '#Удаление\n    First();\n#Вставка\n    New();\n#КонецВставки\n#КонецУдаления' },
+      { id: 'unproven', body: '#Удаление\n    Missing();\n#КонецУдаления' },
+      { id: 'unmarked-change', body: '    Changed();\n#Удаление\n    First();\n#КонецУдаления' },
+      { id: 'malformed-marker', body: '#Удаление extra\n#Удаление\n    First();\n#КонецУдаления' },
+      { id: 'out-of-order', body: '#Удаление\n    Second();\n#КонецУдаления\n#Удаление\n    First();\n#КонецУдаления' },
+      { id: 'ambiguous', body: '#Удаление\n    First();\n#КонецУдаления' },
+    ];
+    const ambiguousBase = `${baseBody}\n    First();`;
+
+    for (const item of invalid) {
+      const result = proveChangeAndValidateBaseSegments(item.id === 'ambiguous' ? ambiguousBase : baseBody, item.body);
+      assert.strictEqual(result.ok, false, `${item.id} must fail closed`);
+      if (!result.ok) { assert.ok(result.reason.length > 0, `${item.id} should explain the rejection`); }
+    }
   });
 
   test('creates canonical interceptors and PropertyState across XML formats 2.17–2.21', async function () {

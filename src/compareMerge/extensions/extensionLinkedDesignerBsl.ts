@@ -26,6 +26,7 @@ import type { MergeFileWitness } from '../merge/mergePreview';
 import { hasChangeAndValidateDecorator } from './extensionInterceptScanner';
 import { matchesCapturedAdoptedOwnFormSelection, type CapturedAdoptedOwnFormSelection } from './extensionAdoptedOwnFormHost';
 import { matchesCapturedOwnParentFormSelection, type CapturedOwnParentFormSelection } from './extensionOwnParentFormBslHost';
+import type { AdoptedFormArtifactRecipe } from './extensionAdoptedSemanticBridge';
 
 const LOGFORM_NAMESPACE = 'http://v8.1c.ru/8.3/xcf/logform';
 
@@ -82,6 +83,9 @@ interface ExtensionFormEventInput {
   readonly rightSnapshotId: string;
   readonly pairedOwnForm?: CapturedAdoptedOwnFormSelection;
   readonly pairedOwnParentForm?: CapturedOwnParentFormSelection;
+  /** Host-captured borrowed Form bridge recipe; only proven CFE↔CFE pairs may use it. */
+  readonly pairedAdoptedForm?: AdoptedFormArtifactRecipe;
+  readonly pairedAdoptedFormWitnesses?: readonly MergeFileWitness[];
 }
 
 type FormModuleFile = ExtensionIndexedObject['sidecarFiles'][number];
@@ -188,7 +192,8 @@ function buildFormHandlerProjectionState(
     : `${input.row.qualifiedName}.Form.${formName}`;
   const moduleId = canonicalFormModuleId(formQualifiedName);
   const completePairedModule = isCompleteCommonFormPair(input, capture)
-    || isCompleteAdoptedOwnFormPair(input, capture) || isCompleteOwnParentFormPair(input, capture);
+    || isCompleteAdoptedOwnFormPair(input, capture) || isCompleteBorrowedAdoptedFormPair(input, capture)
+    || isCompleteOwnParentFormPair(input, capture);
   const targetIndex = targetText === undefined ? undefined : completePairedModule
     ? indexBslModuleSource({
       identity: formModuleIdentity(input.targetRoot, input.targetOwner, capture.targetFile, input.targetFormPath, moduleId),
@@ -370,6 +375,57 @@ function isCompleteAdoptedOwnFormPair(input: ExtensionFormEventInput, capture: C
     }));
 }
 
+/**
+ * Admits deep BSL analysis for a borrowed Form only when the semantic host has
+ * already captured the exact CFE↔CFE bridge recipe. Form XML passed here is the
+ * logical (BaseForm-stripped) body, therefore it is compared to the recipe's
+ * logical snapshots rather than to the raw physical Form.xml witnesses.
+ */
+function isCompleteBorrowedAdoptedFormPair(input: ExtensionFormEventInput, capture: CapturedFormModules): boolean {
+  const recipe = input.pairedAdoptedForm;
+  const targetIdentity = input.targetOwner.identity;
+  const sourceIdentity = input.incomingOwner.identity;
+  const base = recipe?.baseForm.identity;
+  const targetSidecar = input.targetOwner.sidecarRelativePath?.replace(/\\/gu, '/');
+  const sourceSidecar = input.incomingOwner.sidecarRelativePath?.replace(/\\/gu, '/');
+  const admittedRoute = input.row.semanticAction === 'adopted-cfe-semantic'
+    || input.row.action === 'adopted-cfe-copy' && !input.row.reason;
+  if (!recipe || recipe.kind !== 'adopted-form' || recipe.direction !== 'adopted-to-adopted'
+    || recipe.targetWasMissing || !('witness' in recipe.target)
+    || !targetIdentity || !sourceIdentity || !base
+    || input.targetRoot.rootKind !== 'cfe' || input.incomingRoot.rootKind !== 'cfe'
+    || !input.row.target || !input.row.incoming || input.row.target !== input.targetOwner
+    || input.row.incoming !== input.incomingOwner || input.row.sameProvenBase !== true || !admittedRoute
+    || targetIdentity.ownership !== 'adopted' || sourceIdentity.ownership !== 'adopted'
+    || base.ownership !== 'own' || recipe.target.identity.type !== 'Form' || recipe.source.identity.type !== 'Form' || base.type !== 'Form'
+    || targetIdentity.type !== input.targetOwner.metadataType || sourceIdentity.type !== input.incomingOwner.metadataType
+    || targetIdentity.sourceUuid?.toLowerCase() !== sourceIdentity.sourceUuid?.toLowerCase()
+    || recipe.target.identity.sourceUuid?.toLowerCase() !== base.uuid.toLowerCase()
+    || recipe.source.identity.sourceUuid?.toLowerCase() !== base.uuid.toLowerCase()
+    || !targetSidecar || !sourceSidecar || !recipe.requiredWitnesses.length
+    || !sameHash(hashBuffer(input.targetFormXml), hashBuffer(recipe.initialLogicalTarget))
+    || !sameHash(hashBuffer(input.sourceFormXml), hashBuffer(recipe.initialLogicalSource))) {
+    return false;
+  }
+  const targetPath = path.posix.join(targetSidecar, 'Forms', recipe.target.identity.name, 'Ext', 'Form.xml');
+  const sourcePath = path.posix.join(sourceSidecar, 'Forms', recipe.source.identity.name, 'Ext', 'Form.xml');
+  if (!samePath(input.targetFormPath, targetPath) || !samePath(input.sourceFormPath, sourcePath)
+    || !samePath(recipe.target.witness.relativePath, targetPath)
+    || !samePath(recipe.source.witness.relativePath, sourcePath)) { return false; }
+  const targetFiles = input.targetOwner.sidecarFiles.filter((file) => samePath(file.relativePath, targetPath));
+  const sourceFiles = input.incomingOwner.sidecarFiles.filter((file) => samePath(file.relativePath, sourcePath));
+  if (targetFiles.length !== 1 || sourceFiles.length !== 1
+    || !sameHash(targetFiles[0]!.hash, recipe.target.witness.expectedHash)
+    || !sameHash(sourceFiles[0]!.hash, recipe.source.witness.expectedHash)) { return false; }
+  const targetModulePath = path.posix.join(path.posix.dirname(targetPath), 'Form', 'Module.bsl');
+  const sourceModulePath = path.posix.join(path.posix.dirname(sourcePath), 'Form', 'Module.bsl');
+  const targetFile = capture.targetFile;
+  const sourceFile = capture.sourceFile;
+  return Boolean(targetFile && sourceFile && capture.targetContent && capture.sourceContent)
+    && samePath(targetFile?.relativePath ?? '', targetModulePath)
+    && samePath(sourceFile?.relativePath ?? '', sourceModulePath);
+}
+
 function isCompleteOwnParentFormPair(input: ExtensionFormEventInput, capture: CapturedFormModules): boolean {
   const recipe = input.pairedOwnParentForm;
   if (!recipe || input.row.target !== input.targetOwner || input.row.incoming !== input.incomingOwner
@@ -458,7 +514,12 @@ function projectCompletePairedFormModule(state: FormHandlerProjectionState): voi
 
 function pairedFormWitnesses(state: FormHandlerProjectionState): MergeFileWitness[] {
   const { input, capture } = state;
-  const witnesses: MergeFileWitness[] = [...(input.pairedOwnForm?.requiredWitnesses ?? []), ...(input.pairedOwnParentForm?.requiredWitnesses ?? [])];
+  const witnesses: MergeFileWitness[] = [
+    ...(input.pairedOwnForm?.requiredWitnesses ?? []),
+    ...(input.pairedOwnParentForm?.requiredWitnesses ?? []),
+    ...(input.pairedAdoptedForm?.requiredWitnesses ?? []),
+    ...(input.pairedAdoptedFormWitnesses ?? []),
+  ];
   for (const root of [input.targetRoot, input.incomingRoot]) {
     if (root.configurationHash) {witnesses.push({ sourceId: root.sourceId, relativePath: 'Configuration.xml', expectedHash: root.configurationHash, kind: 'file' });}
   }

@@ -207,10 +207,12 @@ async function materializeExtensionBslRoutineWrites(input: {
       diagnostics.push(compareDiagnostic('Целевой BSL-модуль не прошёл разбор перед сборкой выбранных процедур.', input.compare.target.sourceId, orderedGroup[0]?.nodeId));
       continue;
     }
+    let moduleFailed = false;
     for (const candidate of orderedGroup.filter((item) => item.logicalRoutine)) {
       const logical = candidate.logicalRoutine!;
       if (logical.moduleId !== moduleId) {
         diagnostics.push(compareDiagnostic('Logical BSL-кандидат связан с другим модулем.', input.compare.target.sourceId, candidate.nodeId));
+        moduleFailed = true;
         continue;
       }
       const parsed = parseBslRoutines(content);
@@ -218,42 +220,67 @@ async function materializeExtensionBslRoutineWrites(input: {
         && routine.kind === logical.plan.routine.kind && routine.exported === logical.plan.routine.exported);
       if (parsed.diagnostics.some((diagnostic) => diagnostic.severity === 'error') || routineMatches.length !== 1) {
         diagnostics.push(compareDiagnostic('Текущую target-процедуру нельзя однозначно подтвердить перед сборкой.', input.compare.target.sourceId, candidate.nodeId));
+        moduleFailed = true;
         continue;
       }
       const current = { source: content, routine: routineMatches[0]! };
       const guard = validateBslRoutineLogicalMergePlan(logical.plan, { moduleId, current });
       if (!guard.ok) {
         diagnostics.push(compareDiagnostic(guard.diagnostics[0]?.message ?? 'Логический BSL guard заблокировал candidate.', input.compare.target.sourceId, candidate.nodeId));
+        moduleFailed = true;
         continue;
       }
       const next = applyLogicalInsertBlocks(current, logical.plan);
       if (next === undefined) {
         diagnostics.push(compareDiagnostic('Не удалось разрешить якоря безопасной логической вставки.', input.compare.target.sourceId, candidate.nodeId));
+        moduleFailed = true;
         continue;
       }
       content = next;
     }
-    for (const candidate of orderedGroup.filter((item) => item.bslRoutine)) {
+    for (const candidate of orderedGroup.filter((item) => item.cfeChangeAndValidate)) {
+      const replacement = candidate.cfeChangeAndValidate!;
+      if (module.targetHash !== replacement.expectedTargetModuleHash) {
+        diagnostics.push(compareDiagnostic('C&V target snapshot не совпадает с compare snapshot.', input.compare.target.sourceId, candidate.nodeId));
+        moduleFailed = true;
+        continue;
+      }
+      const firstIndex = content.indexOf(replacement.targetEnvelope);
+      const lastIndex = content.lastIndexOf(replacement.targetEnvelope);
+      if (firstIndex < 0 || firstIndex !== lastIndex) {
+        diagnostics.push(compareDiagnostic('C&V target envelope отсутствует или неоднозначен после compare.', input.compare.target.sourceId, candidate.nodeId));
+        moduleFailed = true;
+        continue;
+      }
+      const eol = /\r\n|\r|\n/u.exec(content)?.[0] ?? '\n';
+      const sourceEnvelope = replacement.sourceEnvelope.replace(/\r\n|\r|\n/gu, eol);
+      content = `${content.slice(0, firstIndex)}${sourceEnvelope}${content.slice(firstIndex + replacement.targetEnvelope.length)}`;
+    }
+    for (const candidate of orderedGroup.filter((item) => item.bslRoutine && !item.cfeChangeAndValidate)) {
       const payload = candidate.bslRoutine!;
       const incoming = parseBslRoutines(payload.sourceText);
       if (payload.kind !== 'insertRoutine' || incoming.diagnostics.some((diagnostic) => diagnostic.severity === 'error')
         || incoming.routines.length !== 1 || !sameExtensionRoutineIdentity(incoming.routines[0]!, payload.routine)) {
         diagnostics.push(compareDiagnostic('Входящая процедура не соответствует сохранённому атомарному routine candidate.', RIGHT_SOURCE_ID, candidate.nodeId));
+        moduleFailed = true;
         continue;
       }
       if (payload.sourceTextRange && (!payload.sourceRange
         || !sameExtensionRoutineRange(incoming.routines[0]!.range, shiftExtensionRangeToEnvelope(payload.sourceTextRange, payload.sourceRange)))) {
         diagnostics.push(compareDiagnostic('Атомарный BSL envelope процедуры повреждён.', RIGHT_SOURCE_ID, candidate.nodeId));
+        moduleFailed = true;
         continue;
       }
       const current = parseBslRoutines(content);
       if (current.diagnostics.some((diagnostic) => diagnostic.severity === 'error')
         || current.routines.some((routine) => sameExtensionRoutineIdentity(routine, payload.routine))) {
         diagnostics.push(compareDiagnostic('В target уже есть выбранная процедура; повторная вставка заблокирована.', input.compare.target.sourceId, candidate.nodeId));
+        moduleFailed = true;
         continue;
       }
       content = appendExtensionBslRoutine(content, payload.sourceText);
     }
+    if (moduleFailed) {continue;}
     const finalParse = parseBslRoutines(content);
     if (finalParse.diagnostics.some((diagnostic) => diagnostic.severity === 'error')) {
       diagnostics.push(compareDiagnostic('Собранный BSL-модуль не прошёл структурную проверку процедур.', input.compare.target.sourceId, orderedGroup[0]?.nodeId));

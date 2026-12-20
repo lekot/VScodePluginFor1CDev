@@ -13,13 +13,15 @@ import { applyLogicalInsertBlocks } from '../bsl/bslRoutineLogicalApply';
 import type { BslRoutineLogicalMergePlan, BslRoutineLogicalSnapshot } from '../bsl/bslRoutineMergePlanTypes';
 import type { ExecutableCandidateFactory } from '../adapters/mergeAdapter';
 import { captureBslRoutineSpan } from '../linkedDesignerRoutineSpan';
-import { scanBslInterceptorBlocks } from '../../extensionSupport/cfeProject/bslInterceptorScanner';
+import { scanBslInterceptorBlocks, scanBslMethods } from '../../extensionSupport/cfeProject/bslInterceptorScanner';
+import { proveChangeAndValidateBaseSegments } from '../../extensionSupport/cfeProject/cfeChangeAndValidateProof';
 import { captureMergePath } from '../merge/mergeSnapshot';
 import type { MergeCandidate, MergeFileWitness } from '../merge/mergePreview';
 import type { ExtensionLinkedRoutineSelection } from './extensionLinkedDesignerBsl';
 import type { ExtensionBslBaseModule, ExtensionBslCapturedModule, ExtensionBslDecoratorIdentity, ExtensionBslModulePermission, ExtensionBslRoutineModuleDescriptor } from './extensionBslModuleTypes';
 import type { ExtensionMetadataIndex } from './extensionMetadataIndex';
 import type { ExtensionTransferRow } from './extensionTransfer';
+import type { CfeChangeAndValidateReplacementPayload } from '../merge/mergePreview';
 
 export function buildExtensionBslRoutineNodes(input: {
   readonly row: ExtensionTransferRow;
@@ -36,6 +38,7 @@ export function buildExtensionBslRoutineNodes(input: {
   readonly permission: ExtensionBslModulePermission;
   readonly witnesses: readonly MergeFileWitness[];
   readonly routineSelections: Map<string, ExtensionLinkedRoutineSelection>;
+  readonly changeAndValidate?: { readonly baseSource: string; readonly baseRoutines: readonly BslRoutineInfo[] };
 }): CompareTreeNode[] {
   const diff = diffBslModules({ left: input.target.index, right: input.source.index });
   if (diff.diagnostics.some((item) => item.blocking) || input.target.decoratorError || input.source.decoratorError) {return [];}
@@ -63,8 +66,6 @@ export function buildExtensionBslRoutineNodes(input: {
       reason = 'Декоратор перехватчика или целевой метод изменился; измените декоратор и тело процедуры одним явным ручным решением.';
     } else if (item.mergeBlockReason) {
       reason = item.mergeBlockReason;
-    } else if (decorator?.kind === 'changeAndValidate') {
-      reason = 'ИзменениеИКонтроль требует доказательства базового BSL-модуля и конкретного базового метода; без полного proof перенос заблокирован.';
     } else if (rightDecorator && item.status !== 'unchanged'
       && incomingInterceptorCollisions.has(interceptorSemanticKey(rightDecorator))) {
       reason = 'В исходном модуле несколько перехватчиков одного типа для одного базового метода; выбор требует ручного разрешения.';
@@ -82,6 +83,18 @@ export function buildExtensionBslRoutineNodes(input: {
       reason = 'Платформа допускает перехваты Перед/После только для процедур.';
     } else if (!input.permission.allowed) {
       reason = input.permission.reason;
+    } else if (decorator?.kind === 'changeAndValidate') {
+      if (item.status === 'unchanged') {
+        reason = 'Нет отдельного входящего изменения для переноса.';
+      } else if (item.status === 'changed' && left && right) {
+        const proof = input.changeAndValidate
+          ? buildChangeAndValidateReplacement(input, left, right, leftDecorator, rightDecorator)
+          : undefined;
+        if (proof) {factory = createChangeAndValidateFactory(input, nodeId, proof);}
+        else {reason = 'ИзменениеИКонтроль требует доказательства базового BSL-модуля и конкретного базового метода; без полного proof перенос заблокирован.';}
+      } else {
+        reason = 'ИзменениеИКонтроль требует доказательства базового BSL-модуля и конкретного базового метода; без полного proof перенос заблокирован.';
+      }
     } else if (item.status === 'added' && right) {
       const captured = captureExtensionRoutineSource(input.source.source, right, rightDecorator);
       if (!captured) {reason = 'Не удалось атомарно захватить декоратор и тело входящей процедуры.';}
@@ -131,6 +144,92 @@ export function buildExtensionBslRoutineNodes(input: {
     }
   }
   return nodes;
+}
+
+function buildChangeAndValidateReplacement(
+  input: Parameters<typeof buildExtensionBslRoutineNodes>[0],
+  targetRoutine: BslRoutineInfo,
+  sourceRoutine: BslRoutineInfo,
+  targetDecorator?: ExtensionBslDecoratorIdentity,
+  sourceDecorator?: ExtensionBslDecoratorIdentity,
+): CfeChangeAndValidateReplacementPayload | undefined {
+  if (!input.changeAndValidate || targetDecorator?.kind !== 'changeAndValidate' || sourceDecorator?.kind !== 'changeAndValidate'
+    || targetDecorator.targetMethod !== sourceDecorator.targetMethod) {return undefined;}
+  let baseMethods: ReturnType<typeof scanBslMethods>;
+  let targetBlocks: ReturnType<typeof scanBslInterceptorBlocks>;
+  let sourceBlocks: ReturnType<typeof scanBslInterceptorBlocks>;
+  try {
+    baseMethods = scanBslMethods(input.changeAndValidate.baseSource)
+      .filter((candidate) => candidate.normalizedName === targetDecorator.targetMethod);
+    targetBlocks = scanBslInterceptorBlocks(input.target.source)
+      .filter((block) => block.interceptorKind === 'changeAndValidate'
+        && block.method.normalizedName === targetRoutine.normalizedName
+        && normalizeName(block.targetMethodName) === targetDecorator.targetMethod);
+    sourceBlocks = scanBslInterceptorBlocks(input.source.source)
+      .filter((block) => block.interceptorKind === 'changeAndValidate'
+        && block.method.normalizedName === sourceRoutine.normalizedName
+        && normalizeName(block.targetMethodName) === sourceDecorator.targetMethod);
+  } catch {
+    return undefined;
+  }
+  if (baseMethods.length !== 1 || targetBlocks.length !== 1 || sourceBlocks.length !== 1) {return undefined;}
+  const baseMethod = baseMethods[0]!;
+  const targetBlock = targetBlocks[0]!;
+  const sourceBlock = sourceBlocks[0]!;
+  if (targetBlock.method.wrappers.some((wrapper) => wrapper.kind === 'preprocessor')
+    || sourceBlock.method.wrappers.some((wrapper) => wrapper.kind === 'preprocessor')) {return undefined;}
+  if (!baseMethod.bodyText || !targetBlock.method.bodyText || !sourceBlock.method.bodyText
+    || !proveChangeAndValidateBaseSegments(baseMethod.bodyText, targetBlock.method.bodyText).ok
+    || !proveChangeAndValidateBaseSegments(baseMethod.bodyText, sourceBlock.method.bodyText).ok) {return undefined;}
+  const targetEol = detectEol(input.target.source) ?? '\n';
+  const rawTargetEnvelope = targetBlock.coreText.replace(/\n/gu, targetEol);
+  const firstIndex = input.target.source.indexOf(rawTargetEnvelope);
+  if (firstIndex < 0 || firstIndex !== input.target.source.lastIndexOf(rawTargetEnvelope)) {return undefined;}
+  return {
+    targetEnvelope: rawTargetEnvelope,
+    sourceEnvelope: sourceBlock.coreText,
+    targetRoutineName: targetRoutine.normalizedName,
+    expectedTargetModuleHash: input.target.file.hash,
+  };
+}
+
+function createChangeAndValidateFactory(
+  input: Parameters<typeof buildExtensionBslRoutineNodes>[0],
+  nodeId: string,
+  replacement: CfeChangeAndValidateReplacementPayload,
+): ExecutableCandidateFactory {
+  const targetPath = path.join(input.targetRoot.canonicalRootPath ?? input.targetRoot.rootPath, input.targetRelativePath);
+  const targetUri = pathToFileURL(targetPath).toString();
+  const expectedRawHash = input.target.file.hash;
+  const expectedSemanticHash = semanticHash(input.target.content);
+  return async () => {
+    const current = await captureMergePath(targetPath, { retainContent: true }).catch(() => undefined);
+    if (!current || current.state !== 'file' || current.hash !== expectedRawHash || current.contentBase64 === undefined) {
+      return blockedResult(input.targetRoot.sourceId, nodeId, `Целевой BSL-модуль изменился после сравнения: ${input.targetRelativePath}`);
+    }
+    const currentText = Buffer.from(current.contentBase64, 'base64').toString('utf8');
+    const firstIndex = currentText.indexOf(replacement.targetEnvelope);
+    if (firstIndex < 0 || firstIndex !== currentText.lastIndexOf(replacement.targetEnvelope)) {
+      return blockedResult(input.targetRoot.sourceId, nodeId, 'C&V target envelope отсутствует или неоднозначен перед preview.');
+    }
+    const eol = detectEol(currentText) ?? '\n';
+    const sourceEnvelope = replacement.sourceEnvelope.replace(/\r\n|\r|\n/gu, eol);
+    const nextText = `${currentText.slice(0, firstIndex)}${sourceEnvelope}${currentText.slice(firstIndex + replacement.targetEnvelope.length)}`;
+    return {
+      ok: true,
+      candidate: {
+        kind: 'bslRoutineReplace',
+        sourceId: input.incomingRoot.sourceId,
+        snapshotId: input.rightSnapshotId,
+        nodeId,
+        targetUri,
+        expectedOldHash: expectedSemanticHash,
+        newHash: hashText(nextText),
+        sourceWitnesses: [...input.witnesses],
+        cfeChangeAndValidate: replacement,
+      },
+    };
+  };
 }
 
 function createRoutineInsertFactory(
