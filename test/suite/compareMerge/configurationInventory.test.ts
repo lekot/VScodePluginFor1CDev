@@ -10,7 +10,8 @@ import {
   appendHashedBslArtifacts,
   buildConfigurationInventory,
 } from '../../../src/compareMerge/inventory/configurationInventory';
-import { createArtifactUnit } from '../../../src/compareMerge/inventory/configurationArtifacts';
+import { createArtifactUnit, hashFile } from '../../../src/compareMerge/inventory/configurationArtifacts';
+import { indexMetadataFolder } from '../../../src/compareMerge/metadata/metadataIndexer';
 import { buildConfigurationFileManifest } from '../../../src/compareMerge/inventory/configurationFileManifest';
 import { appendCanonicalDirectoryEntryPath } from '../../../src/compareMerge/inventory/canonicalPathAppend';
 import { createManifestRelativePathProjector } from '../../../src/compareMerge/inventory/manifestRelativePath';
@@ -1023,6 +1024,85 @@ suite('ConfigurationInventory', () => {
       assert.strictEqual(artifact.kind, 'binaryOrOpaqueFile');
       assert.strictEqual(artifact.contentHash, `sha256:${createHash('sha256').update(content).digest('hex')}`);
     } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('reuses single-pass descriptor raw hashes during manifest hydration without rereading files', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-descriptor-single-pass-'));
+    const originalOpenDescriptor = Object.getOwnPropertyDescriptor(fsPromises, 'open')!;
+    const originalReadFileDescriptor = Object.getOwnPropertyDescriptor(fsPromises, 'readFile')!;
+    const originalOpen = fsPromises.open;
+    const originalReadFile = fsPromises.readFile;
+    const counts = new Map<string, number>();
+    const bump = (filePath: unknown): void => {
+      if (typeof filePath !== 'string') {return;}
+      const key = path.resolve(filePath).toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    };
+
+    try {
+      const smallPath = path.join(tempRoot, 'Catalogs', 'Small.xml');
+      const largePath = path.join(tempRoot, 'Catalogs', 'Large.xml');
+      const fallbackPath = path.join(tempRoot, 'Catalogs', 'Fallback.xml');
+      await fs.mkdir(path.dirname(smallPath), { recursive: true });
+      const smallXml = '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Small</Name></Properties></Catalog></MetaDataObject>';
+      const largeXml = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Large</Name><Comment>${'x'.repeat(130 * 1024)}</Comment></Properties></Catalog></MetaDataObject>`;
+      const fallbackXml = '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Fallback</Name></Properties></Catalog></MetaDataObject>';
+      await fs.writeFile(smallPath, smallXml, 'utf8');
+      await fs.writeFile(largePath, largeXml, 'utf8');
+      await fs.writeFile(fallbackPath, fallbackXml, 'utf8');
+
+      const expectedSmall = await hashFile(smallPath);
+      const expectedLarge = await hashFile(largePath);
+      const expectedFallback = await hashFile(fallbackPath);
+
+      const descriptorRawHashes = new Map<string, string>();
+      const identities = await indexMetadataFolder({
+        sourceId: 'left-source',
+        side: 'left',
+        folderPath: tempRoot,
+        descriptorRawHashes,
+      });
+      assert.strictEqual(descriptorRawHashes.get(path.normalize(smallPath)), expectedSmall);
+      assert.strictEqual(descriptorRawHashes.get(path.normalize(largePath)), expectedLarge);
+
+      // Force fallback path on invalid hash entry.
+      descriptorRawHashes.set(path.normalize(fallbackPath), 'sha256:bad');
+
+      const manifest = await buildConfigurationFileManifest(tempRoot, { identities });
+      Object.defineProperty(fsPromises, 'open', {
+        ...originalOpenDescriptor,
+        value: ((...args: Parameters<typeof originalOpen>) => {
+          bump(args[0]);
+          return Reflect.apply(originalOpen, fsPromises, args);
+        }) as typeof originalOpen,
+      });
+      Object.defineProperty(fsPromises, 'readFile', {
+        ...originalReadFileDescriptor,
+        value: ((...args: Parameters<typeof originalReadFile>) => {
+          bump(args[0]);
+          return Reflect.apply(originalReadFile, fsPromises, args);
+        }) as typeof originalReadFile,
+      });
+
+      const hydrated = await hydrateConfigurationInventoryFromManifest({
+        manifest,
+        matchedOwnerObjectIds: new Set(),
+        descriptorRawHashes,
+      });
+
+      assert.strictEqual(counts.get(path.resolve(smallPath).toLowerCase()) ?? 0, 0, 'small descriptor must not be reread during hydration');
+      assert.strictEqual(counts.get(path.resolve(largePath).toLowerCase()) ?? 0, 0, 'large multi-chunk descriptor must not be reread during hydration');
+      assert.ok((counts.get(path.resolve(fallbackPath).toLowerCase()) ?? 0) >= 1, 'invalid cached hash must fall back to reading the descriptor');
+
+      const allArtifacts = [...hydrated.artifactsByObjectId.values()].flat();
+      assert.strictEqual(allArtifacts.find((item) => item.filePath === smallPath)?.contentHash, expectedSmall);
+      assert.strictEqual(allArtifacts.find((item) => item.filePath === largePath)?.contentHash, expectedLarge);
+      assert.strictEqual(allArtifacts.find((item) => item.filePath === fallbackPath)?.contentHash, expectedFallback);
+    } finally {
+      Object.defineProperty(fsPromises, 'open', originalOpenDescriptor);
+      Object.defineProperty(fsPromises, 'readFile', originalReadFileDescriptor);
       await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });

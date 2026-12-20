@@ -13,6 +13,8 @@ export async function discoverConfigurationCompareManifest(input: {
   metadataReadConcurrency: number;
   directoryReadConcurrency: number;
   cancellation?: CompareCancellationToken;
+  leftDescriptorRawHashes?: Map<string, string>;
+  rightDescriptorRawHashes?: Map<string, string>;
 }): Promise<{
   leftMetadata: MetadataIdentity[];
   rightMetadata: MetadataIdentity[];
@@ -28,6 +30,7 @@ export async function discoverConfigurationCompareManifest(input: {
       cancellation: input.cancellation,
       concurrency: input.metadataReadConcurrency,
       directoryConcurrency: input.directoryReadConcurrency,
+      descriptorRawHashes: input.leftDescriptorRawHashes,
     }),
     indexManifestSide({
       sourceId: input.right.sourceId,
@@ -37,6 +40,7 @@ export async function discoverConfigurationCompareManifest(input: {
       cancellation: input.cancellation,
       concurrency: input.metadataReadConcurrency,
       directoryConcurrency: input.directoryReadConcurrency,
+      descriptorRawHashes: input.rightDescriptorRawHashes,
     }),
   ]);
   throwIfCompareCancelled(input.cancellation);
@@ -53,6 +57,7 @@ async function indexManifestSide(input: {
   cancellation?: CompareCancellationToken;
   concurrency: number;
   directoryConcurrency: number;
+  descriptorRawHashes?: Map<string, string>;
 }): Promise<MetadataIdentity[]> {
   try {
     return await indexMetadataFolder({
@@ -62,6 +67,7 @@ async function indexManifestSide(input: {
       cancellation: input.cancellation,
       concurrency: input.concurrency,
       directoryConcurrency: input.directoryConcurrency,
+      descriptorRawHashes: input.descriptorRawHashes,
     });
   } catch (error) {
     const fileError = error as NodeJS.ErrnoException | undefined;

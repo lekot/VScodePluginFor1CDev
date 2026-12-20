@@ -16,15 +16,25 @@ const TEMPLATE_EXTENSIONS: Readonly<Record<string, string>> = {
 
 /** Resolves the required body path from the actual Designer descriptor contract. */
 export function requiredLinkedDesignerBodyPath(
+  kind: 'Form' | 'Command',
+  descriptorRelativePath: string,
+): string | undefined;
+export function requiredLinkedDesignerBodyPath(
   kind: LinkedDesignerPackageKind,
   descriptorRelativePath: string,
   descriptorContent: Buffer,
+): string | undefined;
+export function requiredLinkedDesignerBodyPath(
+  kind: LinkedDesignerPackageKind,
+  descriptorRelativePath: string,
+  descriptorContent?: Buffer,
 ): string | undefined {
   const descriptorPath = descriptorRelativePath.replace(/\\/gu, '/');
   if (!/\.xml$/iu.test(descriptorPath)) {return undefined;}
   const packagePrefix = descriptorPath.slice(0, -'.xml'.length);
   if (kind === 'Form') {return `${packagePrefix}/Ext/Form.xml`;}
   if (kind === 'Command') {return `${packagePrefix}/Ext/CommandModule.bsl`;}
+  if (!descriptorContent) {return undefined;}
 
   const templateType = readTemplateType(descriptorContent);
   const extension = templateType ? TEMPLATE_EXTENSIONS[templateType] : undefined;
