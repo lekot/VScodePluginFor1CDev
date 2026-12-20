@@ -150,6 +150,7 @@ export async function hydrateConfigurationInventoryFromManifest(input: {
   readonly matchedOwnerObjectIds: ReadonlySet<string>;
   readonly cancellation?: CompareCancellationToken;
   readonly artifactConcurrency?: number;
+  readonly descriptorRawHashes?: ReadonlyMap<string, string>;
 }): Promise<ConfigurationInventory> {
   throwIfCompareCancelled(input.cancellation);
   const objects: MetadataObjectUnit[] = input.manifest.objects.map((object) => ({ ...object }));
@@ -168,12 +169,20 @@ export async function hydrateConfigurationInventoryFromManifest(input: {
     throwIfCompareCancelled(input.cancellation);
     const owner = objectById.get(entry.ownerObjectId);
     if (!owner) {throw new Error(`Configuration manifest owner was not indexed: ${entry.ownerObjectId}`);}
-    const artifact = await createArtifactUnit({
-      rootPath: input.manifest.rootPath,
-      ownerObjectId: entry.ownerObjectId,
-      filePath: entry.filePath,
-      descriptorPath: owner.descriptorPath,
-    });
+    const knownHash = entry.isDescriptor ? input.descriptorRawHashes?.get(path.normalize(entry.filePath)) : undefined;
+    const artifact = knownHash && /^sha256:[0-9a-f]{64}$/iu.test(knownHash)
+      ? createArtifactUnitFromKnownHash({
+        rootPath: input.manifest.rootPath,
+        ownerObjectId: entry.ownerObjectId,
+        filePath: entry.filePath,
+        descriptorPath: owner.descriptorPath,
+      }, knownHash)
+      : await createArtifactUnit({
+        rootPath: input.manifest.rootPath,
+        ownerObjectId: entry.ownerObjectId,
+        filePath: entry.filePath,
+        descriptorPath: owner.descriptorPath,
+      });
     throwIfCompareCancelled(input.cancellation);
     return artifact;
   });

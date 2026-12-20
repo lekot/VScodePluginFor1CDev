@@ -1,6 +1,4 @@
-import * as fs from 'fs/promises';
-
-import { blocked, canonicalRelativePath, finalName, hashBuffer, normalizeAbsolutePath, normalizePath, stripHash } from './linkedDesignerUtils';
+import { blocked, canonicalRelativePath, finalName, normalizeAbsolutePath, normalizePath, stripHash } from './linkedDesignerUtils';
 import { captureMergePath } from './merge/mergeSnapshot';
 import type { CompareMessage, MetadataIdentity, MatchResult } from './domain/compareContracts';
 import type { ArtifactUnit, ConfigurationInventory, MetadataObjectUnit } from './inventory/configurationInventory';
@@ -237,17 +235,23 @@ async function captureReferencePackageDescriptor(
     failReferenceIndexItem(context, 'Дескриптор linked Designer-пакета отсутствует в captured inventory.');
     return undefined;
   }
-  const descriptorSnapshot = await captureMergePath(descriptor.filePath, { retainContent: false }).catch(() => undefined);
-  if (descriptorSnapshot?.state !== 'file' || descriptorSnapshot.hash !== stripHash(descriptor.contentHash)) {
-    failReferenceIndexItem(context, `Дескриптор Designer-пакета изменился после сравнения: ${descriptor.relativePath}`);
+  const expectedHash = stripHash(descriptor.contentHash);
+  if (!/^[\da-f]{64}$/iu.test(expectedHash)) {
+    failReferenceIndexItem(context, `Дескриптор Designer-пакета не содержит подтверждённый raw SHA-256: ${descriptor.relativePath}`);
     return undefined;
   }
-  const descriptorBytes = await fs.readFile(descriptor.filePath).catch(() => undefined);
-  if (!descriptorBytes || hashBuffer(descriptorBytes) !== stripHash(descriptor.contentHash)) {
-    failReferenceIndexItem(context, `Дескриптор Designer-пакета изменился после сравнения: ${descriptor.relativePath}`);
-    return undefined;
+  let requiredBodyPath: string | undefined;
+  if (context.kind === 'Form' || context.kind === 'Command') {
+    requiredBodyPath = requiredLinkedDesignerBodyPath(context.kind, descriptor.relativePath);
+  } else {
+    const descriptorSnapshot = await captureMergePath(descriptor.filePath, { retainContent: true }).catch(() => undefined);
+    if (descriptorSnapshot?.state !== 'file' || descriptorSnapshot.hash !== expectedHash || descriptorSnapshot.contentBase64 === undefined) {
+      failReferenceIndexItem(context, `Дескриптор Designer-пакета изменился после сравнения: ${descriptor.relativePath}`);
+      return undefined;
+    }
+    const descriptorBytes = Buffer.from(descriptorSnapshot.contentBase64, 'base64');
+    requiredBodyPath = requiredLinkedDesignerBodyPath('Template', descriptor.relativePath, descriptorBytes);
   }
-  const requiredBodyPath = requiredLinkedDesignerBodyPath(context.kind, descriptor.relativePath, descriptorBytes);
   const sourceEntries = inventories.sourceManifest.entriesByOwnerObjectId.get(inventories.sourceObject.objectId) ?? [];
   if (!requiredBodyPath || !sourceEntries.some((entry) => sameRelativePath(entry.relativePath, requiredBodyPath))) {
     failReferenceIndexItem(context, `Пакет ${item.identity.qualifiedName} не содержит обязательный descriptor или точный sidecar: ${requiredBodyPath ?? 'тип тела не определён'}.`);

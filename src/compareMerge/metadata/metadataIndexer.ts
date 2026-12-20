@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 
@@ -19,6 +20,7 @@ export interface MetadataIndexFileInput {
   qualifiedName?: string;
   readUuid?: boolean;
   cancellation?: CompareCancellationToken;
+  descriptorRawHashes?: Map<string, string>;
 }
 
 export interface MetadataIndexFolderInput {
@@ -30,13 +32,14 @@ export interface MetadataIndexFolderInput {
   readUuid?: boolean;
   cancellation?: CompareCancellationToken;
   directoryConcurrency?: number;
+  descriptorRawHashes?: Map<string, string>;
 }
 
 export async function indexMetadataFile(input: MetadataIndexFileInput): Promise<MetadataIdentity> {
   throwIfCompareCancelled(input.cancellation);
   if (input.metadataType && input.qualifiedName) {
     const uuid =
-      input.readUuid === false ? undefined : await readMetadataUuidPrefix(input.filePath);
+      input.readUuid === false ? undefined : await readMetadataUuidPrefix(input.filePath, input.descriptorRawHashes);
     throwIfCompareCancelled(input.cancellation);
     return {
       sourceId: input.sourceId,
@@ -94,12 +97,33 @@ function projectMetadataIdentity(
   };
 }
 
-async function readMetadataUuidPrefix(filePath: string): Promise<string | undefined> {
+async function readMetadataUuidPrefix(
+  filePath: string,
+  descriptorRawHashes?: Map<string, string>,
+): Promise<string | undefined> {
   const handle = await fs.open(filePath, 'r');
   try {
     const buffer = Buffer.alloc(65536);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    return readMetadataUuidFast(buffer.toString('utf-8', 0, bytesRead));
+    const uuid = readMetadataUuidFast(buffer.toString('utf-8', 0, bytesRead));
+    if (descriptorRawHashes) {
+      const hash = createHash('sha256');
+      if (bytesRead > 0) {
+        hash.update(buffer.subarray(0, bytesRead));
+      }
+      let position = bytesRead;
+      let chunkBytes = bytesRead;
+      while (chunkBytes > 0) {
+        const next = await handle.read(buffer, 0, buffer.length, position);
+        chunkBytes = next.bytesRead;
+        if (chunkBytes > 0) {
+          hash.update(buffer.subarray(0, chunkBytes));
+          position += chunkBytes;
+        }
+      }
+      descriptorRawHashes.set(path.normalize(filePath), `sha256:${hash.digest('hex')}`);
+    }
+    return uuid;
   } finally {
     await handle.close();
   }
@@ -136,6 +160,7 @@ export async function indexMetadataFolder(
       qualifiedName: pathContext?.qualifiedName,
       readUuid: input.readUuid,
       cancellation: input.cancellation,
+      descriptorRawHashes: input.descriptorRawHashes,
     };
     if (fileInput.metadataType && !fileInput.qualifiedName) {
       return indexMetadataFileFromHeader(fileInput);

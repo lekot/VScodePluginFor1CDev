@@ -13,6 +13,10 @@ import { buildConfigurationInventory } from '../../../src/compareMerge/inventory
 import { indexMetadataFolder } from '../../../src/compareMerge/metadata/metadataIndexer';
 import { matchMetadataIdentities } from '../../../src/compareMerge/metadata/metadataMatcher';
 import bslModuleIndexerRuntime = require('../../../src/compareMerge/bsl/bslModuleIndexer');
+import { buildConfigurationFileManifest } from '../../../src/compareMerge/inventory/configurationFileManifest';
+import { hydrateConfigurationInventoryFromManifest } from '../../../src/compareMerge/inventory/configurationInventory';
+import { buildLinkedDesignerPackageReferenceIndex } from '../../../src/compareMerge/linkedDesignerPackageReferenceIndex';
+import { captureRootConfigurationSnapshot } from '../../../src/compareMerge/linkedDesignerRootConfiguration';
 import { buildLinkedDesignerCompareIndex } from '../../../src/compareMerge/linkedDesignerPackageIndex';
 import fsPromisesRuntime = require('fs/promises');
 import { createMergeMutationTestRuntime } from './mergeMutationTestSupport';
@@ -1325,6 +1329,156 @@ suite('Linked Designer packages', () => {
       assert.doesNotMatch(await fs.readFile(path.join(leftRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form.xml'), 'utf8'), />OnChange</u);
     } finally {
       result?.workspace.dispose();
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('builds Form and Command package references with zero descriptor reads and Template with one read', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'linked-designer-kind-aware-'));
+    const leftRoot = path.join(tempRoot, 'left');
+    const rightRoot = path.join(tempRoot, 'right');
+    const openCounts = new Map<string, number>();
+    const readFileCounts = new Map<string, number>();
+    const originalOpenDescriptor = Object.getOwnPropertyDescriptor(fsPromisesRuntime, 'open')!;
+    const originalReadFileDescriptor = Object.getOwnPropertyDescriptor(fsPromisesRuntime, 'readFile')!;
+    const originalOpen = fsPromisesRuntime.open;
+    const originalReadFile = fsPromisesRuntime.readFile;
+
+    const bump = (map: Map<string, number>, filePath: unknown): void => {
+      if (typeof filePath !== 'string') {return;}
+      const key = path.resolve(filePath).toLowerCase();
+      map.set(key, (map.get(key) ?? 0) + 1);
+    };
+
+    try {
+      await writeDesignerConfiguration(leftRoot, { name: 'Conf', objects: [] });
+      await writeDesignerConfiguration(rightRoot, {
+        name: 'Conf',
+        objects: [
+          { type: 'CommonForm', name: 'AddedForm', uuid: '11111111-1111-4111-8111-111111111111' },
+          { type: 'CommonCommand', name: 'AddedCommand', uuid: '22222222-2222-4222-8222-222222222222' },
+          {
+            type: 'CommonTemplate',
+            name: 'AddedTemplate',
+            uuid: '33333333-3333-4333-8333-333333333333',
+            descriptorXml: '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonTemplate uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>AddedTemplate</Name><TemplateType>TextDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>',
+          },
+        ],
+      });
+      for (const root of [leftRoot, rightRoot]) {
+        const configPath = path.join(root, 'Configuration.xml');
+        const configXml = await fs.readFile(configPath, 'utf8');
+        await fs.writeFile(configPath, configXml.replace('<MetaDataObject ', '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" '), 'utf8');
+      }
+      await writeCompareBytes(rightRoot, 'CommonForms/AddedForm/Ext/Form.xml', formXmlWithoutEvent());
+      await writeCompareBytes(rightRoot, 'CommonCommands/AddedCommand/Ext/CommandModule.bsl', 'Procedure Run()\nEndProcedure\n');
+      await writeCompareBytes(rightRoot, 'CommonTemplates/AddedTemplate/Ext/Template.txt', 'hello');
+
+      const [leftIdentities, rightIdentities] = await Promise.all([
+        indexMetadataFolder({ sourceId: 'left-source', side: 'left', folderPath: leftRoot }),
+        indexMetadataFolder({ sourceId: 'right-source', side: 'right', folderPath: rightRoot }),
+      ]);
+      const [leftManifest, rightManifest] = await Promise.all([
+        buildConfigurationFileManifest(leftRoot, { identities: leftIdentities }),
+        buildConfigurationFileManifest(rightRoot, { identities: rightIdentities }),
+      ]);
+      const [leftInventory, rightInventory] = await Promise.all([
+        hydrateConfigurationInventoryFromManifest({ manifest: leftManifest, matchedOwnerObjectIds: new Set() }),
+        hydrateConfigurationInventoryFromManifest({ manifest: rightManifest, matchedOwnerObjectIds: new Set() }),
+      ]);
+      const metadata = matchMetadataIdentities({ left: leftIdentities, right: rightIdentities });
+      const rootConfigurationCapture = await captureRootConfigurationSnapshot(leftRoot, rightRoot);
+
+      const formDesc = path.resolve(rightRoot, 'CommonForms', 'AddedForm.xml').toLowerCase();
+      const commandDesc = path.resolve(rightRoot, 'CommonCommands', 'AddedCommand.xml').toLowerCase();
+      const templateDesc = path.resolve(rightRoot, 'CommonTemplates', 'AddedTemplate.xml').toLowerCase();
+
+      Object.defineProperty(fsPromisesRuntime, 'open', {
+        ...originalOpenDescriptor,
+        value: ((...args: Parameters<typeof originalOpen>) => {
+          bump(openCounts, args[0]);
+          return Reflect.apply(originalOpen, fsPromisesRuntime, args);
+        }) as typeof originalOpen,
+      });
+      Object.defineProperty(fsPromisesRuntime, 'readFile', {
+        ...originalReadFileDescriptor,
+        value: ((...args: Parameters<typeof originalReadFile>) => {
+          bump(readFileCounts, args[0]);
+          return Reflect.apply(originalReadFile, fsPromisesRuntime, args);
+        }) as typeof originalReadFile,
+      });
+
+      const index = await buildLinkedDesignerPackageReferenceIndex({
+        metadata,
+        leftInventory,
+        rightInventory,
+        leftManifest,
+        rightManifest,
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        strategy: 'right',
+        rootConfigurationCapture,
+      });
+
+      assert.strictEqual(index.packageReferences.length, 3, JSON.stringify(index.diagnostics));
+      assert.strictEqual((openCounts.get(formDesc) ?? 0) + (readFileCounts.get(formDesc) ?? 0), 0, 'Form descriptor must not be re-read during reference indexing');
+      assert.strictEqual((openCounts.get(commandDesc) ?? 0) + (readFileCounts.get(commandDesc) ?? 0), 0, 'Command descriptor must not be re-read during reference indexing');
+      assert.strictEqual((openCounts.get(templateDesc) ?? 0) + (readFileCounts.get(templateDesc) ?? 0), 1, 'Template descriptor must be read exactly once during reference indexing');
+    } finally {
+      Object.defineProperty(fsPromisesRuntime, 'open', originalOpenDescriptor);
+      Object.defineProperty(fsPromisesRuntime, 'readFile', originalReadFileDescriptor);
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('fails closed on invalid descriptor raw hash or missing required sidecar in reference indexing', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'linked-designer-kind-aware-fail-'));
+    const leftRoot = path.join(tempRoot, 'left');
+    const rightRoot = path.join(tempRoot, 'right');
+    try {
+      await writeDesignerConfiguration(leftRoot, { name: 'Conf', objects: [] });
+      await writeDesignerConfiguration(rightRoot, {
+        name: 'Conf',
+        objects: [
+          { type: 'CommonForm', name: 'BadHashForm', uuid: '44444444-4444-4444-8444-444444444444' },
+          { type: 'CommonCommand', name: 'MissingBodyCommand', uuid: '55555555-5555-4555-8555-555555555555' },
+        ],
+      });
+      await writeCompareBytes(rightRoot, 'CommonForms/BadHashForm/Ext/Form.xml', formXmlWithoutEvent());
+
+      const [leftIdentities, rightIdentities] = await Promise.all([
+        indexMetadataFolder({ sourceId: 'left-source', side: 'left', folderPath: leftRoot }),
+        indexMetadataFolder({ sourceId: 'right-source', side: 'right', folderPath: rightRoot }),
+      ]);
+      const [leftManifest, rightManifest] = await Promise.all([
+        buildConfigurationFileManifest(leftRoot, { identities: leftIdentities }),
+        buildConfigurationFileManifest(rightRoot, { identities: rightIdentities }),
+      ]);
+      const [leftInventory, rightInventory] = await Promise.all([
+        hydrateConfigurationInventoryFromManifest({ manifest: leftManifest, matchedOwnerObjectIds: new Set() }),
+        hydrateConfigurationInventoryFromManifest({ manifest: rightManifest, matchedOwnerObjectIds: new Set() }),
+      ]);
+      for (const artifacts of rightInventory.artifactsByObjectId.values()) {
+        for (const artifact of artifacts) {
+          if (artifact.relativePath.replace(/\\/gu, '/') === 'CommonForms/BadHashForm.xml') {
+            artifact.contentHash = 'sha256:bad';
+          }
+        }
+      }
+      const metadata = matchMetadataIdentities({ left: leftIdentities, right: rightIdentities });
+      const index = await buildLinkedDesignerPackageReferenceIndex({
+        metadata,
+        leftInventory,
+        rightInventory,
+        leftManifest,
+        rightManifest,
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        strategy: 'right',
+      });
+      assert.strictEqual(index.packageReferences.length, 0, 'invalid raw hash and missing required sidecar must both fail closed');
+      assert.ok(index.diagnostics.length >= 2, JSON.stringify(index.diagnostics));
+    } finally {
       await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });

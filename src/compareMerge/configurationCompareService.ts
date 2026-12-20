@@ -226,12 +226,16 @@ async function buildConfigurationCompareState(
   try {
     throwIfCompareCancelled(input.cancellation);
     publishCompareBuildProgress(input, { phase: 'metadata' });
+    const leftDescriptorRawHashes = new Map<string, string>();
+    const rightDescriptorRawHashes = new Map<string, string>();
     const { leftMetadata, rightMetadata, metadata } = await discoverConfigurationCompareManifest({
       left: { sourceId: LEFT_SOURCE_ID, rootPath: leftRootPath, allowMissingRoot: true },
       right: { sourceId: RIGHT_SOURCE_ID, rootPath: rightRootPath },
       metadataReadConcurrency: limits.metadataReadConcurrency,
       directoryReadConcurrency: limits.directoryReadConcurrency,
       cancellation: input.cancellation,
+      leftDescriptorRawHashes,
+      rightDescriptorRawHashes,
     });
     const partialMetadata = { ...metadata, matches: [] };
     const indexedMetadataCount = leftMetadata.length + rightMetadata.length;
@@ -273,14 +277,18 @@ async function buildConfigurationCompareState(
         matchedOwnerObjectIds: matchedLeftOwnerIds,
         cancellation: input.cancellation,
         artifactConcurrency: limits.inventoryReadConcurrency,
+        descriptorRawHashes: leftDescriptorRawHashes,
       }),
       hydrateConfigurationInventoryFromManifest({
         manifest: rightManifest,
         matchedOwnerObjectIds: matchedRightOwnerIds,
         cancellation: input.cancellation,
         artifactConcurrency: limits.inventoryReadConcurrency,
+        descriptorRawHashes: rightDescriptorRawHashes,
       }),
     ]);
+    leftDescriptorRawHashes.clear();
+    rightDescriptorRawHashes.clear();
     publishCompareBuildProgress(input, { phase: 'inventory', completed: 5, total: 5 });
 
     throwIfCompareCancelled(input.cancellation);
