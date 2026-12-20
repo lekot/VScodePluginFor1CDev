@@ -131,6 +131,22 @@ export function registeredNestedMetadataDescriptors(input: {
       if (namespaceOf(registration) !== MDCLASSES_NAMESPACE) { continue; }
       const folder = folderByType.get(registration.localName);
       if (!folder) { continue; }
+      if (registration.localName === 'Command' && elementChildren(registration).length > 0) {
+        const uuid = registration.attributes.find((attribute) => attribute.localName === 'uuid')?.value.trim();
+        const commandProps = directChildren(registration, 'Properties');
+        const commandNames = commandProps.length === 1 ? directChildren(commandProps[0]!, 'Name') : [];
+        const name = commandNames.length === 1 ? textContent(commandNames[0]!).trim() : '';
+        if (!uuid || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(uuid)
+          || /^0{8}-0{4}-0{4}-0{4}-0{12}$/u.test(uuid)
+          || commandProps.length !== 1 || commandNames.length !== 1
+          || !name || /[\\/\0]/u.test(name) || name === '.' || name === '..') {
+          return { ok: false, reason: 'Регистрация Command имеет небезопасное или неоднозначное имя.' };
+        }
+        const key = `Command\0${name.normalize('NFC').toLocaleLowerCase('en-US')}`;
+        if (seen.has(key)) { return { ok: false, reason: `Регистрация Command ${name} повторяется.` }; }
+        seen.add(key);
+        continue;
+      }
       const name = textContent(registration).trim();
       if (!name || /[\\/\0]/u.test(name) || name === '.' || name === '..' || elementChildren(registration).length > 0) {
         return { ok: false, reason: `Регистрация ${registration.localName} имеет небезопасное или неоднозначное имя.` };

@@ -251,20 +251,9 @@ async function projectExtensionNestedCommandModules(input: {
   const result = { nodes: [] as CompareTreeNode[], mergeableNodeIds: [] as string[], routineSelections: new Map<string, import('./extensionLinkedDesignerBsl').ExtensionLinkedRoutineSelection>(), moduleSelections: new Map<string, ExtensionBslWholeModuleSelection>(), moduleSnapshots: [] as import('./extensionBslModuleTypes').ExtensionBslModuleSnapshot[], comparisons: new Map<string, BslModuleComparisonReference>(), diagnostics: [] as CompareMessage[] };
   for (const [key, targetCommand] of targetByName) {
     const sourceCommand = sourceByName.get(key);
-    if (!sourceCommand) { continue; }
-    const targetDescriptorPath = path.posix.join(targetOwner.sidecarRelativePath, 'Commands', `${targetCommand.name}.xml`);
-    const sourceDescriptorPath = path.posix.join(sourceOwner.sidecarRelativePath, 'Commands', `${sourceCommand.name}.xml`);
-    const targetDescriptor = exactFiles(targetOwner, targetDescriptorPath);
-    const sourceDescriptor = exactFiles(sourceOwner, sourceDescriptorPath);
-    if (targetDescriptor.length !== 1 || sourceDescriptor.length !== 1) { continue; }
-    const [targetDescriptorContent, sourceDescriptorContent] = await Promise.all([
-      captureIndexedFile(input.targetRoot, targetDescriptor[0]!), captureIndexedFile(input.incomingRoot, sourceDescriptor[0]!),
-    ]);
-    const targetCommandUuid = nestedCommandDescriptorUuid(targetDescriptorContent, targetCommand.name);
-    const sourceCommandUuid = nestedCommandDescriptorUuid(sourceDescriptorContent, sourceCommand.name);
-    if (!targetCommandUuid || !sourceCommandUuid || targetCommandUuid.toLowerCase() !== sourceCommandUuid.toLowerCase()) { continue; }
-    const targetModulePath = path.posix.join(path.posix.dirname(targetDescriptorPath), targetCommand.name, 'Ext', 'CommandModule.bsl');
-    const sourceModulePath = path.posix.join(path.posix.dirname(sourceDescriptorPath), sourceCommand.name, 'Ext', 'CommandModule.bsl');
+    if (!sourceCommand || targetCommand.uuid.toLowerCase() !== sourceCommand.uuid.toLowerCase()) { continue; }
+    const targetModulePath = path.posix.join(targetOwner.sidecarRelativePath, 'Commands', targetCommand.name, 'Ext', 'CommandModule.bsl');
+    const sourceModulePath = path.posix.join(sourceOwner.sidecarRelativePath, 'Commands', sourceCommand.name, 'Ext', 'CommandModule.bsl');
     const targetFiles = exactFiles(targetOwner, targetModulePath);
     const sourceFiles = exactFiles(sourceOwner, sourceModulePath);
     if (targetFiles.length !== 1 || sourceFiles.length !== 1) { continue; }
@@ -275,9 +264,7 @@ async function projectExtensionNestedCommandModules(input: {
       captureModule(input.incomingRoot, sourceOwner, sourceFiles[0]!, 'Command', moduleId),
     ]);
     if (!target || !source) { continue; }
-    const witnesses = [...moduleWitnesses(input.row, COMMON_COMMAND_MODULE_DESCRIPTOR, input.baseOwnerLookup, targetFiles[0], sourceFiles[0]),
-      { sourceId: input.targetRoot.sourceId, relativePath: targetDescriptorPath, expectedHash: targetDescriptor[0]!.hash, kind: 'file' as const },
-      { sourceId: input.incomingRoot.sourceId, relativePath: sourceDescriptorPath, expectedHash: sourceDescriptor[0]!.hash, kind: 'file' as const }];
+    const witnesses = moduleWitnesses(input.row, COMMON_COMMAND_MODULE_DESCRIPTOR, input.baseOwnerLookup, targetFiles[0], sourceFiles[0]);
     const uniqueWitnesses = [...new Map(witnesses.map((w) => [`${w.sourceId}\0${w.relativePath}\0${w.kind ?? 'file'}`, w])).values()];
     const routineSelections = result.routineSelections;
     const children = buildExtensionBslRoutineNodes({ row: input.row, moduleId, descriptor: COMMON_COMMAND_MODULE_DESCRIPTOR,
@@ -300,7 +287,7 @@ async function projectExtensionNestedCommandModules(input: {
   return result;
 }
 
-function readNestedCommandRegistrations(content: Buffer, owner: ExtensionIndexedObject): Array<{ name: string }> | undefined {
+function readNestedCommandRegistrations(content: Buffer, owner: ExtensionIndexedObject): Array<{ readonly name: string; readonly uuid: string }> | undefined {
   try {
     const root = parseXmlDocument(content.toString('utf8')).root;
     const ownerElement = elementChildren(root)[0];
@@ -315,31 +302,21 @@ function readNestedCommandRegistrations(content: Buffer, owner: ExtensionIndexed
     const containers = elementChildren(ownerElement).filter((item) => item.localName === 'ChildObjects');
     if (containers.length > 1 || containers.length === 0 || namespaceUriForName(containers[0]!) !== MDCLASSES_NAMESPACE) { return []; }
     const commands = elementChildren(containers[0]!).filter((item) => item.localName === 'Command' && namespaceUriForName(item) === MDCLASSES_NAMESPACE);
-    const result: Array<{ name: string }> = [];
+    const result: Array<{ readonly name: string; readonly uuid: string }> = [];
     for (const command of commands) {
-      const name = textContent(command).trim();
+      const uuid = command.attributes.find((item) => item.localName === 'uuid')?.value.trim();
+      const commandProps = elementChildren(command).filter((item) => item.localName === 'Properties');
+      if (!uuid || !isCanonicalMetadataUuid(uuid)
+        || commandProps.length !== 1 || namespaceUriForName(commandProps[0]!) !== MDCLASSES_NAMESPACE) { return undefined; }
+      const propChildren = elementChildren(commandProps[0]!);
+      if (propChildren.some((item) => item.localName === 'ObjectBelonging' || item.localName === 'ExtendedConfigurationObject')) { return undefined; }
+      const commandNames = propChildren.filter((item) => item.localName === 'Name');
+      if (commandNames.length !== 1 || namespaceUriForName(commandNames[0]!) !== MDCLASSES_NAMESPACE) { return undefined; }
+      const name = textContent(commandNames[0]!).trim();
       if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') { return undefined; }
-      result.push({ name });
+      result.push({ name, uuid });
     }
     return result;
-  } catch { return undefined; }
-}
-
-function nestedCommandDescriptorUuid(content: Buffer | undefined, name: string): string | undefined {
-  if (!content) { return undefined; }
-  try {
-    const root = parseXmlDocument(content.toString('utf8')).root; const children = elementChildren(root);
-    if (root.localName !== 'MetaDataObject' || namespaceUriForName(root) !== MDCLASSES_NAMESPACE
-      || children.length !== 1 || children[0]!.localName !== 'Command' || namespaceUriForName(children[0]!) !== MDCLASSES_NAMESPACE
-      || /<(?:[\w.-]+:)?(?:ObjectBelonging|ExtendedConfigurationObject)\b/iu.test(content.toString('utf8'))) { return undefined; }
-    const command = children[0]!; const actualUuid = command.attributes.find((item) => item.localName === 'uuid')?.value.trim();
-    const props = elementChildren(command).filter((item) => item.localName === 'Properties');
-    const names = props.length === 1 ? elementChildren(props[0]!).filter((item) => item.localName === 'Name') : [];
-    if (props.length !== 1 || namespaceUriForName(props[0]!) !== MDCLASSES_NAMESPACE
-      || names.length !== 1 || namespaceUriForName(names[0]!) !== MDCLASSES_NAMESPACE
-      || textContent(names[0]!).trim().normalize('NFC') !== name.normalize('NFC')
-      || !actualUuid || !isCanonicalMetadataUuid(actualUuid)) { return undefined; }
-    return actualUuid;
   } catch { return undefined; }
 }
 

@@ -419,7 +419,7 @@ export async function projectExtensionSemanticNodes(
           sourceHash: artifact.sourceHash,
           targetXml: artifact.targetXml,
           sourceXml: artifact.sourceXml,
-          pairedAdoptedForm: artifact.recipe?.kind === 'adopted-form' ? artifact.recipe : undefined,
+          pairedAdoptedForm: allowed && artifact.recipe?.kind === 'adopted-form' ? artifact.recipe : undefined,
           pairedAdoptedFormWitnesses: artifact.dependencyWitnesses,
         })),
         compare: ({ payload: artifact }, events) => compareArtifact({

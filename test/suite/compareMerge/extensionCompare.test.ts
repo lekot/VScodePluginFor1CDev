@@ -2424,6 +2424,140 @@ suite('Extension-aware configuration compare', () => {
     });
   });
 
+  test('admits borrowed Form BSL when a sibling own object contains a real inline Command', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const paths = {
+        target: path.join(tempRoot, 'target-cfe'),
+        source: path.join(tempRoot, 'source-cfe'),
+        targetBase: path.join(tempRoot, 'target-base-cf'),
+        sourceBase: path.join(tempRoot, 'source-base-cf'),
+      };
+      const formBaseUuid = '55555555-5555-4555-8555-555555555555';
+      const formTargetUuid = '66666666-6666-4666-8666-666666666666';
+      const formSourceUuid = '77777777-7777-4777-8777-777777777777';
+      const commandUuid = '88888888-8888-4888-8888-888888888881';
+      const formDescriptor = (uuid: string, adopted = false): string =>
+        `<?xml version="1.0" encoding="UTF-8"?><MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20"><Form uuid="${uuid}"><Properties><Name>Main</Name>${adopted ? `<ObjectBelonging>Adopted</ObjectBelonging><ExtendedConfigurationObject>${formBaseUuid}</ExtendedConfigurationObject>` : ''}</Properties><InternalInfo><xr:GeneratedType name="FormRef.Main" category="Ref"><xr:TypeId>dddddddd-dddd-4ddd-8ddd-dddddddddddd</xr:TypeId></xr:GeneratedType></InternalInfo></Form></MetaDataObject>`;
+      const formBody = (title: string, baseSnapshot?: string): string =>
+        `<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><AutoCommandBar name="FormCommandBar" id="-1"/><ChildItems><Button name="Apply" id="1"><Title>${title}</Title></Button></ChildItems><Attributes/><Commands/><Parameters/>${baseSnapshot === undefined ? '' : `<BaseForm version="2.20"><ChildItems><Button name="Apply" id="1"><Title>${baseSnapshot}</Title></Button></ChildItems></BaseForm>`}</Form>`;
+      const baseObject: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Products', uuid: UUID.catalog, childObjectsXml: '<Form>Main</Form>',
+      };
+      const targetObject: ExtensionCompareObjectFixture = {
+        ...baseObject, uuid: UUID.catalogLocal, belonging: 'Adopted', anchorUuid: UUID.catalog,
+      };
+      const sourceObject: ExtensionCompareObjectFixture = {
+        ...baseObject, uuid: UUID.catalogOther, belonging: 'Adopted', anchorUuid: UUID.catalog,
+        childObjectsXml: '<Form>Main</Form><Attribute uuid="88888888-8888-4888-8888-888888888899"><Properties><Name>Ext_Note</Name></Properties></Attribute>',
+      };
+      const ownWithInlineCommand: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Ext_Items', uuid: 'a1000000-1111-4111-8111-000000000010', belonging: 'Own',
+        childObjectsXml: `<Command uuid="${commandUuid}"><Properties><Name>Run</Name></Properties></Command>`,
+      };
+      await writeAdoptedProjectionConfiguration(paths.targetBase, { name: 'Shared configuration', objects: [mdClassesFixture(baseObject)] });
+      await writeAdoptedProjectionConfiguration(paths.sourceBase, { name: 'Shared configuration', objects: [mdClassesFixture(baseObject)] });
+      await fs.copyFile(path.join(paths.targetBase, 'Configuration.xml'), path.join(paths.sourceBase, 'Configuration.xml'));
+      await fs.copyFile(path.join(paths.targetBase, 'Catalogs/Products.xml'), path.join(paths.sourceBase, 'Catalogs/Products.xml'));
+      await writeAdoptedProjectionConfiguration(paths.target, { purpose: 'Customization', objects: [mdClassesFixture(targetObject), mdClassesFixture(ownWithInlineCommand)] });
+      await writeAdoptedProjectionConfiguration(paths.source, { purpose: 'Customization', objects: [mdClassesFixture(sourceObject), mdClassesFixture(ownWithInlineCommand)] });
+      for (const root of [paths.targetBase, paths.sourceBase]) {
+        await writeCompareBytes(root, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formBaseUuid));
+        await writeCompareBytes(root, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Base form'));
+      }
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formTargetUuid, true));
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Target form', 'Target base snapshot'));
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formSourceUuid, true));
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Source form', 'Source base snapshot'));
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', 'Procedure Existing()\n    Value = 1;\nEndProcedure\n');
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', 'Procedure Existing()\n    Value = 1;\nEndProcedure\n\nProcedure FormSourceAdded()\n    Value = 3;\nEndProcedure\n');
+      await writeCompareBytes(paths.target, 'Catalogs/Ext_Items/Commands/Run/Ext/CommandModule.bsl', 'Procedure Keep()\nEndProcedure\n');
+      await writeCompareBytes(paths.source, 'Catalogs/Ext_Items/Commands/Run/Ext/CommandModule.bsl', 'Procedure Keep()\nEndProcedure\n');
+
+      const compare = await openCompare(tempRoot, paths.target, paths.source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: paths.targetBase, right: paths.sourceBase },
+      });
+      try {
+        const allNodes = collectNodes(compare.result.workspace.payload.root);
+        const ownerNode = allNodes.find((node) => node.kind === 'extensionMetadataObject' && node.label === 'Catalog.Products');
+        assert.strictEqual(collectNodes(ownerNode!).some((node) => node.conflict?.message?.includes('registered nested UUID')), false,
+          'valid inline Command on a sibling own object must not poison the adopted UUID registry');
+        const moduleNode = allNodes.find((node) => node.kind === 'bslModule' && node.label === 'Модуль формы: Catalog.Products.Form.Main');
+        const routine = moduleNode && collectNodes(moduleNode).find((node) => node.kind === 'bslRoutine' && node.label === 'FormSourceAdded');
+        assert.ok(routine?.mergeable, 'borrowed Form routine must remain mergeable alongside a sibling inline Command');
+        assert.ok(compare.result.workspace.listMergeableNodeIds().includes(routine!.id),
+          'mergeable borrowed Form routine must be registered in listMergeableNodeIds()');
+        const preview = await createPreview(compare.result, [routine!.id]);
+        await execute(compare.result, preview.previewId);
+        assert.match(await readUtf8(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl'), /Procedure FormSourceAdded\(\)/u);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
+  test('never leaks a mergeable borrowed Form routine when its adopted owner is blocked', async () => {
+    await withTempRoot(async (tempRoot) => {
+      const paths = {
+        target: path.join(tempRoot, 'target-cfe'),
+        source: path.join(tempRoot, 'source-cfe'),
+        targetBase: path.join(tempRoot, 'target-base-cf'),
+        sourceBase: path.join(tempRoot, 'source-base-cf'),
+      };
+      const formBaseUuid = '55555555-5555-4555-8555-555555555555';
+      const formTargetUuid = '66666666-6666-4666-8666-666666666666';
+      const formSourceUuid = '77777777-7777-4777-8777-777777777777';
+      const formDescriptor = (uuid: string, adopted = false): string =>
+        `<?xml version="1.0" encoding="UTF-8"?><MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20"><Form uuid="${uuid}"><Properties><Name>Main</Name>${adopted ? `<ObjectBelonging>Adopted</ObjectBelonging><ExtendedConfigurationObject>${formBaseUuid}</ExtendedConfigurationObject>` : ''}</Properties><InternalInfo><xr:GeneratedType name="FormRef.Main" category="Ref"><xr:TypeId>dddddddd-dddd-4ddd-8ddd-dddddddddddd</xr:TypeId></xr:GeneratedType></InternalInfo></Form></MetaDataObject>`;
+      const formBody = (title: string, baseSnapshot?: string): string =>
+        `<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><AutoCommandBar name="FormCommandBar" id="-1"/><ChildItems><Button name="Apply" id="1"><Title>${title}</Title></Button></ChildItems><Attributes/><Commands/><Parameters/>${baseSnapshot === undefined ? '' : `<BaseForm version="2.20"><ChildItems><Button name="Apply" id="1"><Title>${baseSnapshot}</Title></Button></ChildItems></BaseForm>`}</Form>`;
+      const baseObject: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Products', uuid: UUID.catalog, childObjectsXml: '<Form>Main</Form>',
+      };
+      const targetObject: ExtensionCompareObjectFixture = {
+        ...baseObject, uuid: UUID.catalogLocal, belonging: 'Adopted', anchorUuid: UUID.catalog,
+      };
+      const sourceObject: ExtensionCompareObjectFixture = {
+        ...baseObject, uuid: UUID.catalogOther, belonging: 'Adopted', anchorUuid: UUID.catalog,
+        childObjectsXml: '<Form>Main</Form><Attribute uuid="88888888-8888-4888-8888-888888888898"><Properties><Name>Ext_Note</Name></Properties></Attribute>',
+      };
+      const ownWithMalformedCommand: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Ext_Bad', uuid: 'a1000000-1111-4111-8111-000000000020', belonging: 'Own',
+        childObjectsXml: '<Command uuid="00000000-0000-0000-0000-000000000000"><Properties><Name>Bad</Name></Properties></Command>',
+      };
+      await writeAdoptedProjectionConfiguration(paths.targetBase, { name: 'Shared configuration', objects: [mdClassesFixture(baseObject)] });
+      await writeAdoptedProjectionConfiguration(paths.sourceBase, { name: 'Shared configuration', objects: [mdClassesFixture(baseObject)] });
+      await fs.copyFile(path.join(paths.targetBase, 'Configuration.xml'), path.join(paths.sourceBase, 'Configuration.xml'));
+      await fs.copyFile(path.join(paths.targetBase, 'Catalogs/Products.xml'), path.join(paths.sourceBase, 'Catalogs/Products.xml'));
+      await writeAdoptedProjectionConfiguration(paths.target, { purpose: 'Customization', objects: [mdClassesFixture(targetObject), mdClassesFixture(ownWithMalformedCommand)] });
+      await writeAdoptedProjectionConfiguration(paths.source, { purpose: 'Customization', objects: [mdClassesFixture(sourceObject), mdClassesFixture(ownWithMalformedCommand)] });
+      for (const root of [paths.targetBase, paths.sourceBase]) {
+        await writeCompareBytes(root, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formBaseUuid));
+        await writeCompareBytes(root, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Base form'));
+      }
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formTargetUuid, true));
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Target form', 'Target base snapshot'));
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main.xml', formDescriptor(formSourceUuid, true));
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Source form', 'Source base snapshot'));
+      await writeCompareBytes(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', 'Procedure Existing()\n    Value = 1;\nEndProcedure\n');
+      await writeCompareBytes(paths.source, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl', 'Procedure Existing()\n    Value = 1;\nEndProcedure\n\nProcedure FormSourceAdded()\n    Value = 3;\nEndProcedure\n');
+
+      const compare = await openCompare(tempRoot, paths.target, paths.source, {
+        withRuntime: true,
+        extensionBaseRoots: { left: paths.targetBase, right: paths.sourceBase },
+      });
+      try {
+        const registered = new Set(compare.result.workspace.listMergeableNodeIds());
+        const leaked = collectNodes(compare.result.workspace.payload.root)
+          .filter((node) => node.kind === 'bslRoutine' && node.mergeable === true && !registered.has(node.id));
+        assert.deepStrictEqual(leaked, [],
+          `blocked adopted owner must never leak mergeable BSL routine nodes outside listMergeableNodeIds(): ${JSON.stringify(leaked.map((n) => n.id))}`);
+      } finally {
+        await compare.dispose();
+      }
+    });
+  });
+
   test('CFE→CFE copies a registered own Form package under a matched adopted owner', async () => {
     await withTempRoot(async (tempRoot) => {
       const paths = {
@@ -5150,19 +5284,15 @@ suite('Extension-aware configuration compare', () => {
     await withTempRoot(async (tempRoot) => {
       const target = path.join(tempRoot, 'target-cfe');
       const source = path.join(tempRoot, 'source-cfe');
+      const commandUuid = '99999999-9999-4999-8999-999999999999';
       const owner: ExtensionCompareObjectFixture = {
         type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own',
-        childObjectsXml: '<Command>Run</Command>',
+        childObjectsXml: `<Command uuid="${commandUuid}"><Properties><Name>Run</Name></Properties></Command>`,
       };
-      const commandUuid = '99999999-9999-4999-8999-999999999999';
-      const commandDescriptor = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Command uuid="${commandUuid}"><Properties><Name>Run</Name></Properties></Command></MetaDataObject>`;
       const moduleText = 'Procedure Existing()\n  Value = 1;\nEndProcedure\n';
-      const descriptorPath = 'Catalogs/Ext_Products/Commands/Run.xml';
       const modulePath = 'Catalogs/Ext_Products/Commands/Run/Ext/CommandModule.bsl';
       await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [mdClassesFixture(owner)] });
       await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [mdClassesFixture(owner)] });
-      await writeCompareBytes(target, descriptorPath, commandDescriptor);
-      await writeCompareBytes(source, descriptorPath, commandDescriptor);
       await writeCompareBytes(target, modulePath, moduleText);
       await writeCompareBytes(source, modulePath, moduleText);
 
@@ -5172,7 +5302,7 @@ suite('Extension-aware configuration compare', () => {
           node.kind === 'bslModule' && node.presentation?.moduleKind === 'CommandModule'
             && node.presentation.qualifiedName === 'Catalog.Ext_Products.Command.Run',
         );
-        assert.ok(module, 'an exact registered own Command pair must receive the shared deep module projection');
+        assert.ok(module, 'an exact inline registered own Command pair must receive the shared deep module projection without a standalone descriptor file');
         assert.strictEqual(module!.status, 'equal');
         const routine = module!.children.find((node) => node.kind === 'bslRoutine' && node.label === 'Existing');
         assert.ok(routine, 'the equal nested command routine must remain visible');
@@ -5187,10 +5317,13 @@ suite('Extension-aware configuration compare', () => {
     await withTempRoot(async (tempRoot) => {
       const target = path.join(tempRoot, 'target-cfe');
       const source = path.join(tempRoot, 'source-cfe');
-      const owner: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own', childObjectsXml: '<Command>Run</Command><Command>Sync</Command>' };
       const runUuid = '99999999-9999-4999-8999-999999999991';
       const syncUuid = '99999999-9999-4999-8999-999999999992';
-      const descriptor = (name: string, uuid: string) => `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Command uuid="${uuid}"><Properties><Name>${name}</Name></Properties></Command></MetaDataObject>`;
+      const inlineCommand = (name: string, uuid: string) => `<Command uuid="${uuid}"><Properties><Name>${name}</Name></Properties></Command>`;
+      const owner: ExtensionCompareObjectFixture = {
+        type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own',
+        childObjectsXml: `${inlineCommand('Run', runUuid)}${inlineCommand('Sync', syncUuid)}`,
+      };
       const runPath = 'Catalogs/Ext_Products/Commands/Run/Ext/CommandModule.bsl';
       const syncPath = 'Catalogs/Ext_Products/Commands/Sync/Ext/CommandModule.bsl';
       const runTarget = 'Procedure Existing()\r\n  A = 1;\r\nEndProcedure\r\nProcedure TargetOnly()\r\n  Keep = 1;\r\nEndProcedure\r\n';
@@ -5199,10 +5332,6 @@ suite('Extension-aware configuration compare', () => {
       const bom = Buffer.from([0xef, 0xbb, 0xbf]);
       await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [mdClassesFixture(owner)] });
       await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [mdClassesFixture(owner)] });
-      for (const root of [target, source]) {
-        await writeCompareBytes(root, 'Catalogs/Ext_Products/Commands/Run.xml', descriptor('Run', runUuid));
-        await writeCompareBytes(root, 'Catalogs/Ext_Products/Commands/Sync.xml', descriptor('Sync', syncUuid));
-      }
       await writeCompareBytes(target, runPath, Buffer.concat([bom, Buffer.from(runTarget)]));
       await writeCompareBytes(source, runPath, Buffer.concat([bom, Buffer.from(runSource)]));
       await writeCompareBytes(target, syncPath, syncText);
@@ -5210,7 +5339,7 @@ suite('Extension-aware configuration compare', () => {
       const compare = await openCompare(tempRoot, target, source, { withRuntime: true });
       try {
         const modules = collectNodes(compare.result.projection.root).filter((node) => node.kind === 'bslModule' && node.presentation?.moduleKind === 'CommandModule');
-        assert.strictEqual(modules.length, 2, 'both registered Commands must be deeply projected');
+        assert.strictEqual(modules.length, 2, 'both inline registered Commands must be deeply projected');
         const run = modules.find((node) => node.presentation?.qualifiedName?.endsWith('.Command.Run'))!;
         const sync = modules.find((node) => node.presentation?.qualifiedName?.endsWith('.Command.Sync'))!;
         const runSourceOnly = run.children.find((node) => node.kind === 'bslRoutine' && node.label === 'SourceOnly');
@@ -5235,21 +5364,63 @@ suite('Extension-aware configuration compare', () => {
 
   test('does not project nested Command when registration or child UUID proof drifts', async () => {
     await withTempRoot(async (tempRoot) => {
-      const target = path.join(tempRoot, 'target-cfe');
-      const source = path.join(tempRoot, 'source-cfe');
-      const ownerTarget: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own', childObjectsXml: '<Command>Run</Command>' };
-      const ownerSource: ExtensionCompareObjectFixture = { ...ownerTarget, childObjectsXml: '<Command>Other</Command>' };
-      const descriptor = (name: string, uuid: string) => `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Command uuid="${uuid}"><Properties><Name>${name}</Name></Properties></Command></MetaDataObject>`;
-      await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [mdClassesFixture(ownerTarget)] });
-      await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [mdClassesFixture(ownerSource)] });
-      await writeCompareBytes(target, 'Catalogs/Ext_Products/Commands/Run.xml', descriptor('Run', '99999999-9999-4999-8999-999999999991'));
-      await writeCompareBytes(source, 'Catalogs/Ext_Products/Commands/Other.xml', descriptor('Other', '99999999-9999-4999-8999-999999999992'));
-      await writeCompareBytes(target, 'Catalogs/Ext_Products/Commands/Run/Ext/CommandModule.bsl', 'Procedure Existing()\nEndProcedure\n');
-      await writeCompareBytes(source, 'Catalogs/Ext_Products/Commands/Other/Ext/CommandModule.bsl', 'Procedure Existing()\nEndProcedure\n');
-      const compare = await openCompare(tempRoot, target, source);
-      try {
-        assert.deepStrictEqual(collectNodes(compare.result.projection.root).filter((node) => node.kind === 'bslModule' && node.presentation?.moduleKind === 'CommandModule'), [], 'mismatched registrations must remain package-only');
-      } finally { await compare.dispose(); }
+      const negativeCases = [
+        {
+          name: 'mismatched-command-name',
+          targetChild: '<Command uuid="99999999-9999-4999-8999-999999999991"><Properties><Name>Run</Name></Properties></Command>',
+          sourceChild: '<Command uuid="99999999-9999-4999-8999-999999999992"><Properties><Name>Other</Name></Properties></Command>',
+          targetModule: 'Catalogs/Ext_Products/Commands/Run/Ext/CommandModule.bsl',
+          sourceModule: 'Catalogs/Ext_Products/Commands/Other/Ext/CommandModule.bsl',
+        },
+        {
+          name: 'mismatched-inline-uuid',
+          targetChild: '<Command uuid="99999999-9999-4999-8999-999999999991"><Properties><Name>Run</Name></Properties></Command>',
+          sourceChild: '<Command uuid="99999999-9999-4999-8999-999999999992"><Properties><Name>Run</Name></Properties></Command>',
+          targetModule: 'Catalogs/Ext_Products/Commands/Run/Ext/CommandModule.bsl',
+          sourceModule: 'Catalogs/Ext_Products/Commands/Run/Ext/CommandModule.bsl',
+        },
+        {
+          name: 'text-only-non-inline',
+          targetChild: '<Command>Run</Command>',
+          sourceChild: '<Command>Run</Command>',
+          targetModule: 'Catalogs/Ext_Products/Commands/Run/Ext/CommandModule.bsl',
+          sourceModule: 'Catalogs/Ext_Products/Commands/Run/Ext/CommandModule.bsl',
+        },
+        {
+          name: 'adopted-inline-command',
+          targetChild: '<Command uuid="99999999-9999-4999-8999-999999999991"><Properties><ObjectBelonging>Adopted</ObjectBelonging><Name>Run</Name></Properties></Command>',
+          sourceChild: '<Command uuid="99999999-9999-4999-8999-999999999991"><Properties><ObjectBelonging>Adopted</ObjectBelonging><Name>Run</Name></Properties></Command>',
+          targetModule: 'Catalogs/Ext_Products/Commands/Run/Ext/CommandModule.bsl',
+          sourceModule: 'Catalogs/Ext_Products/Commands/Run/Ext/CommandModule.bsl',
+        },
+        {
+          name: 'zero-uuid',
+          targetChild: '<Command uuid="00000000-0000-0000-0000-000000000000"><Properties><Name>Run</Name></Properties></Command>',
+          sourceChild: '<Command uuid="00000000-0000-0000-0000-000000000000"><Properties><Name>Run</Name></Properties></Command>',
+          targetModule: 'Catalogs/Ext_Products/Commands/Run/Ext/CommandModule.bsl',
+          sourceModule: 'Catalogs/Ext_Products/Commands/Run/Ext/CommandModule.bsl',
+        },
+      ] as const;
+
+      for (const item of negativeCases) {
+        const caseRoot = path.join(tempRoot, item.name);
+        const target = path.join(caseRoot, 'target-cfe');
+        const source = path.join(caseRoot, 'source-cfe');
+        const ownerTarget: ExtensionCompareObjectFixture = { type: 'Catalog', name: 'Ext_Products', uuid: UUID.catalog, belonging: 'Own', childObjectsXml: item.targetChild };
+        const ownerSource: ExtensionCompareObjectFixture = { ...ownerTarget, childObjectsXml: item.sourceChild };
+        await writeDesignerConfiguration(target, { purpose: 'Customization', namePrefix: 'Ext_', objects: [mdClassesFixture(ownerTarget)] });
+        await writeDesignerConfiguration(source, { purpose: 'Customization', namePrefix: 'Ext_', objects: [mdClassesFixture(ownerSource)] });
+        await writeCompareBytes(target, item.targetModule, 'Procedure Existing()\nEndProcedure\n');
+        await writeCompareBytes(source, item.sourceModule, 'Procedure Existing()\nEndProcedure\n');
+        const compare = await openCompare(tempRoot, target, source);
+        try {
+          assert.deepStrictEqual(
+            collectNodes(compare.result.projection.root).filter((node) => node.kind === 'bslModule' && node.presentation?.moduleKind === 'CommandModule'),
+            [],
+            `${item.name}: invalid or mismatched nested Command must remain package-only`,
+          );
+        } finally { await compare.dispose(); }
+      }
     });
   });
 
