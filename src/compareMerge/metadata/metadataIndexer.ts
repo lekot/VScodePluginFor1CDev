@@ -26,6 +26,17 @@ export interface MetadataIndexFileInput {
   onCfeMarkerDetected?: () => void;
 }
 
+export interface PrefetchedDirectoryEntry {
+  readonly name: string;
+  readonly isDirectory: boolean;
+  readonly isFile: boolean;
+}
+
+export function normalizeDirectoryCacheKey(directoryPath: string): string {
+  const absolutePath = path.resolve(directoryPath);
+  return process.platform === 'win32' ? absolutePath.toLowerCase() : absolutePath;
+}
+
 export interface MetadataIndexFolderInput {
   sourceId: string;
   side: CompareSide;
@@ -36,6 +47,7 @@ export interface MetadataIndexFolderInput {
   cancellation?: CompareCancellationToken;
   directoryConcurrency?: number;
   descriptorRawHashes?: Map<string, string>;
+  discoveredDirectoryEntries?: Map<string, readonly PrefetchedDirectoryEntry[]>;
   onCfeMarkerDetected?: () => void;
 }
 
@@ -235,6 +247,7 @@ export async function indexMetadataFolder(
     input.folderPath,
     input.cancellation,
     input.directoryConcurrency ?? 8,
+    input.discoveredDirectoryEntries,
   );
   const indexed = await mapLimit(xmlFiles, input.concurrency ?? 16, async (filePath) => {
     throwIfCompareCancelled(input.cancellation);
@@ -319,6 +332,7 @@ async function collectMetadataXmlFiles(
   folderPath: string,
   cancellation: CompareCancellationToken | undefined,
   concurrency: number,
+  discoveredDirectoryEntries?: Map<string, readonly PrefetchedDirectoryEntry[]>,
 ): Promise<string[]> {
   const xmlFiles: string[] = [];
   const directories = [folderPath];
@@ -354,6 +368,19 @@ async function collectMetadataXmlFiles(
           throwIfCompareCancelled(cancellation);
           if (failure) {
             return;
+          }
+
+          if (discoveredDirectoryEntries) {
+            discoveredDirectoryEntries.set(
+              normalizeDirectoryCacheKey(currentFolderPath),
+              entries
+                .map((entry) => ({
+                  name: entry.name,
+                  isDirectory: entry.isDirectory(),
+                  isFile: entry.isFile(),
+                }))
+                .sort((left, right) => left.name.localeCompare(right.name)),
+            );
           }
 
           for (const entry of entries) {

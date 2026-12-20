@@ -55,6 +55,7 @@ import type { ConfigurationFileManifest } from './inventory/configurationFileMan
 import { normalizeAbsolutePath } from './linkedDesignerUtils';
 import { findInventoryObjectByDescriptor, metadataDescriptorPathKey } from './metadataObjectLookup';
 import { discoverConfigurationCompareManifest } from './configurationCompareManifest';
+import type { PrefetchedDirectoryEntry } from './metadata/metadataIndexer';
 import {
   buildCompareTreeProjection,
   type CompareTreeProjection,
@@ -235,6 +236,8 @@ async function buildConfigurationCompareState(
     publishCompareBuildProgress(input, { phase: 'metadata' });
     const leftDescriptorRawHashes = new Map<string, string>();
     const rightDescriptorRawHashes = new Map<string, string>();
+    const leftDiscoveredDirectoryEntries = new Map<string, readonly PrefetchedDirectoryEntry[]>();
+    const rightDiscoveredDirectoryEntries = new Map<string, readonly PrefetchedDirectoryEntry[]>();
     const { leftMetadata, rightMetadata, metadata, cfeMarkerSeen } = await discoverConfigurationCompareManifest({
       left: { sourceId: LEFT_SOURCE_ID, rootPath: leftRootPath, allowMissingRoot: true },
       right: { sourceId: RIGHT_SOURCE_ID, rootPath: rightRootPath },
@@ -243,8 +246,12 @@ async function buildConfigurationCompareState(
       cancellation: input.cancellation,
       leftDescriptorRawHashes,
       rightDescriptorRawHashes,
+      leftDiscoveredDirectoryEntries,
+      rightDiscoveredDirectoryEntries,
     });
     if (cfeMarkerSeen) {
+      leftDiscoveredDirectoryEntries.clear();
+      rightDiscoveredDirectoryEntries.clear();
       session.dispose();
       const fallbackExtensionState = await tryBuildExtensionCompareState(input, strategy);
       if (fallbackExtensionState) {
@@ -269,16 +276,25 @@ async function buildConfigurationCompareState(
       );
     }
     publishCompareBuildProgress(input, { phase: 'inventory' });
-    const [leftManifest, rightManifest] = await awaitAllSettled([
-      buildConfigurationFileManifest(leftRootPath, {
-        identities: leftMetadata,
-        cancellation: input.cancellation,
-      }),
-      buildConfigurationFileManifest(rightRootPath, {
-        identities: rightMetadata,
-        cancellation: input.cancellation,
-      }),
-    ]);
+    let leftManifest: ConfigurationFileManifest;
+    let rightManifest: ConfigurationFileManifest;
+    try {
+      [leftManifest, rightManifest] = await awaitAllSettled([
+        buildConfigurationFileManifest(leftRootPath, {
+          identities: leftMetadata,
+          cancellation: input.cancellation,
+          prefetchedDirectoryEntries: leftDiscoveredDirectoryEntries,
+        }),
+        buildConfigurationFileManifest(rightRootPath, {
+          identities: rightMetadata,
+          cancellation: input.cancellation,
+          prefetchedDirectoryEntries: rightDiscoveredDirectoryEntries,
+        }),
+      ]);
+    } finally {
+      leftDiscoveredDirectoryEntries.clear();
+      rightDiscoveredDirectoryEntries.clear();
+    }
     const rootConfigurationCapture = await captureLinkedRootConfiguration(leftRootPath, rightRootPath);
     const rootModules = await captureConfigurationRootModules({
       leftRootPath,

@@ -3,7 +3,7 @@ import * as path from 'path';
 import type { MetadataIdentity, MatchResult } from './domain/compareContracts';
 import { awaitAllSettled } from './compareBuildPipeline';
 import { throwIfCompareCancelled, type CompareCancellationToken } from './compareCancellation';
-import { indexMetadataFolder } from './metadata/metadataIndexer';
+import { indexMetadataFolder, type PrefetchedDirectoryEntry } from './metadata/metadataIndexer';
 import { matchMetadataIdentities } from './metadata/metadataMatcher';
 
 /** Builds the complete two-sided metadata manifest used by configuration comparison. */
@@ -15,6 +15,8 @@ export async function discoverConfigurationCompareManifest(input: {
   cancellation?: CompareCancellationToken;
   leftDescriptorRawHashes?: Map<string, string>;
   rightDescriptorRawHashes?: Map<string, string>;
+  leftDiscoveredDirectoryEntries?: Map<string, readonly PrefetchedDirectoryEntry[]>;
+  rightDiscoveredDirectoryEntries?: Map<string, readonly PrefetchedDirectoryEntry[]>;
 }): Promise<{
   leftMetadata: MetadataIdentity[];
   rightMetadata: MetadataIdentity[];
@@ -36,6 +38,7 @@ export async function discoverConfigurationCompareManifest(input: {
       concurrency: input.metadataReadConcurrency,
       directoryConcurrency: input.directoryReadConcurrency,
       descriptorRawHashes: input.leftDescriptorRawHashes,
+      discoveredDirectoryEntries: input.leftDiscoveredDirectoryEntries,
       onCfeMarkerDetected,
     }),
     indexManifestSide({
@@ -47,6 +50,7 @@ export async function discoverConfigurationCompareManifest(input: {
       concurrency: input.metadataReadConcurrency,
       directoryConcurrency: input.directoryReadConcurrency,
       descriptorRawHashes: input.rightDescriptorRawHashes,
+      discoveredDirectoryEntries: input.rightDiscoveredDirectoryEntries,
       onCfeMarkerDetected,
     }),
   ]);
@@ -65,6 +69,7 @@ async function indexManifestSide(input: {
   concurrency: number;
   directoryConcurrency: number;
   descriptorRawHashes?: Map<string, string>;
+  discoveredDirectoryEntries?: Map<string, readonly PrefetchedDirectoryEntry[]>;
   onCfeMarkerDetected?: () => void;
 }): Promise<MetadataIdentity[]> {
   try {
@@ -76,6 +81,7 @@ async function indexManifestSide(input: {
       concurrency: input.concurrency,
       directoryConcurrency: input.directoryConcurrency,
       descriptorRawHashes: input.descriptorRawHashes,
+      discoveredDirectoryEntries: input.discoveredDirectoryEntries,
       onCfeMarkerDetected: input.onCfeMarkerDetected,
     });
   } catch (error) {

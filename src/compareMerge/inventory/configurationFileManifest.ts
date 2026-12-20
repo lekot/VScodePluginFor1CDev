@@ -4,7 +4,11 @@ import * as path from 'path';
 import type { MetadataIdentity } from '../domain/compareContracts';
 import { metadataDescriptorPathKey } from '../metadataObjectLookup';
 import { throwIfCompareCancelled, type CompareCancellationToken } from '../compareCancellation';
-import { indexMetadataFolder } from '../metadata/metadataIndexer';
+import {
+  indexMetadataFolder,
+  normalizeDirectoryCacheKey,
+  type PrefetchedDirectoryEntry,
+} from '../metadata/metadataIndexer';
 import { appendCanonicalDirectoryEntryPath } from './canonicalPathAppend';
 import { createLazyManifestMembershipIndexes } from './lazyManifestMembershipIndexes';
 import { createManifestRelativePathProjector } from './manifestRelativePath';
@@ -73,23 +77,39 @@ export async function buildConfigurationFileManifest(
   options: {
     readonly identities?: readonly MetadataIdentity[];
     readonly cancellation?: CompareCancellationToken;
+    readonly prefetchedDirectoryEntries?: ReadonlyMap<string, readonly PrefetchedDirectoryEntry[]>;
   } = {},
 ): Promise<ConfigurationFileManifest> {
   throwIfCompareCancelled(options.cancellation);
   const normalizedRootPath = path.normalize(rootPath);
+  const internalDiscoveredDirectoryEntries = !options.identities && !options.prefetchedDirectoryEntries
+    ? new Map<string, readonly PrefetchedDirectoryEntry[]>()
+    : undefined;
   const identities = options.identities ?? await indexMetadataFolder({
     sourceId: 'configuration-file-manifest',
     side: 'left',
     folderPath: normalizedRootPath,
     cancellation: options.cancellation,
+    discoveredDirectoryEntries: internalDiscoveredDirectoryEntries,
   });
+  const prefetchedDirectoryEntries = options.prefetchedDirectoryEntries ?? internalDiscoveredDirectoryEntries;
   const objects = createManifestObjects(identities);
 
   const ownerIndex = buildOwnerIndex(normalizedRootPath, objects);
   const relativePathFromRoot = createManifestRelativePathProjector(normalizedRootPath);
   const candidatePaths = new Set(objects.map((object) => object.descriptorPath));
   const candidateDirectories = new Set<string>();
-  await collectMetadataOwnedPaths(objects.map((object) => object.containerPath), candidatePaths, candidateDirectories, options.cancellation);
+  try {
+    await collectMetadataOwnedPaths(
+      objects.map((object) => object.containerPath),
+      candidatePaths,
+      candidateDirectories,
+      options.cancellation,
+      prefetchedDirectoryEntries,
+    );
+  } finally {
+    internalDiscoveredDirectoryEntries?.clear();
+  }
   const objectsByDescriptorPath = indexManifestObjects(objects);
   const ownedEntries = collectOwnedFileEntries(candidatePaths, relativePathFromRoot, ownerIndex, options.cancellation);
   const directoriesByOwnerObjectId = collectOwnedDirectoryEntries(
@@ -246,10 +266,12 @@ async function collectMetadataOwnedPaths(
   files: Set<string>,
   directories: Set<string>,
   cancellation?: CompareCancellationToken,
+  prefetchedDirectoryEntries?: ReadonlyMap<string, readonly PrefetchedDirectoryEntry[]>,
 ): Promise<void> {
   const queue: string[] = [];
   const visitedDirectories = new Set<string>();
-  const initialDirectoryKeys = new Set(initialDirectories.map((directoryPath) => normalizeDirectoryVisitKey(directoryPath)));
+  const initialDirectoryKeys = new Set(initialDirectories.map((directoryPath) => normalizeDirectoryCacheKey(directoryPath)));
+  const parentEntryNamesByDirKey = new Map<string, Set<string>>();
   const waitingWorkers = new Set<() => void>();
   let nextDirectory = 0;
   let outstandingDirectories = 0;
@@ -261,7 +283,7 @@ async function collectMetadataOwnedPaths(
     waitingWorkers.clear();
   };
   const enqueueDirectory = (canonicalDirectoryPath: string): void => {
-    const key = normalizeDirectoryVisitKey(canonicalDirectoryPath);
+    const key = normalizeDirectoryCacheKey(canonicalDirectoryPath);
     if (visitedDirectories.has(key)) {return;}
     visitedDirectories.add(key);
     queue.push(canonicalDirectoryPath);
@@ -295,6 +317,30 @@ async function collectMetadataOwnedPaths(
       }
       nextDirectory += 1;
       try {
+        const directoryKey = normalizeDirectoryCacheKey(directoryPath);
+        const prefetchedEntries = prefetchedDirectoryEntries?.get(directoryKey);
+        if (prefetchedEntries) {
+          throwIfCompareCancelled(cancellation);
+          if (failed) {continue;}
+          directories.add(directoryPath);
+          for (const entry of prefetchedEntries) {
+            throwIfCompareCancelled(cancellation);
+            const entryPath = appendCanonicalDirectoryEntryPath(directoryPath, entry.name);
+            if (entry.isDirectory) {
+              enqueueDirectory(entryPath);
+            } else if (entry.isFile) {
+              files.add(entryPath);
+            }
+          }
+          continue;
+        }
+        if (
+          prefetchedDirectoryEntries
+          && initialDirectoryKeys.has(directoryKey)
+          && isKnownMissingFromPrefetchedParent(directoryPath, prefetchedDirectoryEntries, parentEntryNamesByDirKey)
+        ) {
+          continue;
+        }
         const entries = await fs.readdir(directoryPath, { withFileTypes: true });
         throwIfCompareCancelled(cancellation);
         if (failed) {continue;}
@@ -316,7 +362,7 @@ async function collectMetadataOwnedPaths(
           setFailure(cancelled);
         }
         const missingInitialContainer = isNotFoundError(error)
-          && initialDirectoryKeys.has(normalizeDirectoryVisitKey(directoryPath));
+          && initialDirectoryKeys.has(normalizeDirectoryCacheKey(directoryPath));
         if (!failed && !missingInitialContainer) {setFailure(error);}
       } finally {
         outstandingDirectories -= 1;
@@ -328,6 +374,28 @@ async function collectMetadataOwnedPaths(
   await Promise.all(Array.from({ length: initialDirectories.length > 0 ? DIRECTORY_READ_CONCURRENCY : 0 }, () => worker()));
   if (failed) {throw failure;}
   throwIfCompareCancelled(cancellation);
+}
+
+function normalizeEntryName(name: string): string {
+  return process.platform === 'win32' ? name.toLowerCase() : name;
+}
+
+function isKnownMissingFromPrefetchedParent(
+  directoryPath: string,
+  prefetchedDirectoryEntries: ReadonlyMap<string, readonly PrefetchedDirectoryEntry[]>,
+  parentEntryNamesByDirKey: Map<string, Set<string>>,
+): boolean {
+  const parentPath = path.dirname(directoryPath);
+  if (parentPath === directoryPath) {return false;}
+  const parentKey = normalizeDirectoryCacheKey(parentPath);
+  const parentEntries = prefetchedDirectoryEntries.get(parentKey);
+  if (!parentEntries) {return false;}
+  let entryNames = parentEntryNamesByDirKey.get(parentKey);
+  if (!entryNames) {
+    entryNames = new Set(parentEntries.map((entry) => normalizeEntryName(entry.name)));
+    parentEntryNamesByDirKey.set(parentKey, entryNames);
+  }
+  return !entryNames.has(normalizeEntryName(path.basename(directoryPath)));
 }
 
 function buildOwnerIndex(rootPath: string, objects: readonly ManifestObject[]): OwnerIndex {
@@ -412,11 +480,6 @@ function samePath(left: string, right: string): boolean {
 
 function normalizeKey(filePath: string): string {
   return path.normalize(filePath).toLowerCase();
-}
-
-function normalizeDirectoryVisitKey(directoryPath: string): string {
-  const absolutePath = path.resolve(directoryPath);
-  return process.platform === 'win32' ? absolutePath.toLowerCase() : absolutePath;
 }
 
 function isNotFoundError(error: unknown): boolean {
