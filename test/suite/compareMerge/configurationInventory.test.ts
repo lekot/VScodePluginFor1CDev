@@ -1106,6 +1106,181 @@ suite('ConfigurationInventory', () => {
       await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
+
+  test('reuses prefetched directory entries in buildConfigurationFileManifest with identical output and zero redundant readdir calls', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-manifest-prefetch-'));
+    const originalReaddirDescriptor = Object.getOwnPropertyDescriptor(fsPromises, 'readdir')!;
+    const originalReaddir = fsPromises.readdir;
+    try {
+      await writeDescriptor(tempRoot, path.join('Catalogs', 'Items.xml'), 'Catalog', 'Items', 'catalog-items');
+      await writeFile(path.join(tempRoot, 'Catalogs', 'Items', 'Ext', 'ObjectModule.bsl'), 'Procedure Test() EndProcedure\n');
+      await writeDescriptor(tempRoot, path.join('Catalogs', 'Items', 'Forms', 'ItemForm.xml'), 'Form', 'ItemForm', 'form-item');
+      await writeFile(path.join(tempRoot, 'Catalogs', 'Items', 'Forms', 'ItemForm', 'Ext', 'Form.xml'), '<Form/>');
+      await writeFile(path.join(tempRoot, 'Catalogs', 'Items', 'Forms', 'ItemForm', 'Ext', 'Form', 'Module.bsl'), 'Procedure Init() EndProcedure\n');
+      await writeDescriptor(tempRoot, path.join('Enums', 'Status.xml'), 'Enum', 'Status', 'enum-status');
+
+      const discoveredDirectoryEntries = new Map<string, readonly { readonly name: string; readonly isDirectory: boolean; readonly isFile: boolean }[]>();
+      const identities = await indexMetadataFolder({
+        sourceId: 'prefetch-test',
+        side: 'left',
+        folderPath: tempRoot,
+        discoveredDirectoryEntries,
+      });
+
+      const keyFor = (dirPath: string): string => {
+        const abs = path.resolve(dirPath);
+        return process.platform === 'win32' ? abs.toLowerCase() : abs;
+      };
+      assert.ok(discoveredDirectoryEntries.has(keyFor(tempRoot)));
+      assert.ok(discoveredDirectoryEntries.has(keyFor(path.join(tempRoot, 'Catalogs'))));
+      assert.ok(discoveredDirectoryEntries.has(keyFor(path.join(tempRoot, 'Catalogs', 'Items'))));
+      assert.ok(discoveredDirectoryEntries.has(keyFor(path.join(tempRoot, 'Catalogs', 'Items', 'Forms'))));
+      assert.ok(discoveredDirectoryEntries.has(keyFor(path.join(tempRoot, 'Enums'))));
+      assert.ok(!discoveredDirectoryEntries.has(keyFor(path.join(tempRoot, 'Catalogs', 'Items', 'Ext'))));
+      assert.ok(!discoveredDirectoryEntries.has(keyFor(path.join(tempRoot, 'Catalogs', 'Items', 'Forms', 'ItemForm', 'Ext'))));
+
+      const baselineManifest = await buildConfigurationFileManifest(tempRoot, { identities });
+
+      const readdirCalls: string[] = [];
+      Object.defineProperty(fsPromises, 'readdir', {
+        ...originalReaddirDescriptor,
+        value: ((...args: Parameters<typeof originalReaddir>) => {
+          readdirCalls.push(keyFor(String(args[0])));
+          return Reflect.apply(originalReaddir, fsPromises, args);
+        }) as typeof originalReaddir,
+      });
+
+      const prefetchedManifest = await buildConfigurationFileManifest(tempRoot, {
+        identities,
+        prefetchedDirectoryEntries: discoveredDirectoryEntries,
+      });
+
+      assert.deepStrictEqual(prefetchedManifest.entries, baselineManifest.entries);
+      assert.deepStrictEqual(
+        Array.from(prefetchedManifest.directoriesByOwnerObjectId.entries()),
+        Array.from(baselineManifest.directoriesByOwnerObjectId.entries()),
+      );
+      assert.deepStrictEqual(
+        Array.from(prefetchedManifest.subtreeFileCountsByDirectory.entries()),
+        Array.from(baselineManifest.subtreeFileCountsByDirectory.entries()),
+      );
+      assert.deepStrictEqual(
+        Array.from(prefetchedManifest.subtreeDirectoryCountsByDirectory.entries()),
+        Array.from(baselineManifest.subtreeDirectoryCountsByDirectory.entries()),
+      );
+      assert.deepStrictEqual(
+        Array.from(prefetchedManifest.entriesByRelativePath.entries()),
+        Array.from(baselineManifest.entriesByRelativePath.entries()),
+      );
+      assert.deepStrictEqual(
+        Array.from(prefetchedManifest.directoryPathsByRelativePath.values()),
+        Array.from(baselineManifest.directoryPathsByRelativePath.values()),
+      );
+
+      for (const cachedDirKey of discoveredDirectoryEntries.keys()) {
+        assert.ok(!readdirCalls.includes(cachedDirKey), `prefetched non-Ext dir must not be reread: ${cachedDirKey}`);
+      }
+      const missingEnumContainerKey = keyFor(path.join(tempRoot, 'Enums', 'Status'));
+      assert.ok(!readdirCalls.includes(missingEnumContainerKey), 'missing initial container with prefetched parent must not trigger ENOENT readdir');
+      assert.ok(readdirCalls.includes(keyFor(path.join(tempRoot, 'Catalogs', 'Items', 'Ext'))));
+      assert.ok(readdirCalls.includes(keyFor(path.join(tempRoot, 'Catalogs', 'Items', 'Forms', 'ItemForm', 'Ext'))));
+      assert.ok(readdirCalls.includes(keyFor(path.join(tempRoot, 'Catalogs', 'Items', 'Forms', 'ItemForm', 'Ext', 'Form'))));
+    } finally {
+      Object.defineProperty(fsPromises, 'readdir', originalReaddirDescriptor);
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('standalone buildConfigurationFileManifest reuses directory entries discovered during internal indexing', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-manifest-standalone-prefetch-'));
+    const originalReaddirDescriptor = Object.getOwnPropertyDescriptor(fsPromises, 'readdir')!;
+    const originalReaddir = fsPromises.readdir;
+    try {
+      await writeDescriptor(tempRoot, path.join('Catalogs', 'Items.xml'), 'Catalog', 'Items', 'catalog-items');
+      await writeFile(path.join(tempRoot, 'Catalogs', 'Items', 'Ext', 'ObjectModule.bsl'), 'Procedure Test() EndProcedure\n');
+      await writeDescriptor(tempRoot, path.join('Enums', 'Status.xml'), 'Enum', 'Status', 'enum-status');
+
+      const keyFor = (dirPath: string): string => {
+        const abs = path.resolve(dirPath);
+        return process.platform === 'win32' ? abs.toLowerCase() : abs;
+      };
+      const counts = new Map<string, number>();
+      Object.defineProperty(fsPromises, 'readdir', {
+        ...originalReaddirDescriptor,
+        value: ((...args: Parameters<typeof originalReaddir>) => {
+          const key = keyFor(String(args[0]));
+          counts.set(key, (counts.get(key) ?? 0) + 1);
+          return Reflect.apply(originalReaddir, fsPromises, args);
+        }) as typeof originalReaddir,
+      });
+
+      const manifest = await buildConfigurationFileManifest(tempRoot);
+      assert.ok(manifest.entries.some((entry) => entry.relativePath === path.join('Catalogs', 'Items', 'Ext', 'ObjectModule.bsl')));
+      assert.strictEqual(counts.get(keyFor(path.join(tempRoot, 'Catalogs', 'Items'))), 1, 'container dir must be read only once');
+      assert.strictEqual(counts.get(keyFor(path.join(tempRoot, 'Enums', 'Status'))) ?? 0, 0, 'missing container must not be probed');
+      assert.strictEqual(counts.get(keyFor(path.join(tempRoot, 'Catalogs', 'Items', 'Ext'))), 1);
+    } finally {
+      Object.defineProperty(fsPromises, 'readdir', originalReaddirDescriptor);
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('falls back to fs.readdir when prefetched parent is absent or matching entry exists in parent', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-manifest-prefetch-fallback-'));
+    const originalReaddirDescriptor = Object.getOwnPropertyDescriptor(fsPromises, 'readdir')!;
+    const originalReaddir = fsPromises.readdir;
+    try {
+      await writeDescriptor(tempRoot, path.join('Catalogs', 'Items.xml'), 'Catalog', 'Items', 'catalog-items');
+      await writeFile(path.join(tempRoot, 'Catalogs', 'Items', 'Ext', 'ObjectModule.bsl'), 'Procedure Test() EndProcedure\n');
+      await writeDescriptor(tempRoot, path.join('Enums', 'Status.xml'), 'Enum', 'Status', 'enum-status');
+
+      const keyFor = (dirPath: string): string => {
+        const abs = path.resolve(dirPath);
+        return process.platform === 'win32' ? abs.toLowerCase() : abs;
+      };
+      const identities = await indexMetadataFolder({
+        sourceId: 'fallback-test',
+        side: 'left',
+        folderPath: tempRoot,
+      });
+
+      const readdirCalls: string[] = [];
+      Object.defineProperty(fsPromises, 'readdir', {
+        ...originalReaddirDescriptor,
+        value: ((...args: Parameters<typeof originalReaddir>) => {
+          readdirCalls.push(keyFor(String(args[0])));
+          return Reflect.apply(originalReaddir, fsPromises, args);
+        }) as typeof originalReaddir,
+      });
+
+      // Empty map: parent is not prefetched, so fallback must read Catalogs/Items and ignore ENOENT on Enums/Status.
+      const emptyPrefetchManifest = await buildConfigurationFileManifest(tempRoot, {
+        identities,
+        prefetchedDirectoryEntries: new Map(),
+      });
+      assert.ok(readdirCalls.includes(keyFor(path.join(tempRoot, 'Catalogs', 'Items'))));
+      assert.ok(readdirCalls.includes(keyFor(path.join(tempRoot, 'Enums', 'Status'))));
+      assert.ok(emptyPrefetchManifest.entries.some((entry) => entry.relativePath === path.join('Catalogs', 'Items', 'Ext', 'ObjectModule.bsl')));
+
+      // Parent prefetched WITH a matching entry, while container itself is NOT in prefetch map: must fall back to fs.readdir.
+      readdirCalls.length = 0;
+      const partialPrefetch = new Map([
+        [keyFor(path.join(tempRoot, 'Catalogs')), [
+          { name: 'Items.xml', isDirectory: false, isFile: true },
+          { name: 'Items', isDirectory: true, isFile: false },
+        ]],
+      ]);
+      const partialManifest = await buildConfigurationFileManifest(tempRoot, {
+        identities,
+        prefetchedDirectoryEntries: partialPrefetch,
+      });
+      assert.ok(readdirCalls.includes(keyFor(path.join(tempRoot, 'Catalogs', 'Items'))));
+      assert.ok(partialManifest.entries.some((entry) => entry.relativePath === path.join('Catalogs', 'Items', 'Ext', 'ObjectModule.bsl')));
+    } finally {
+      Object.defineProperty(fsPromises, 'readdir', originalReaddirDescriptor);
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
 });
 
 interface MetadataFixture {

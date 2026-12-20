@@ -1,5 +1,6 @@
 import * as assert from 'assert';
 import * as fs from 'fs/promises';
+import fsPromises = require('fs/promises');
 import * as os from 'os';
 import * as path from 'path';
 import { performance } from 'perf_hooks';
@@ -70,6 +71,64 @@ suite('ConfigurationCompareService', () => {
       (error: unknown) =>
         (error as { code?: unknown }).code === 'CONFIGURATION_COMPARE_CANCELLED'
     );
+  });
+
+  test('buildConfigurationCompare reuses discovered non-Ext directories across metadata and manifest phases', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'compare-dedup-dirs-'));
+    const leftRoot = path.join(tempRoot, 'left');
+    const rightRoot = path.join(tempRoot, 'right');
+    const backupRoot = path.join(tempRoot, 'backup');
+    const originalReaddirDescriptor = Object.getOwnPropertyDescriptor(fsPromises, 'readdir')!;
+    const originalReaddir = fsPromises.readdir;
+    try {
+      for (const root of [leftRoot, rightRoot]) {
+        await writeFile(
+          path.join(root, 'Configuration.xml'),
+          '<MetaDataObject><Configuration uuid="00000000-0000-4000-8000-000000000001"><Properties><Name>Cfg</Name></Properties><ChildObjects><Catalog>Items</Catalog><Enum>Status</Enum></ChildObjects></Configuration></MetaDataObject>',
+        );
+        await writeFile(
+          path.join(root, 'Catalogs', 'Items.xml'),
+          '<MetaDataObject><Catalog uuid="00000000-0000-4000-8000-000000000002"><Properties><Name>Items</Name></Properties></Catalog></MetaDataObject>',
+        );
+        await writeFile(
+          path.join(root, 'Catalogs', 'Items', 'Ext', 'ObjectModule.bsl'),
+          'Procedure Test()\nEndProcedure\n',
+        );
+        await writeFile(
+          path.join(root, 'Enums', 'Status.xml'),
+          '<MetaDataObject><Enum uuid="00000000-0000-4000-8000-000000000003"><Properties><Name>Status</Name></Properties></Enum></MetaDataObject>',
+        );
+      }
+
+      const keyFor = (dirPath: string): string => {
+        const abs = path.resolve(dirPath);
+        return process.platform === 'win32' ? abs.toLowerCase() : abs;
+      };
+      const counts = new Map<string, number>();
+      Object.defineProperty(fsPromises, 'readdir', {
+        ...originalReaddirDescriptor,
+        value: ((...args: Parameters<typeof originalReaddir>) => {
+          const key = keyFor(String(args[0]));
+          counts.set(key, (counts.get(key) ?? 0) + 1);
+          return Reflect.apply(originalReaddir, fsPromises, args);
+        }) as typeof originalReaddir,
+      });
+
+      const state = await buildConfigurationCompare({
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: backupRoot,
+      });
+      state.session.dispose();
+
+      for (const root of [leftRoot, rightRoot]) {
+        assert.strictEqual(counts.get(keyFor(path.join(root, 'Catalogs', 'Items'))), 1, 'non-Ext container directory must be read only once');
+        assert.strictEqual(counts.get(keyFor(path.join(root, 'Enums', 'Status'))) ?? 0, 0, 'missing container directory must not be probed');
+      }
+    } finally {
+      Object.defineProperty(fsPromises, 'readdir', originalReaddirDescriptor);
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
   });
 
   test('captures a detached CF root view without cloning discarded root subtrees', () => {
