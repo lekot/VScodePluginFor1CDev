@@ -158,7 +158,7 @@ export interface LinkedFormModuleSnapshot {
 export interface LinkedFormXmlSnapshot {
   readonly targetRelativePath: string;
   readonly targetHash: string;
-  readonly targetContent: string;
+  readonly targetContent?: string;
   readonly moduleId: string;
   readonly qualifiedName: string;
 }

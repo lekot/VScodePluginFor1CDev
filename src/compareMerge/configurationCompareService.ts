@@ -53,7 +53,7 @@ import {
 import { buildConfigurationFileManifest, metadataObjectId } from './inventory/configurationFileManifest';
 import type { ConfigurationFileManifest } from './inventory/configurationFileManifest';
 import { normalizeAbsolutePath } from './linkedDesignerUtils';
-import { metadataDescriptorPathKey } from './metadataObjectLookup';
+import { findInventoryObjectByDescriptor, metadataDescriptorPathKey } from './metadataObjectLookup';
 import { discoverConfigurationCompareManifest } from './configurationCompareManifest';
 import {
   buildCompareTreeProjection,
@@ -503,10 +503,12 @@ async function buildConfigurationCompareState(
 
     const leftBslHashIndex = createBslArtifactHashIndex(leftInventory);
     const rightBslHashIndex = createBslArtifactHashIndex(rightInventory);
+    const changedFormModuleIds = collectChangedFormModuleIds(metadata.matches, leftInventory, rightInventory);
     const streamedBsl = await streamPairedBslModules({
       leftFiles: leftResolution.files,
       rightFiles: rightResolution.files,
       excludedModuleIds: rootModuleIds,
+      changedFormModuleIds,
       leftSuppressedUnmatchedPaths: collectBslPathsOwnedBy(metadata.unmatchedLeft, leftManifest),
       rightSuppressedUnmatchedPaths: collectBslPathsOwnedBy(metadata.unmatchedRight, rightManifest),
       leftRawHashes: leftCollection.rawFileHashes,
@@ -781,6 +783,30 @@ function collectBslReadPaths(input: {
     }
   }
   return result;
+}
+
+function collectChangedFormModuleIds(
+  matches: readonly { left: MetadataIdentity; right: MetadataIdentity }[],
+  leftInventory: { readonly objectsByDescriptorPath: ReadonlyMap<string, import('./inventory/configurationInventory').MetadataObjectUnit>; readonly artifactsByObjectId: ReadonlyMap<string, import('./inventory/configurationInventory').ArtifactUnit[]> },
+  rightInventory: { readonly objectsByDescriptorPath: ReadonlyMap<string, import('./inventory/configurationInventory').MetadataObjectUnit>; readonly artifactsByObjectId: ReadonlyMap<string, import('./inventory/configurationInventory').ArtifactUnit[]> },
+): Set<string> {
+  const changed = new Set<string>();
+  for (const { left, right } of matches) {
+    if (left.metadataType !== right.metadataType || left.qualifiedName !== right.qualifiedName) {
+      continue;
+    }
+    if (left.metadataType !== 'Form' && left.metadataType !== 'CommonForm') {
+      continue;
+    }
+    const leftObj = findInventoryObjectByDescriptor(leftInventory as Parameters<typeof findInventoryObjectByDescriptor>[0], left.filePath);
+    const rightObj = findInventoryObjectByDescriptor(rightInventory as Parameters<typeof findInventoryObjectByDescriptor>[0], right.filePath);
+    const leftForms = leftObj ? (leftInventory.artifactsByObjectId.get(leftObj.objectId) ?? []).filter((a) => a.kind === 'formXml') : [];
+    const rightForms = rightObj ? (rightInventory.artifactsByObjectId.get(rightObj.objectId) ?? []).filter((a) => a.kind === 'formXml') : [];
+    if (leftForms.length !== 1 || rightForms.length !== 1 || leftForms[0]!.contentHash !== rightForms[0]!.contentHash) {
+      changed.add(`${left.qualifiedName}.FormModule`);
+    }
+  }
+  return changed;
 }
 
 function collectMatchedFormModuleIds(

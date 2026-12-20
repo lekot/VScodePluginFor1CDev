@@ -14,6 +14,7 @@ import {
 import { buildXmlSourceWitnesses } from '../../../src/compareMerge/adapters/semanticXml/semanticXmlSourceWitnesses';
 import { validateSemanticXmlMerge } from '../../../src/compareMerge/adapters/semanticXml/semanticXmlValidator';
 import { captureLinkedTemplateTypeTransitions } from '../../../src/compareMerge/linkedDesignerTemplateTransitions';
+import { captureLinkedFormXmlSnapshots } from '../../../src/compareMerge/linkedDesignerCapture';
 import { CompareSession } from '../../../src/compareMerge/domain/compareSession';
 import { parseLinkedFormReferenceOwnerState } from '../../../src/compareMerge/linkedDesignerValidation';
 import type { LinkedFormModuleSnapshot, LinkedFormReferenceOwnerReference } from '../../../src/compareMerge/linkedDesignerTypes';
@@ -2147,6 +2148,84 @@ suite('Linked Designer packages', () => {
       });
       assert.deepStrictEqual(transitions, []);
       assert.strictEqual(descriptorReads, 0, 'byte-identical Template descriptors with matching UUID must not be reread from disk');
+    } finally {
+      Object.defineProperty(fsPromisesRuntime, 'open', originalOpenDescriptor);
+      Object.defineProperty(fsPromisesRuntime, 'readFile', originalReadFileDescriptor);
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('captureLinkedFormXmlSnapshots stays hash-only without reading Form.xml when inventory hash is known', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'form-xml-hash-only-'));
+    const formDescPath = path.join(tempRoot, 'Catalogs', 'Products', 'Forms', 'Main.xml');
+    const formXmlPath = path.join(tempRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form.xml');
+    const formContent = formXml('OnChangeHandler');
+    const crypto = await import('crypto');
+    const formHash = crypto.createHash('sha256').update(Buffer.from(formContent, 'utf8')).digest('hex');
+    const descHash = crypto.createHash('sha256').update(Buffer.from('<Form/>', 'utf8')).digest('hex');
+    await writeFile(formDescPath, '<Form/>');
+    await writeFile(formXmlPath, formContent);
+
+    const formObject = {
+      objectId: 'form-main',
+      metadataType: 'Form',
+      qualifiedName: 'Catalog.Products.Form.Main',
+      descriptorPath: formDescPath,
+      containerPath: path.join(tempRoot, 'Catalogs', 'Products', 'Forms', 'Main'),
+    };
+    const inventory = {
+      rootPath: tempRoot,
+      objects: [formObject],
+      objectsByDescriptorPath: new Map([[path.normalize(formDescPath).toLowerCase(), formObject]]),
+      artifactsByObjectId: new Map([['form-main', [
+        {
+          artifactId: 'form-desc',
+          ownerObjectId: 'form-main',
+          kind: 'metadataXml' as const,
+          relativePath: 'Catalogs/Products/Forms/Main.xml',
+          filePath: formDescPath,
+          contentHash: `sha256:${descHash}`,
+          mergeMode: 'xmlPatch' as const,
+        },
+        {
+          artifactId: 'form-xml',
+          ownerObjectId: 'form-main',
+          kind: 'formXml' as const,
+          relativePath: 'Catalogs/Products/Forms/Main/Ext/Form.xml',
+          filePath: formXmlPath,
+          contentHash: `sha256:${formHash}`,
+          mergeMode: 'xmlPatch' as const,
+        },
+      ]]]),
+    };
+
+    const originalOpen = fsPromisesRuntime.open;
+    const originalOpenDescriptor = Object.getOwnPropertyDescriptor(fsPromisesRuntime, 'open')!;
+    const originalReadFile = fsPromisesRuntime.readFile;
+    const originalReadFileDescriptor = Object.getOwnPropertyDescriptor(fsPromisesRuntime, 'readFile')!;
+    let formReads = 0;
+    const targetFormKey = path.resolve(formXmlPath).toLowerCase();
+    Object.defineProperty(fsPromisesRuntime, 'open', {
+      ...originalOpenDescriptor,
+      value: (async (...args: Parameters<typeof originalOpen>) => {
+        if (path.resolve(String(args[0])).toLowerCase() === targetFormKey) {formReads += 1;}
+        return Reflect.apply(originalOpen, fsPromisesRuntime, args);
+      }) as typeof originalOpen,
+    });
+    Object.defineProperty(fsPromisesRuntime, 'readFile', {
+      ...originalReadFileDescriptor,
+      value: (async (...args: Parameters<typeof originalReadFile>) => {
+        if (path.resolve(String(args[0])).toLowerCase() === targetFormKey) {formReads += 1;}
+        return Reflect.apply(originalReadFile, fsPromisesRuntime, args);
+      }) as typeof originalReadFile,
+    });
+
+    try {
+      const captured = await captureLinkedFormXmlSnapshots(inventory, { includeReferenceOwnerSnapshots: false });
+      assert.strictEqual(captured.snapshots.length, 1);
+      assert.strictEqual(captured.snapshots[0]?.targetHash, formHash);
+      assert.strictEqual(captured.snapshots[0]?.targetContent, undefined, 'hash-only snapshot must not retain Form.xml text');
+      assert.strictEqual(formReads, 0, 'Form.xml must not be reread when inventory already has its sha256 hash');
     } finally {
       Object.defineProperty(fsPromisesRuntime, 'open', originalOpenDescriptor);
       Object.defineProperty(fsPromisesRuntime, 'readFile', originalReadFileDescriptor);
