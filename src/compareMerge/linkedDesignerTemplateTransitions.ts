@@ -12,6 +12,7 @@ import { namespaceUriForName, attributeByLocalName } from './adapters/semanticXm
 import { blocked, canonicalRelativePath, finalName, hashBuffer, normalizeAbsolutePath, normalizePath, stripHash, uniqueWitnesses } from './linkedDesignerUtils';
 import { requiredLinkedDesignerBodyPath } from './linkedDesignerPackageRules';
 import { createCapturedOutputCandidate } from './linkedDesignerPackageWrites';
+import { findInventoryObjectByDescriptor } from './metadataObjectLookup';
 import type {
   LinkedDesignerMaterializerContext,
   LinkedTemplateTypeTransition,
@@ -42,6 +43,12 @@ export async function captureLinkedTemplateTypeTransitions(input: {
     const transitionId = `template-type-transition:${encodeURIComponent(match.left.qualifiedName)}`;
     const targetDescriptorArtifact = findDescriptorArtifact(input.leftInventory, match.left);
     const sourceDescriptorArtifact = findDescriptorArtifact(input.rightInventory, match.right);
+    if (targetDescriptorArtifact && sourceDescriptorArtifact
+      && /^sha256:[\da-f]{64}$/u.test(targetDescriptorArtifact.contentHash)
+      && targetDescriptorArtifact.contentHash === sourceDescriptorArtifact.contentHash
+      && match.left.uuid && match.right.uuid && sameIdentity(match.left.uuid, match.right.uuid)) {
+      continue;
+    }
     const [targetDescriptor, sourceDescriptor] = await Promise.all([
       captureDescriptor(match.left.filePath, targetDescriptorArtifact),
       captureDescriptor(match.right.filePath, sourceDescriptorArtifact),
@@ -294,7 +301,7 @@ export async function materializeLinkedTemplateTypeTransition(input: {
 }
 
 function findDescriptorArtifact(inventory: ConfigurationInventory, identity: MetadataIdentity): ArtifactUnit | undefined {
-  const object = inventory.objects.find((item) => normalizeAbsolutePath(item.descriptorPath) === normalizeAbsolutePath(identity.filePath));
+  const object = findInventoryObjectByDescriptor(inventory, identity.filePath);
   const matches = object ? inventory.artifactsByObjectId.get(object.objectId)?.filter((item) =>
     item.kind === 'metadataXml' && normalizeAbsolutePath(item.filePath) === normalizeAbsolutePath(identity.filePath)
   ) : [];
@@ -302,7 +309,7 @@ function findDescriptorArtifact(inventory: ConfigurationInventory, identity: Met
 }
 
 function findUniqueArtifact(inventory: ConfigurationInventory, identity: MetadataIdentity, relativePath: string): ArtifactUnit | undefined {
-  const object = inventory.objects.find((item) => normalizeAbsolutePath(item.descriptorPath) === normalizeAbsolutePath(identity.filePath));
+  const object = findInventoryObjectByDescriptor(inventory, identity.filePath);
   const matches = object ? inventory.artifactsByObjectId.get(object.objectId)?.filter((item) => sameRelativePath(item.relativePath, relativePath)) : [];
   return matches?.length === 1 ? matches[0] : undefined;
 }

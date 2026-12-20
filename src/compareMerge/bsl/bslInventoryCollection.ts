@@ -34,12 +34,15 @@ export interface BslInventoryCollection {
   readonly contentHash: string;
   /** Raw SHA-256 values are present only when a byte reader supplied the original file bytes. */
   readonly rawFileHashes?: ReadonlyMap<string, string>;
+  /** UTF-8 SHA-256 hashes of decoded source text for every read file. */
+  readonly textHashes?: ReadonlyMap<string, string>;
   readonly index: BslModuleIndexResult;
   readonly sourceCount: number;
 }
 
 interface ProcessedBslInventoryFile {
   readonly contentHash: string;
+  readonly textHash: string;
   readonly rawFileHash?: string;
   readonly source?: string;
   readonly indexed?: BslModuleIndexEntry;
@@ -147,6 +150,7 @@ export async function collectBslInventorySources(input: {
         : undefined;
       processedByPath.set(filePath, {
         contentHash: hashText(source),
+        textHash: createHash('sha256').update(Buffer.from(source, 'utf8')).digest('hex'),
         ...(rawFileHash ? { rawFileHash } : {}),
         ...(input.retainedPaths.has(filePath) ? { source } : {}),
         ...(indexed ? { indexed } : {}),
@@ -167,6 +171,7 @@ export async function collectBslInventorySources(input: {
 
   const sources = new Map<string, string>();
   const rawFileHashes = input.readFileBytes ? new Map<string, string>() : undefined;
+  const textHashes = new Map<string, string>();
   const modules: BslModuleIndexEntry[] = [];
   const diagnostics: BslModuleDiagnostic[] = [];
   for (const file of input.resolution.files) {
@@ -176,6 +181,9 @@ export async function collectBslInventorySources(input: {
     }
     if (processed?.rawFileHash !== undefined) {
       rawFileHashes?.set(file.filePath, processed.rawFileHash);
+    }
+    if (processed?.textHash !== undefined) {
+      textHashes.set(file.filePath, processed.textHash);
     }
     if (processed?.indexed) {
       modules.push(processed.indexed);
@@ -205,6 +213,7 @@ export async function collectBslInventorySources(input: {
     sources,
     contentHash: hash.digest('hex'),
     ...(rawFileHashes ? { rawFileHashes } : {}),
+    textHashes,
     index: { modules, diagnostics },
     sourceCount: input.resolution.filePaths.filter((filePath) => readPaths.has(filePath)).length,
   };

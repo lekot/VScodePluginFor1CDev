@@ -11,6 +11,7 @@ import type { MatchResult } from './domain/compareContracts';
 import type { MetadataIdentity } from './domain/compareContracts';
 import type { CompareJoinStrategy } from './configurationCompareWorkspace';
 import type { MergeFileWitness } from './merge/mergePreview';
+import type { MetadataObjectUnit } from './adapters/mergeAdapter';
 import { captureMergePath, mergeSnapshotHash } from './merge/mergeSnapshot';
 import { elementChildren, parseXmlDocument, textContent, type XmlElement } from './xml/xmlDom';
 import { namespaceUriForName } from './adapters/semanticXml/semanticXmlIdentity';
@@ -18,6 +19,77 @@ import { LINKED_FORM_REFERENCE_PROPERTIES, stripHash } from './linkedDesignerUti
 
 const MDCLASSES_NAMESPACE = 'http://v8.1c.ru/8.3/MDClasses';
 const LOGFORM_NAMESPACE = 'http://v8.1c.ru/8.3/xcf/logform';
+
+export function createBslArtifactHashIndex(inventory: ConfigurationInventory): ReadonlyMap<string, string> {
+  const index = new Map<string, string>();
+  for (const artifacts of inventory.artifactsByObjectId.values()) {
+    for (const item of artifacts) {
+      if (item.kind === 'bslModule' && item.contentHash) {
+        index.set(pathKey(item.filePath), stripHash(item.contentHash));
+      }
+    }
+  }
+  return index;
+}
+
+export function groupRoutineCandidateIdsByModule(
+  candidateFactories: ReadonlyMap<string, ExecutableCandidateFactory>,
+): ReadonlyMap<string, Map<string, string>> {
+  const byModule = new Map<string, Map<string, string>>();
+  const prefix = 'bsl:routine:';
+  for (const candidateId of candidateFactories.keys()) {
+    if (!candidateId.startsWith(prefix)) {continue;}
+    const rest = candidateId.slice(prefix.length);
+    const separator = rest.lastIndexOf(':');
+    if (separator <= 0 || separator >= rest.length - 1) {continue;}
+    const moduleId = rest.slice(0, separator);
+    const routineKey = rest.slice(separator + 1).toLocaleLowerCase('en-US');
+    let map = byModule.get(moduleId);
+    if (!map) {
+      map = new Map<string, string>();
+      byModule.set(moduleId, map);
+    }
+    map.set(routineKey, candidateId);
+  }
+  return byModule;
+}
+
+export function createCompactLinkedModuleSnapshot(input: {
+  readonly left: BslModuleIndexEntry;
+  readonly right: BslModuleIndexEntry;
+  readonly leftRootPath: string;
+  readonly rightRootPath: string;
+  readonly leftHashIndex: ReadonlyMap<string, string>;
+  readonly rightHashIndex: ReadonlyMap<string, string>;
+  readonly leftSource?: string;
+  readonly rightSource?: string;
+  readonly routineCandidateIds: ReadonlyMap<string, string>;
+}): LinkedFormModuleSnapshot {
+  const isForm = input.left.identity.moduleKind === 'Form' || input.right.identity.moduleKind === 'Form';
+  const targetHash = input.leftHashIndex.get(pathKey(input.left.identity.filePath))
+    ?? (input.leftSource !== undefined ? createHash('sha256').update(Buffer.from(input.leftSource, 'utf8')).digest('hex') : undefined);
+  const sourceHash = input.rightHashIndex.get(pathKey(input.right.identity.filePath))
+    ?? (input.rightSource !== undefined ? createHash('sha256').update(Buffer.from(input.rightSource, 'utf8')).digest('hex') : undefined);
+  const formFields = isForm
+    ? {
+        targetRoutineNames: new Set(input.left.routines.map((routine) => routine.normalizedName)),
+        targetRoutineCounts: countRoutinesByNormalizedName(input.left.routines),
+        sourceRoutineCounts: countRoutinesByNormalizedName(input.right.routines),
+        targetHasParseError: input.left.diagnostics.some((diagnostic) => diagnostic.severity === 'error'),
+        sourceHasParseError: input.right.diagnostics.some((diagnostic) => diagnostic.severity === 'error'),
+      }
+    : {};
+  return {
+    moduleId: input.left.identity.moduleId,
+    targetRelativePath: path.relative(input.leftRootPath, input.left.identity.filePath).split(path.sep).join('/'),
+    sourceRelativePath: path.relative(input.rightRootPath, input.right.identity.filePath).split(path.sep).join('/'),
+    ...(targetHash !== undefined ? { targetHash } : {}),
+    ...(sourceHash !== undefined ? { sourceHash } : {}),
+    hasTargetSnapshot: true,
+    ...formFields,
+    routineCandidateIds: input.routineCandidateIds,
+  };
+}
 
 export function buildLinkedModuleSnapshots(input: {
   readonly leftModules: readonly BslModuleIndexEntry[];
@@ -32,6 +104,9 @@ export function buildLinkedModuleSnapshots(input: {
 }): LinkedFormModuleSnapshot[] {
   const leftById = groupModulesById(input.leftModules);
   const rightById = groupModulesById(input.rightModules);
+  const leftHashIndex = createBslArtifactHashIndex(input.leftInventory);
+  const rightHashIndex = createBslArtifactHashIndex(input.rightInventory);
+  const candidatesByModule = groupRoutineCandidateIdsByModule(input.routineCandidateFactories);
   const result: LinkedFormModuleSnapshot[] = [];
   for (const [moduleId, leftEntries] of leftById) {
     const rightEntries = rightById.get(moduleId) ?? [];
@@ -41,33 +116,27 @@ export function buildLinkedModuleSnapshots(input: {
     const targetContent = input.leftSources.get(left.identity.filePath);
     const sourceContent = input.rightSources.get(right.identity.filePath);
     if (targetContent === undefined || sourceContent === undefined) {continue;}
-    const prefix = `bsl:routine:${moduleId}:`;
-    const routineCandidateIds = new Map<string, string>();
-    for (const candidateId of input.routineCandidateFactories.keys()) {
-      if (candidateId.startsWith(prefix)) {
-        routineCandidateIds.set(candidateId.slice(prefix.length).toLocaleLowerCase('en-US'), candidateId);
-      }
-    }
-    result.push({
-      moduleId,
-      targetRelativePath: path.relative(input.leftRootPath, left.identity.filePath).split(path.sep).join('/'),
-      sourceRelativePath: path.relative(input.rightRootPath, right.identity.filePath).split(path.sep).join('/'),
-      targetHash: rawModuleHash(input.leftInventory, left.identity.filePath, targetContent),
-      sourceHash: rawModuleHash(input.rightInventory, right.identity.filePath, sourceContent),
-      targetContent,
-      sourceContent,
-      routineCandidateIds,
-    });
+    result.push(createCompactLinkedModuleSnapshot({
+      left,
+      right,
+      leftRootPath: input.leftRootPath,
+      rightRootPath: input.rightRootPath,
+      leftHashIndex,
+      rightHashIndex,
+      leftSource: targetContent,
+      rightSource: sourceContent,
+      routineCandidateIds: candidatesByModule.get(moduleId) ?? new Map<string, string>(),
+    }));
   }
   return result;
 }
 
-function rawModuleHash(inventory: ConfigurationInventory, filePath: string, content: string): string {
-  const artifact = [...inventory.artifactsByObjectId.values()].flat().find((item) =>
-    item.kind === 'bslModule' && pathKey(item.filePath) === pathKey(filePath));
-  if (artifact?.contentHash) {return stripHash(artifact.contentHash);}
-  // Read sources preserve BOM and line endings; routine logic continues to use hashText separately.
-  return createHash('sha256').update(Buffer.from(content, 'utf8')).digest('hex');
+function countRoutinesByNormalizedName(routines: readonly { readonly normalizedName: string }[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const routine of routines) {
+    counts.set(routine.normalizedName, (counts.get(routine.normalizedName) ?? 0) + 1);
+  }
+  return counts;
 }
 
 export function mapLinkedModulesByTargetPath(
@@ -153,17 +222,119 @@ export function attachFormHandlerReferenceWitnesses(input: {
   }
 }
 
+export interface LinkedDesignerCompareLookup {
+  readonly leftObjectsById: ReadonlyMap<string, readonly MetadataObjectUnit[]>;
+  readonly rightObjectsById: ReadonlyMap<string, readonly MetadataObjectUnit[]>;
+  readonly leftFormsByNormalizedName: ReadonlyMap<string, readonly MetadataObjectUnit[]>;
+  readonly packagesByOwnerQualifiedName: ReadonlyMap<string, readonly (LinkedDesignerPackageRecipe | LinkedDesignerPackageReference)[]>;
+  readonly copyFormPackagesByNormalizedName: ReadonlyMap<string, LinkedDesignerPackageRecipe | LinkedDesignerPackageReference>;
+  readonly modulesById: ReadonlyMap<string, readonly LinkedFormModuleSnapshot[]>;
+}
+
+/** Pre-indexes inventories, packages, and linked modules once per compare for O(1) adapter lookups. */
+export function createLinkedDesignerCompareLookup(input: {
+  readonly leftInventory: ConfigurationInventory;
+  readonly rightInventory: ConfigurationInventory;
+  readonly packages: readonly (LinkedDesignerPackageRecipe | LinkedDesignerPackageReference)[];
+  readonly modules: readonly LinkedFormModuleSnapshot[];
+}): LinkedDesignerCompareLookup {
+  const leftObjectsById = new Map<string, MetadataObjectUnit[]>();
+  const leftFormsByNormalizedName = new Map<string, MetadataObjectUnit[]>();
+  for (const object of input.leftInventory.objects) {
+    let byId = leftObjectsById.get(object.objectId);
+    if (!byId) {
+      byId = [];
+      leftObjectsById.set(object.objectId, byId);
+    }
+    byId.push(object);
+    if (object.metadataType === 'Form' || object.metadataType === 'CommonForm') {
+      const normalized = normalizeMetadataName(object.qualifiedName);
+      let byName = leftFormsByNormalizedName.get(normalized);
+      if (!byName) {
+        byName = [];
+        leftFormsByNormalizedName.set(normalized, byName);
+      }
+      byName.push(object);
+    }
+  }
+
+  const rightObjectsById = new Map<string, MetadataObjectUnit[]>();
+  for (const object of input.rightInventory.objects) {
+    let byId = rightObjectsById.get(object.objectId);
+    if (!byId) {
+      byId = [];
+      rightObjectsById.set(object.objectId, byId);
+    }
+    byId.push(object);
+  }
+
+  const packagesByOwnerQualifiedName = new Map<string, (LinkedDesignerPackageRecipe | LinkedDesignerPackageReference)[]>();
+  const copyFormPackagesByNormalizedName = new Map<string, LinkedDesignerPackageRecipe | LinkedDesignerPackageReference>();
+  for (const recipe of input.packages) {
+    if (!recipe.rootRegistration && recipe.ownerQualifiedName) {
+      let list = packagesByOwnerQualifiedName.get(recipe.ownerQualifiedName);
+      if (!list) {
+        list = [];
+        packagesByOwnerQualifiedName.set(recipe.ownerQualifiedName, list);
+      }
+      list.push(recipe);
+    }
+    if (recipe.kind === 'Form' && recipe.action === 'copy') {
+      const normalized = normalizeMetadataName(recipe.qualifiedName);
+      if (!copyFormPackagesByNormalizedName.has(normalized)) {
+        copyFormPackagesByNormalizedName.set(normalized, recipe);
+      }
+    }
+  }
+
+  const modulesById = new Map<string, LinkedFormModuleSnapshot[]>();
+  for (const module of input.modules) {
+    let list = modulesById.get(module.moduleId);
+    if (!list) {
+      list = [];
+      modulesById.set(module.moduleId, list);
+    }
+    list.push(module);
+  }
+
+  return {
+    leftObjectsById,
+    rightObjectsById,
+    leftFormsByNormalizedName,
+    packagesByOwnerQualifiedName,
+    copyFormPackagesByNormalizedName,
+    modulesById,
+  };
+}
+
 export function buildFormXmlModulePathMap(
   metadata: MatchResult,
   modules: readonly LinkedFormModuleSnapshot[],
   inventory: ConfigurationInventory,
 ): ReadonlyMap<string, string> {
+  const modulesById = new Map<string, LinkedFormModuleSnapshot[]>();
+  for (const module of modules) {
+    let list = modulesById.get(module.moduleId);
+    if (!list) {
+      list = [];
+      modulesById.set(module.moduleId, list);
+    }
+    list.push(module);
+  }
+  const objectsByTypeAndName = new Map<string, MetadataObjectUnit>();
+  for (const object of inventory.objects) {
+    const key = `${object.metadataType}\0${object.qualifiedName}`;
+    if (!objectsByTypeAndName.has(key)) {
+      objectsByTypeAndName.set(key, object);
+    }
+  }
   const result = new Map<string, string>();
   for (const match of metadata.matches) {
     if ((match.left.metadataType !== 'Form' && match.left.metadataType !== 'CommonForm')
       || match.left.metadataType !== match.right.metadataType) {continue;}
-    const module = findFormModuleSnapshot(match.left.qualifiedName, modules);
-    const object = inventory.objects.find((candidate) => candidate.qualifiedName === match.left.qualifiedName && candidate.metadataType === match.left.metadataType);
+    const moduleMatches = modulesById.get(canonicalFormModuleId(match.left.qualifiedName));
+    const module = moduleMatches?.length === 1 ? moduleMatches[0] : undefined;
+    const object = objectsByTypeAndName.get(`${match.left.metadataType}\0${match.left.qualifiedName}`);
     if (!module || !object) {continue;}
     for (const artifact of inventory.artifactsByObjectId.get(object.objectId) ?? []) {
       if (artifact.kind === 'formXml') {result.set(pathKey(artifact.filePath), module.moduleId);}
@@ -234,13 +405,19 @@ export function buildLinkedDesignerAdapterContext(input: {
   readonly leftInventory: ConfigurationInventory;
   readonly packages: readonly (LinkedDesignerPackageRecipe | LinkedDesignerPackageReference)[];
   readonly modules: readonly LinkedFormModuleSnapshot[];
+  readonly lookup?: LinkedDesignerCompareLookup;
 }): NonNullable<AdapterCompareInput['linkedDesignerContext']> {
   const ownerQualifiedName = input.match.right?.qualifiedName ?? input.match.left?.qualifiedName ?? '';
-  const registrations = input.artifactKind === 'metadataXml'
-    ? input.packages
-      .filter((recipe) => recipe.ownerQualifiedName === ownerQualifiedName && !recipe.rootRegistration)
-      .map((recipe) => ({ kind: recipe.kind, name: finalName(recipe.qualifiedName), packageId: recipe.packageId }))
+  const ownerPackages = input.artifactKind === 'metadataXml'
+    ? (input.lookup
+      ? input.lookup.packagesByOwnerQualifiedName.get(ownerQualifiedName) ?? []
+      : input.packages.filter((recipe) => recipe.ownerQualifiedName === ownerQualifiedName && !recipe.rootRegistration))
     : [];
+  const registrations = ownerPackages.map((recipe) => ({
+    kind: recipe.kind,
+    name: finalName(recipe.qualifiedName),
+    packageId: recipe.packageId,
+  }));
   const defaultObjectForms: Array<{
     propertyName: string;
     value: string;
@@ -249,40 +426,83 @@ export function buildLinkedDesignerAdapterContext(input: {
     targetWitnesses?: readonly import('./merge/mergePreview').MergeFileWitness[];
   }> = [];
   if (input.artifactKind === 'metadataXml' && input.match.right) {
-    for (const propertyName of LINKED_FORM_REFERENCE_PROPERTIES) {
-      for (const rawValue of metadataValues(input.rightSnapshot, propertyName, input.match.right)) {
-        const value = rawValue.trim();
-        if (!value) {continue;}
-        const resolution = resolveFormReference(value, ownerQualifiedName, input.leftSnapshot, input.match.left, input.leftInventory, 'left-source');
-        const recipe = input.packages.find((candidate) => candidate.kind === 'Form' && candidate.action === 'copy'
-          && normalizeMetadataName(candidate.qualifiedName) === normalizeMetadataName(resolution.qualifiedName));
-        defaultObjectForms.push({
-          propertyName,
-          value,
-          targetFormComplete: resolution.targetFormComplete,
-          ...(recipe ? { packageId: recipe.packageId } : {}),
-          ...(resolution.targetWitnesses.length ? { targetWitnesses: resolution.targetWitnesses } : {}),
-        });
+    const rightRoot = tryParseXml(input.rightSnapshot);
+    const rightOwner = rightRoot ? metadataOwner(rightRoot, input.match.right) : undefined;
+    const rightProperties = rightOwner ? directXmlChild(rightOwner, 'Properties') : undefined;
+    if (rightProperties) {
+      let leftParsed = false;
+      let leftNestedFormNames: Set<string> | undefined;
+      const getLeftNestedFormNames = (): Set<string> => {
+        if (!leftParsed) {
+          leftParsed = true;
+          const leftRoot = input.match.left ? tryParseXml(input.leftSnapshot) : undefined;
+          const leftOwner = leftRoot && input.match.left ? metadataOwner(leftRoot, input.match.left) : undefined;
+          const leftChildObjects = leftOwner ? directXmlChild(leftOwner, 'ChildObjects') : undefined;
+          leftNestedFormNames = new Set(
+            leftChildObjects
+              ? directXmlChildren(leftChildObjects, 'Form').map((element) => normalizeMetadataName(textContent(element).trim()))
+              : [],
+          );
+        }
+        return leftNestedFormNames!;
+      };
+      for (const propertyName of LINKED_FORM_REFERENCE_PROPERTIES) {
+        for (const element of directXmlChildren(rightProperties, propertyName)) {
+          const value = textContent(element).trim();
+          if (!value) {continue;}
+          const resolution = resolveFormReference(
+            value,
+            ownerQualifiedName,
+            getLeftNestedFormNames,
+            input.leftInventory,
+            'left-source',
+            input.lookup,
+          );
+          const normalizedResolution = normalizeMetadataName(resolution.qualifiedName);
+          const recipe = input.lookup
+            ? input.lookup.copyFormPackagesByNormalizedName.get(normalizedResolution)
+            : input.packages.find((candidate) => candidate.kind === 'Form' && candidate.action === 'copy'
+              && normalizeMetadataName(candidate.qualifiedName) === normalizedResolution);
+          defaultObjectForms.push({
+            propertyName,
+            value,
+            targetFormComplete: resolution.targetFormComplete,
+            ...(recipe ? { packageId: recipe.packageId } : {}),
+            ...(resolution.targetWitnesses.length ? { targetWitnesses: resolution.targetWitnesses } : {}),
+          });
+        }
       }
     }
   }
 
   let formEventHandlers: Array<{ name: string; targetHasHandler: boolean; incomingRoutineNodeId?: string; targetWitnesses?: readonly import('./merge/mergePreview').MergeFileWitness[] }> = [];
   if (input.artifactKind === 'formXml' && input.match.right) {
-    const module = findFormModuleSnapshot(input.formQualifiedName ?? input.match.right.qualifiedName, input.modules);
-    if (module && (module.targetContent !== undefined || module.targetMissing === true)) {
-      const incoming = module.sourceContent === undefined ? undefined : parseBslRoutines(module.sourceContent);
-      const target = parseBslRoutines(module.targetContent ?? '');
+    const module = findFormModuleSnapshot(input.formQualifiedName ?? input.match.right.qualifiedName, input.modules, input.lookup);
+    if (module && (module.targetRoutineCounts !== undefined || module.targetContent !== undefined || module.targetMissing === true)) {
+      let sourceCounts = module.sourceRoutineCounts;
+      let sourceHasParseError = module.sourceHasParseError ?? false;
+      if (sourceCounts === undefined && module.sourceContent !== undefined) {
+        const incoming = parseBslRoutines(module.sourceContent);
+        sourceCounts = countRoutinesByNormalizedName(incoming.routines);
+        sourceHasParseError = incoming.diagnostics.some((item) => item.severity === 'error');
+      }
+      let targetCounts = module.targetRoutineCounts;
+      let targetHasParseError = module.targetHasParseError ?? false;
+      if (targetCounts === undefined) {
+        const target = parseBslRoutines(module.targetContent ?? '');
+        targetCounts = countRoutinesByNormalizedName(target.routines);
+        targetHasParseError = target.diagnostics.some((item) => item.severity === 'error');
+      }
       const names = [...new Set(xmlEventHandlers(input.rightSnapshot))];
       formEventHandlers = names.map((name) => {
         const normalized = name.trim().toLocaleLowerCase('en-US');
-        const sourceMatches = incoming?.routines.filter((routine) => routine.normalizedName === normalized) ?? [];
-        const targetMatches = target.routines.filter((routine) => routine.normalizedName === normalized);
-        const candidateId = sourceMatches.length === 1 && !incoming?.diagnostics.some((item) => item.severity === 'error')
+        const sourceMatchCount = sourceCounts?.get(normalized) ?? 0;
+        const targetMatchCount = targetCounts?.get(normalized) ?? 0;
+        const candidateId = sourceMatchCount === 1 && !sourceHasParseError
           ? module.routineCandidateIds.get(normalized) : undefined;
         return {
           name,
-          targetHasHandler: module.targetMissing !== true && !target.diagnostics.some((item) => item.severity === 'error') && targetMatches.length === 1,
+          targetHasHandler: module.targetMissing !== true && !targetHasParseError && targetMatchCount === 1,
           ...(candidateId ? { incomingRoutineNodeId: candidateId } : {}),
           ...(module.targetHash && module.targetMissing !== true ? { targetWitnesses: [{
             sourceId: 'left-source',
@@ -350,8 +570,12 @@ export function formXmlReferencesHandler(xml: string, handlerName: string): bool
 export function findFormModuleSnapshot(
   qualifiedName: string,
   modules: readonly LinkedFormModuleSnapshot[],
+  lookup?: LinkedDesignerCompareLookup,
 ): LinkedFormModuleSnapshot | undefined {
-  const matches = modules.filter((module) => module.moduleId === canonicalFormModuleId(qualifiedName));
+  const targetModuleId = canonicalFormModuleId(qualifiedName);
+  const matches = lookup
+    ? lookup.modulesById.get(targetModuleId) ?? []
+    : modules.filter((module) => module.moduleId === targetModuleId);
   return matches.length === 1 ? matches[0] : undefined;
 }
 
@@ -367,26 +591,26 @@ function groupModulesById(modules: readonly BslModuleIndexEntry[]): Map<string, 
 }
 
 function targetHasCompleteNestedForm(
-  ownerXml: string,
+  getLeftNestedFormNames: () => ReadonlySet<string>,
   ownerQualifiedName: string,
   formName: string,
-  expectedOwner: MetadataObjectMatch['left'],
   inventory: ConfigurationInventory,
   sourceId: string,
+  lookup?: LinkedDesignerCompareLookup,
 ): { targetFormComplete: boolean; targetWitnesses: import('./merge/mergePreview').MergeFileWitness[] } {
-  if (!expectedOwner || !nestedRegistrationValues(ownerXml, 'Form', expectedOwner).some((name) => normalizeMetadataName(name) === normalizeMetadataName(formName))) {
+  if (!getLeftNestedFormNames().has(normalizeMetadataName(formName))) {
     return { targetFormComplete: false, targetWitnesses: [] };
   }
-  return completeFormIdentity(`${ownerQualifiedName}.Form.${formName}`, inventory, sourceId);
+  return completeFormIdentity(`${ownerQualifiedName}.Form.${formName}`, inventory, sourceId, lookup);
 }
 
 function resolveFormReference(
   reference: string,
   ownerQualifiedName: string,
-  ownerXml: string,
-  expectedOwner: MetadataObjectMatch['left'],
+  getLeftNestedFormNames: () => ReadonlySet<string>,
   inventory: ConfigurationInventory,
   sourceId: string,
+  lookup?: LinkedDesignerCompareLookup,
 ): { qualifiedName: string; targetFormComplete: boolean; targetWitnesses: import('./merge/mergePreview').MergeFileWitness[] } {
   const value = reference.trim().normalize('NFC');
   const nestedPrefix = `${ownerQualifiedName}.Form.`;
@@ -396,10 +620,10 @@ function resolveFormReference(
   if (normalizedName.startsWith(normalizedPrefix)) {
     const nestedName = qualifiedName.slice(nestedPrefix.length);
     if (!nestedName || nestedName.includes('.')) {return { qualifiedName, targetFormComplete: false, targetWitnesses: [] };}
-    const result = targetHasCompleteNestedForm(ownerXml, ownerQualifiedName, nestedName, expectedOwner, inventory, sourceId);
+    const result = targetHasCompleteNestedForm(getLeftNestedFormNames, ownerQualifiedName, nestedName, inventory, sourceId, lookup);
     return { qualifiedName, ...result };
   }
-  const result = completeFormIdentity(qualifiedName, inventory, sourceId);
+  const result = completeFormIdentity(qualifiedName, inventory, sourceId, lookup);
   return { qualifiedName, ...result };
 }
 
@@ -407,10 +631,14 @@ function completeFormIdentity(
   qualifiedName: string,
   inventory: ConfigurationInventory,
   sourceId: string,
+  lookup?: LinkedDesignerCompareLookup,
 ): { targetFormComplete: boolean; targetWitnesses: import('./merge/mergePreview').MergeFileWitness[] } {
-  const objects = inventory.objects.filter((object) =>
-    (object.metadataType === 'Form' || object.metadataType === 'CommonForm')
-    && normalizeMetadataName(object.qualifiedName) === normalizeMetadataName(qualifiedName));
+  const normalizedTarget = normalizeMetadataName(qualifiedName);
+  const objects = lookup
+    ? lookup.leftFormsByNormalizedName.get(normalizedTarget) ?? []
+    : inventory.objects.filter((object) =>
+      (object.metadataType === 'Form' || object.metadataType === 'CommonForm')
+      && normalizeMetadataName(object.qualifiedName) === normalizedTarget);
   if (objects.length !== 1) {return { targetFormComplete: false, targetWitnesses: [] };}
   const object = objects[0]!;
   const artifacts = inventory.artifactsByObjectId.get(object.objectId) ?? [];
@@ -430,20 +658,6 @@ function completeFormIdentity(
       kind: 'file' as const,
     })),
   };
-}
-
-function metadataValues(xml: string, childName: string, expectedOwner: MetadataObjectMatch['right']): string[] {
-  const root = tryParseXml(xml);
-  const owner = root && expectedOwner && metadataOwner(root, expectedOwner);
-  const properties = owner && directXmlChild(owner, 'Properties');
-  return properties ? directXmlChildren(properties, childName).map((element) => textContent(element)) : [];
-}
-
-function nestedRegistrationValues(xml: string, kind: 'Form' | 'Template' | 'Command', expectedOwner: MetadataObjectMatch['left']): string[] {
-  const root = tryParseXml(xml);
-  const owner = root && metadataOwner(root, expectedOwner);
-  const childObjects = owner && directXmlChild(owner, 'ChildObjects');
-  return childObjects ? directXmlChildren(childObjects, kind).map((element) => textContent(element).trim()) : [];
 }
 
 function xmlEventHandlers(xml: string): string[] {

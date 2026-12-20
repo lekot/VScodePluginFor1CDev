@@ -143,6 +143,12 @@ export interface LinkedFormModuleSnapshot {
   readonly sourceHash?: string;
   readonly targetContent?: string;
   readonly sourceContent?: string;
+  readonly hasTargetSnapshot?: boolean;
+  readonly targetRoutineNames?: ReadonlySet<string>;
+  readonly targetRoutineCounts?: ReadonlyMap<string, number>;
+  readonly sourceRoutineCounts?: ReadonlyMap<string, number>;
+  readonly targetHasParseError?: boolean;
+  readonly sourceHasParseError?: boolean;
   readonly targetMissing?: true;
   /** Complete means every routine was indexed; legacy event-only snapshots stay partial. */
   readonly bslRoutineAnalysis?: 'partial' | 'complete';

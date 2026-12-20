@@ -2,8 +2,47 @@ import { createHash } from 'crypto';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 
-import type { AdapterCompareInput, ArtifactUnit, XmlPatchPayload } from '../mergeAdapter';
+import type { AdapterCompareInput, ArtifactUnit, ConfigurationInventory, MetadataObjectUnit, XmlPatchPayload } from '../mergeAdapter';
 import type { SemanticXmlKind } from './semanticXmlValidator';
+
+const registeredKeysCache = new WeakMap<readonly string[], { length: number; keys: ReadonlySet<string> }>();
+const inventoryObjectsByKeyCache = new WeakMap<ConfigurationInventory, { length: number; map: ReadonlyMap<string, readonly MetadataObjectUnit[]> }>();
+
+export function getNormalizedMetadataReferenceSet(availableMetadataReferences: readonly string[]): ReadonlySet<string> {
+  const cached = registeredKeysCache.get(availableMetadataReferences);
+  if (cached && cached.length === availableMetadataReferences.length) {
+    return cached.keys;
+  }
+  const keys = new Set<string>();
+  for (const name of availableMetadataReferences) {
+    keys.add(normalizeRefKey(name));
+  }
+  registeredKeysCache.set(availableMetadataReferences, { length: availableMetadataReferences.length, keys });
+  return keys;
+}
+
+function getInventoryObjectsByKey(inventory: ConfigurationInventory): ReadonlyMap<string, readonly MetadataObjectUnit[]> {
+  const cached = inventoryObjectsByKeyCache.get(inventory);
+  if (cached && cached.length === inventory.objects.length) {
+    return cached.map;
+  }
+  const map = new Map<string, MetadataObjectUnit[]>();
+  for (const object of inventory.objects) {
+    const key = normalizeRefKey(object.qualifiedName);
+    let list = map.get(key);
+    if (!list) {
+      list = [];
+      map.set(key, list);
+    }
+    list.push(object);
+  }
+  inventoryObjectsByKeyCache.set(inventory, { length: inventory.objects.length, map });
+  return map;
+}
+
+function normalizeRefKey(value: string): string {
+  return value.trim().normalize('NFC').toLocaleLowerCase('en-US');
+}
 
 export function buildXmlSourceWitnesses(
   input: AdapterCompareInput,
@@ -26,25 +65,32 @@ export function buildXmlSourceWitnesses(
     add(witness);
   }
 
-  const referenced = new Set(referencedMetadataNames.map((name) => name.trim().normalize('NFC').toLocaleLowerCase('en-US')));
+  const referenced = new Set(referencedMetadataNames.map(normalizeRefKey));
   for (const dependency of input.semanticMetadataReferenceWitnesses ?? []) {
-    const key = dependency.qualifiedName.trim().normalize('NFC').toLocaleLowerCase('en-US');
+    const key = normalizeRefKey(dependency.qualifiedName);
     if (referenced.has(key)) {
       add(dependency.witness);
     }
   }
-  if (kind === 'metadataXml' || kind === 'formXml' || kind === 'roleRightsXml') {
+  if (referenced.size > 0 && (kind === 'metadataXml' || kind === 'formXml' || kind === 'roleRightsXml')) {
     const availableMetadataReferences = input.semanticValidationContext?.availableMetadataReferences;
-    const registered = availableMetadataReferences && new Set(availableMetadataReferences.map((name) =>
-      name.trim().normalize('NFC').toLocaleLowerCase('en-US')
-    ));
-    for (const object of input.leftInventory.objects) {
-      const referenceKey = object.qualifiedName.trim().normalize('NFC').toLocaleLowerCase('en-US');
-      if (referenced.has(referenceKey) && registered?.has(referenceKey)) {
-        const artifact = (input.leftInventory.artifactsByObjectId.get(object.objectId) ?? [])
-          .find((candidate) => candidate.kind === 'metadataXml' && samePath(candidate.filePath, object.descriptorPath));
-        const witness = artifact ? artifactWitness(input, artifact) : undefined;
-        add(witness);
+    if (availableMetadataReferences && availableMetadataReferences.length > 0) {
+      const registered = getNormalizedMetadataReferenceSet(availableMetadataReferences);
+      const objectsByKey = getInventoryObjectsByKey(input.leftInventory);
+      for (const referenceKey of referenced) {
+        if (!registered.has(referenceKey)) {
+          continue;
+        }
+        const objects = objectsByKey.get(referenceKey);
+        if (!objects) {
+          continue;
+        }
+        for (const object of objects) {
+          const artifact = (input.leftInventory.artifactsByObjectId.get(object.objectId) ?? [])
+            .find((candidate) => candidate.kind === 'metadataXml' && samePath(candidate.filePath, object.descriptorPath));
+          const witness = artifact ? artifactWitness(input, artifact) : undefined;
+          add(witness);
+        }
       }
     }
   }

@@ -584,6 +584,46 @@ suite('BSL inventory collection', () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  test('returns UTF-8 textHashes for every read file even when source text is not retained', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bsl-inventory-text-hashes-'));
+    try {
+      const firstPath = await createBslFile(root, 'Catalogs/First/Ext/ObjectModule.bsl');
+      const secondPath = await createBslFile(root, 'Catalogs/Second/Ext/ObjectModule.bsl');
+      const firstText = '\uFEFFProcedure First()\r\nEndProcedure\r\n';
+      const secondText = 'Procedure Second()\nEndProcedure\n';
+      await fs.writeFile(firstPath, firstText, 'utf8');
+      await fs.writeFile(secondPath, secondText, 'utf8');
+
+      const resolution = await resolveBslInventoryIdentities({
+        sourceId: 'left-source',
+        side: 'left',
+        configRoot: root,
+        filePaths: [firstPath, secondPath],
+      });
+      const collection = await collectBslInventorySources({
+        resolution,
+        retainedPaths: new Set(),
+        analysisPaths: new Set(),
+        concurrency: 2,
+        readFileBytes: (filePath) => fs.readFile(filePath),
+      });
+
+      assert.strictEqual(collection.sources.size, 0);
+      const textHashes = (collection as { textHashes?: ReadonlyMap<string, string> }).textHashes;
+      assert.ok(textHashes, 'collectBslInventorySources must return textHashes');
+      assert.strictEqual(
+        textHashes.get(firstPath),
+        createHash('sha256').update(Buffer.from(firstText, 'utf8')).digest('hex'),
+      );
+      assert.strictEqual(
+        textHashes.get(secondPath),
+        createHash('sha256').update(Buffer.from(secondText, 'utf8')).digest('hex'),
+      );
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 async function createBslFile(root: string, relativePath: string): Promise<string> {

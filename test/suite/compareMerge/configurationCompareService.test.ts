@@ -877,7 +877,11 @@ suite('ConfigurationCompareService', () => {
         },
       });
 
-      assert.strictEqual(bslReads, 12);
+      assert.strictEqual(
+        bslReads,
+        18,
+        '2-pass bounded streaming performs 12 hash-pass reads plus 6 single-side reads for identical pairs',
+      );
       assert.ok(peakReads <= 2, `Expected no more than 2 concurrent reads, got ${peakReads}`);
     } finally {
       await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
@@ -1953,16 +1957,25 @@ suite('ConfigurationCompareService', () => {
       });
       workspace = result.workspace;
 
-      assert.strictEqual(indexedModules.length, 4, 'each side of both paired modules must go through the routine parser');
-      for (const item of moduleSources) {
-        const pairCalls = indexedModules.filter((entry) => entry.filePath.includes(path.join('Catalogs', item.objectName)));
-        assert.strictEqual(pairCalls.length, 2, `${item.objectName}: both paired sides should be parsed`);
-        assert.deepStrictEqual(new Set(pairCalls.map((entry) => entry.side)), new Set(['left', 'right']));
-        assert.ok(pairCalls.every((entry) => entry.source.length > 0), `${item.objectName}: parsed source should be captured`);
-      }
-      assert.ok(indexedModules.some((entry) => entry.filePath.includes(path.join('Catalogs', 'Identical')) && entry.source === identicalSource));
-      assert.ok(indexedModules.some((entry) => entry.filePath.includes(path.join('Catalogs', 'Changed')) && entry.source === changedLeftSource));
-      assert.ok(indexedModules.some((entry) => entry.filePath.includes(path.join('Catalogs', 'Changed')) && entry.source === changedRightSource));
+      assert.strictEqual(
+        indexedModules.length,
+        3,
+        'byte-identical clean pairs parse once while changed pairs parse both sides',
+      );
+      const identicalCalls = indexedModules.filter((entry) => entry.filePath.includes(path.join('Catalogs', 'Identical')));
+      assert.strictEqual(identicalCalls.length, 1, 'Identical: clean byte-identical pair should parse once');
+      assert.strictEqual(identicalCalls[0]?.side, 'left');
+      assert.strictEqual(identicalCalls[0]?.source, identicalSource);
+      assert.strictEqual(
+        requireNode(result.projection.root, 'bsl:routine:Catalog.Identical.Object:shared').status,
+        'equal',
+      );
+      const changedCalls = indexedModules.filter((entry) => entry.filePath.includes(path.join('Catalogs', 'Changed')));
+      assert.strictEqual(changedCalls.length, 2, 'Changed: both paired sides should be parsed');
+      assert.deepStrictEqual(new Set(changedCalls.map((entry) => entry.side)), new Set(['left', 'right']));
+      assert.ok(changedCalls.every((entry) => entry.source.length > 0), 'Changed: parsed source should be captured');
+      assert.ok(changedCalls.some((entry) => entry.source === changedLeftSource));
+      assert.ok(changedCalls.some((entry) => entry.source === changedRightSource));
     } finally {
       bslModuleIndexerRuntime.indexBslModuleSource = originalIndexer;
       workspace?.dispose();
@@ -3967,6 +3980,76 @@ suite('ConfigurationCompareService', () => {
           await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
         }
       }
+    }
+  });
+
+  test('streams paired BSL modules in batches without retaining paired sources in collectBslInventorySources', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-compare-bsl-stream-'));
+    const leftRoot = path.join(tempRoot, 'left');
+    const rightRoot = path.join(tempRoot, 'right');
+    const originalCollect = bslInventoryCollectionRuntime.collectBslInventorySources;
+    const retainedBySide = new Map<string, string[]>();
+    const analysisBySide = new Map<string, string[]>();
+    let workspace: Awaited<ReturnType<typeof buildConfigurationCompare>>['workspace'] | undefined;
+
+    bslInventoryCollectionRuntime.collectBslInventorySources = async (input) => {
+      const side = input.resolution.files[0]?.identity?.side ?? 'unknown';
+      retainedBySide.set(side, [...input.retainedPaths]);
+      analysisBySide.set(side, [...(input.analysisPaths ?? [])]);
+      return originalCollect(input);
+    };
+
+    try {
+      await writeCatalog(leftRoot, 'Same', 'catalog-same');
+      await writeCatalog(rightRoot, 'Same', 'catalog-same');
+      await writeCatalog(leftRoot, 'Changed', 'catalog-changed');
+      await writeCatalog(rightRoot, 'Changed', 'catalog-changed');
+      await writeCatalog(leftRoot, 'Dup', 'catalog-dup');
+      await writeCatalog(rightRoot, 'Dup', 'catalog-dup');
+
+      const sameSource = logicalBaseRoutine();
+      await writeFile(path.join(leftRoot, 'Catalogs', 'Same', 'Ext', 'ObjectModule.bsl'), sameSource);
+      await writeFile(path.join(rightRoot, 'Catalogs', 'Same', 'Ext', 'ObjectModule.bsl'), sameSource);
+
+      await writeFile(path.join(leftRoot, 'Catalogs', 'Changed', 'Ext', 'ObjectModule.bsl'), logicalBaseRoutine());
+      await writeFile(path.join(rightRoot, 'Catalogs', 'Changed', 'Ext', 'ObjectModule.bsl'), logicalIncomingRoutine());
+
+      const dupSource = duplicateRoutineSource();
+      await writeFile(path.join(leftRoot, 'Catalogs', 'Dup', 'Ext', 'ObjectModule.bsl'), dupSource);
+      await writeFile(path.join(rightRoot, 'Catalogs', 'Dup', 'Ext', 'ObjectModule.bsl'), dupSource);
+
+      const result = await buildConfigurationCompare({
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: path.join(tempRoot, 'backups'),
+        createdAt: new Date('2026-12-20T12:00:00.000Z'),
+      });
+      workspace = result.workspace;
+
+      assert.deepStrictEqual(retainedBySide.get('left'), [], 'left paired BSL modules must not be retained during Pass 1');
+      assert.deepStrictEqual(analysisBySide.get('left'), [], 'left paired BSL modules must not be parsed during Pass 1');
+      assert.deepStrictEqual(retainedBySide.get('right'), [], 'right paired BSL modules must not be retained during Pass 1');
+      assert.deepStrictEqual(analysisBySide.get('right'), [], 'right paired BSL modules must not be parsed during Pass 1');
+
+      assert.ok(workspace.listMergeableNodeIds().includes('bsl:routine:Catalog.Changed.Object:run'));
+      const duplicateDiagnostics = collectNodes(
+        result.projection.root,
+        (node) => node.kind === 'diagnostic' && node.label === 'BSL_MODULE_DUPLICATE_ROUTINE',
+      );
+      assert.strictEqual(duplicateDiagnostics.length, 2, 'identical paired modules with parse/duplicate diagnostics must still emit both sides');
+      const bslComparisonNodeIds = workspace.listBslModuleComparisonNodeIds();
+      assert.ok(bslComparisonNodeIds.includes('bsl:module:Catalog.Changed.Object'));
+      assert.ok(bslComparisonNodeIds.includes('bsl:module:Catalog.Dup.Object'));
+      const changedComparison = await workspace.resolveBslModuleComparison('bsl:module:Catalog.Changed.Object');
+      assert.strictEqual(changedComparison.ok, true);
+      const sameComparison = await workspace.resolveBslModuleComparison('bsl:module:Catalog.Same.Object');
+      if (bslComparisonNodeIds.includes('bsl:module:Catalog.Same.Object')) {
+        assert.strictEqual(sameComparison.ok, true);
+      }
+    } finally {
+      bslInventoryCollectionRuntime.collectBslInventorySources = originalCollect;
+      workspace?.dispose();
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
   });

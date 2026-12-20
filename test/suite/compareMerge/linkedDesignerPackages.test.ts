@@ -6,8 +6,17 @@ import * as path from 'path';
 
 import { buildConfigurationCompare } from '../../../src/compareMerge/configurationCompareService';
 import type { CompareTreeNode } from '../../../src/compareMerge/compareTreeTypes';
+import {
+  buildLinkedDesignerAdapterContext,
+  buildLinkedModuleSnapshots,
+  createLinkedDesignerCompareLookup,
+} from '../../../src/compareMerge/linkedDesignerContext';
+import { buildXmlSourceWitnesses } from '../../../src/compareMerge/adapters/semanticXml/semanticXmlSourceWitnesses';
+import { validateSemanticXmlMerge } from '../../../src/compareMerge/adapters/semanticXml/semanticXmlValidator';
+import { captureLinkedTemplateTypeTransitions } from '../../../src/compareMerge/linkedDesignerTemplateTransitions';
+import { CompareSession } from '../../../src/compareMerge/domain/compareSession';
 import { parseLinkedFormReferenceOwnerState } from '../../../src/compareMerge/linkedDesignerValidation';
-import type { LinkedFormReferenceOwnerReference } from '../../../src/compareMerge/linkedDesignerTypes';
+import type { LinkedFormModuleSnapshot, LinkedFormReferenceOwnerReference } from '../../../src/compareMerge/linkedDesignerTypes';
 import { elementChildren, parseXmlDocument, textContent } from '../../../src/compareMerge/xml/xmlDom';
 import { buildConfigurationInventory } from '../../../src/compareMerge/inventory/configurationInventory';
 import { indexMetadataFolder } from '../../../src/compareMerge/metadata/metadataIndexer';
@@ -252,7 +261,7 @@ suite('Linked Designer packages', () => {
         configurationId: runtime.configurationId,
       });
 
-      assert.strictEqual(ownerReads, 1, 'compare should use the hydrated descriptor hash instead of rereading owner XML text');
+      assert.strictEqual(ownerReads, 0, 'compare should use the single-pass descriptor hash without rereading owner XML text during detecting or compare');
       const readsAfterCompare = ownerReads;
       const routineId = 'bsl:routine:Catalog.Products.Object:added';
       assert.ok(result.workspace.listMergeableNodeIds().includes(routineId));
@@ -1479,6 +1488,668 @@ suite('Linked Designer packages', () => {
       assert.strictEqual(index.packageReferences.length, 0, 'invalid raw hash and missing required sidecar must both fail closed');
       assert.ok(index.diagnostics.length >= 2, JSON.stringify(index.diagnostics));
     } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('builds compact linked module snapshots without retaining full BSL source texts', () => {
+    const leftRoot = path.join(os.tmpdir(), 'compact-linked-left');
+    const rightRoot = path.join(os.tmpdir(), 'compact-linked-right');
+    const formFileLeft = path.join(leftRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form', 'Module.bsl');
+    const formFileRight = path.join(rightRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form', 'Module.bsl');
+    const objFileLeft = path.join(leftRoot, 'Catalogs', 'Products', 'Ext', 'ObjectModule.bsl');
+    const objFileRight = path.join(rightRoot, 'Catalogs', 'Products', 'Ext', 'ObjectModule.bsl');
+    const leftFormText = 'Procedure ExistingHandler()\nEndProcedure\n';
+    const rightFormText = 'Procedure ExistingHandler()\nEndProcedure\nProcedure NewHandler()\nEndProcedure\n';
+    const objText = 'Procedure Run()\nEndProcedure\n';
+
+    const leftFormModule = bslModuleIndexerRuntime.indexBslModuleSource({
+      identity: {
+        sourceId: 'left-source',
+        side: 'left',
+        filePath: formFileLeft,
+        configRoot: leftRoot,
+        metadataType: 'Catalog',
+        objectName: 'Products',
+        formName: 'Main',
+        moduleKind: 'Form',
+        moduleId: 'Catalog.Products.Form.Main.FormModule',
+        displayName: 'Products.Main',
+      },
+      source: leftFormText,
+    });
+    const rightFormModule = bslModuleIndexerRuntime.indexBslModuleSource({
+      identity: {
+        sourceId: 'right-source',
+        side: 'right',
+        filePath: formFileRight,
+        configRoot: rightRoot,
+        metadataType: 'Catalog',
+        objectName: 'Products',
+        formName: 'Main',
+        moduleKind: 'Form',
+        moduleId: 'Catalog.Products.Form.Main.FormModule',
+        displayName: 'Products.Main',
+      },
+      source: rightFormText,
+    });
+    const leftObjModule = bslModuleIndexerRuntime.indexBslModuleSource({
+      identity: {
+        sourceId: 'left-source',
+        side: 'left',
+        filePath: objFileLeft,
+        configRoot: leftRoot,
+        metadataType: 'Catalog',
+        objectName: 'Products',
+        moduleKind: 'Object',
+        moduleId: 'Catalog.Products.Object',
+        displayName: 'Products',
+      },
+      source: objText,
+    });
+    const rightObjModule = bslModuleIndexerRuntime.indexBslModuleSource({
+      identity: {
+        sourceId: 'right-source',
+        side: 'right',
+        filePath: objFileRight,
+        configRoot: rightRoot,
+        metadataType: 'Catalog',
+        objectName: 'Products',
+        moduleKind: 'Object',
+        moduleId: 'Catalog.Products.Object',
+        displayName: 'Products',
+      },
+      source: objText,
+    });
+
+    const emptyInventory = {
+      rootPath: leftRoot,
+      objects: [],
+      artifactsByObjectId: new Map(),
+      objectsByDescriptorPath: new Map(),
+    };
+    const rightInventory = {
+      rootPath: rightRoot,
+      objects: [],
+      artifactsByObjectId: new Map(),
+      objectsByDescriptorPath: new Map(),
+    };
+    const candidateFactories = new Map([
+      ['bsl:routine:Catalog.Products.Form.Main.FormModule:newhandler', async () => ({ ok: false as const, diagnostics: [] })],
+      ['bsl:routine:Catalog.Products.Object:run', async () => ({ ok: false as const, diagnostics: [] })],
+    ]);
+
+    const snapshots = buildLinkedModuleSnapshots({
+      leftModules: [leftFormModule, leftObjModule],
+      rightModules: [rightFormModule, rightObjModule],
+      leftSources: new Map([[formFileLeft, leftFormText], [objFileLeft, objText]]),
+      rightSources: new Map([[formFileRight, rightFormText], [objFileRight, objText]]),
+      leftRootPath: leftRoot,
+      rightRootPath: rightRoot,
+      leftInventory: emptyInventory,
+      rightInventory,
+      routineCandidateFactories: candidateFactories,
+    });
+
+    const formSnapshot = snapshots.find((item) => item.moduleId === 'Catalog.Products.Form.Main.FormModule') as LinkedFormModuleSnapshot & {
+      hasTargetSnapshot?: boolean;
+      targetRoutineNames?: ReadonlySet<string>;
+      targetRoutineCounts?: ReadonlyMap<string, number>;
+      sourceRoutineCounts?: ReadonlyMap<string, number>;
+      targetHasParseError?: boolean;
+      sourceHasParseError?: boolean;
+    };
+    const objSnapshot = snapshots.find((item) => item.moduleId === 'Catalog.Products.Object') as LinkedFormModuleSnapshot & {
+      hasTargetSnapshot?: boolean;
+      targetRoutineNames?: ReadonlySet<string>;
+    };
+
+    assert.ok(formSnapshot);
+    assert.strictEqual(formSnapshot.targetContent, undefined, 'compact snapshot must not retain targetContent');
+    assert.strictEqual(formSnapshot.sourceContent, undefined, 'compact snapshot must not retain sourceContent');
+    assert.strictEqual(formSnapshot.hasTargetSnapshot, true);
+    assert.strictEqual(formSnapshot.routineCandidateIds.get('newhandler'), 'bsl:routine:Catalog.Products.Form.Main.FormModule:newhandler');
+    assert.deepStrictEqual([...(formSnapshot.targetRoutineNames ?? [])], ['existinghandler']);
+    assert.strictEqual(formSnapshot.targetRoutineCounts?.get('existinghandler'), 1);
+    assert.strictEqual(formSnapshot.sourceRoutineCounts?.get('newhandler'), 1);
+    assert.strictEqual(formSnapshot.targetHasParseError, false);
+    assert.strictEqual(formSnapshot.sourceHasParseError, false);
+
+    assert.ok(objSnapshot);
+    assert.strictEqual(objSnapshot.targetContent, undefined);
+    assert.strictEqual(objSnapshot.sourceContent, undefined);
+    assert.strictEqual(objSnapshot.hasTargetSnapshot, true);
+    assert.strictEqual(objSnapshot.targetRoutineNames, undefined, 'non-Form modules do not need routine name sets');
+
+    const adapterContext = buildLinkedDesignerAdapterContext({
+      match: {
+        left: {
+          objectId: 'left-form',
+          metadataType: 'Form',
+          qualifiedName: 'Catalog.Products.Form.Main',
+          descriptorPath: path.join(leftRoot, 'Catalogs', 'Products', 'Forms', 'Main.xml'),
+          containerPath: path.join(leftRoot, 'Catalogs', 'Products', 'Forms', 'Main'),
+        },
+        right: {
+          objectId: 'right-form',
+          metadataType: 'Form',
+          qualifiedName: 'Catalog.Products.Form.Main',
+          descriptorPath: path.join(rightRoot, 'Catalogs', 'Products', 'Forms', 'Main.xml'),
+          containerPath: path.join(rightRoot, 'Catalogs', 'Products', 'Forms', 'Main'),
+        },
+      },
+      artifactKind: 'formXml',
+      formQualifiedName: 'Catalog.Products.Form.Main',
+      leftSnapshot: formXml('ExistingHandler'),
+      rightSnapshot: formXml('NewHandler'),
+      leftInventory: emptyInventory,
+      packages: [],
+      modules: [formSnapshot],
+    });
+    assert.strictEqual(adapterContext.formEventHandlers.length, 1);
+    assert.strictEqual(adapterContext.formEventHandlers[0]?.name, 'NewHandler');
+    assert.strictEqual(adapterContext.formEventHandlers[0]?.targetHasHandler, false);
+    assert.strictEqual(
+      adapterContext.formEventHandlers[0]?.incomingRoutineNodeId,
+      'bsl:routine:Catalog.Products.Form.Main.FormModule:newhandler',
+    );
+  });
+
+  test('createLinkedDesignerCompareLookup matches unindexed buildLinkedDesignerAdapterContext output across forms, packages, and ambiguous modules', () => {
+    const leftRoot = path.join(os.tmpdir(), 'lookup-parity-left');
+    const rightRoot = path.join(os.tmpdir(), 'lookup-parity-right');
+    const catalogDescriptorLeft = path.join(leftRoot, 'Catalogs', 'Products.xml');
+    const catalogDescriptorRight = path.join(rightRoot, 'Catalogs', 'Products.xml');
+    const formDescriptorLeft = path.join(leftRoot, 'Catalogs', 'Products', 'Forms', 'Main.xml');
+    const formXmlLeft = path.join(leftRoot, 'Catalogs', 'Products', 'Forms', 'Main', 'Ext', 'Form.xml');
+    const commonFormDescriptorLeft = path.join(leftRoot, 'CommonForms', 'SharedForm.xml');
+    const commonFormXmlLeft = path.join(leftRoot, 'CommonForms', 'SharedForm', 'Ext', 'Form.xml');
+
+    const leftObjects = [
+      {
+        objectId: 'cat-products',
+        metadataType: 'Catalog',
+        qualifiedName: 'Catalog.Products',
+        uuid: '11111111-1111-4111-8111-111111111111',
+        descriptorPath: catalogDescriptorLeft,
+        containerPath: path.join(leftRoot, 'Catalogs', 'Products'),
+      },
+      {
+        objectId: 'form-main',
+        metadataType: 'Form',
+        qualifiedName: 'Catalog.Products.Form.Main',
+        uuid: '22222222-2222-4222-8222-222222222222',
+        descriptorPath: formDescriptorLeft,
+        containerPath: path.join(leftRoot, 'Catalogs', 'Products', 'Forms', 'Main'),
+      },
+      {
+        objectId: 'common-form-shared',
+        metadataType: 'CommonForm',
+        qualifiedName: 'CommonForm.SharedForm',
+        uuid: '33333333-3333-4333-8333-333333333333',
+        descriptorPath: commonFormDescriptorLeft,
+        containerPath: path.join(leftRoot, 'CommonForms', 'SharedForm'),
+      },
+    ];
+    const leftInventory = {
+      rootPath: leftRoot,
+      objects: leftObjects,
+      objectsByDescriptorPath: new Map(leftObjects.map((object) => [object.descriptorPath.toLowerCase(), object])),
+      artifactsByObjectId: new Map([
+        ['form-main', [
+          {
+            artifactId: 'form-main-desc',
+            ownerObjectId: 'form-main',
+            kind: 'metadataXml' as const,
+            relativePath: 'Catalogs/Products/Forms/Main.xml',
+            filePath: formDescriptorLeft,
+            contentHash: `sha256:${'a'.repeat(64)}`,
+            mergeMode: 'xmlPatch' as const,
+          },
+          {
+            artifactId: 'form-main-xml',
+            ownerObjectId: 'form-main',
+            kind: 'formXml' as const,
+            relativePath: 'Catalogs/Products/Forms/Main/Ext/Form.xml',
+            filePath: formXmlLeft,
+            contentHash: `sha256:${'b'.repeat(64)}`,
+            mergeMode: 'xmlPatch' as const,
+          },
+        ]],
+        ['common-form-shared', [
+          {
+            artifactId: 'common-form-desc',
+            ownerObjectId: 'common-form-shared',
+            kind: 'metadataXml' as const,
+            relativePath: 'CommonForms/SharedForm.xml',
+            filePath: commonFormDescriptorLeft,
+            contentHash: `sha256:${'c'.repeat(64)}`,
+            mergeMode: 'xmlPatch' as const,
+          },
+          {
+            artifactId: 'common-form-xml',
+            ownerObjectId: 'common-form-shared',
+            kind: 'formXml' as const,
+            relativePath: 'CommonForms/SharedForm/Ext/Form.xml',
+            filePath: commonFormXmlLeft,
+            contentHash: `sha256:${'d'.repeat(64)}`,
+            mergeMode: 'xmlPatch' as const,
+          },
+        ]],
+      ]),
+    };
+    const rightInventory = {
+      rootPath: rightRoot,
+      objects: [],
+      objectsByDescriptorPath: new Map(),
+      artifactsByObjectId: new Map(),
+    };
+    const packages = [
+      {
+        packageId: 'pkg-first',
+        action: 'copy' as const,
+        kind: 'Form' as const,
+        qualifiedName: 'Catalog.Products.Form.Added',
+        ownerQualifiedName: 'Catalog.Products',
+        members: [],
+      },
+      {
+        packageId: 'pkg-dup-second',
+        action: 'copy' as const,
+        kind: 'Form' as const,
+        qualifiedName: 'Catalog.Products.Form.Added',
+        ownerQualifiedName: 'Catalog.Products',
+        members: [],
+      },
+      {
+        packageId: 'pkg-root-skip',
+        action: 'copy' as const,
+        kind: 'Form' as const,
+        qualifiedName: 'CommonForm.RootCopy',
+        ownerQualifiedName: 'Catalog.Products',
+        rootRegistration: { rootTag: 'CommonForm', objectName: 'RootCopy' },
+        members: [],
+      },
+      {
+        packageId: 'pkg-cmd',
+        action: 'copy' as const,
+        kind: 'Command' as const,
+        qualifiedName: 'Catalog.Products.Command.Run',
+        ownerQualifiedName: 'Catalog.Products',
+        members: [],
+      },
+    ];
+    const modules: LinkedFormModuleSnapshot[] = [
+      {
+        moduleId: 'Catalog.Products.Form.Main.FormModule',
+        targetRelativePath: 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl',
+        targetHash: 'e'.repeat(64),
+        hasTargetSnapshot: true,
+        targetRoutineNames: new Set(['existinghandler']),
+        targetRoutineCounts: new Map([['existinghandler', 1]]),
+        sourceRoutineCounts: new Map([['existinghandler', 1], ['newhandler', 1]]),
+        targetHasParseError: false,
+        sourceHasParseError: false,
+        routineCandidateIds: new Map([['newhandler', 'bsl:routine:Catalog.Products.Form.Main.FormModule:newhandler']]),
+      },
+      {
+        moduleId: 'CommonForm.SharedForm.FormModule',
+        targetRelativePath: 'CommonForms/SharedForm/Ext/Form/Module.bsl',
+        targetHash: 'f'.repeat(64),
+        hasTargetSnapshot: true,
+        targetRoutineCounts: new Map(),
+        sourceRoutineCounts: new Map(),
+        routineCandidateIds: new Map(),
+      },
+      {
+        moduleId: 'CommonForm.SharedForm.FormModule',
+        targetRelativePath: 'CommonForms/SharedForm/Ext/Form/ModuleDup.bsl',
+        targetHash: '0'.repeat(64),
+        hasTargetSnapshot: true,
+        targetRoutineCounts: new Map(),
+        sourceRoutineCounts: new Map(),
+        routineCandidateIds: new Map(),
+      },
+    ];
+
+    const lookup = createLinkedDesignerCompareLookup({
+      leftInventory,
+      rightInventory,
+      packages,
+      modules,
+    });
+
+    const ownerMatch = {
+      left: leftObjects[0]!,
+      right: {
+        objectId: 'cat-products-r',
+        metadataType: 'Catalog',
+        qualifiedName: 'Catalog.Products',
+        uuid: '11111111-1111-4111-8111-111111111111',
+        descriptorPath: catalogDescriptorRight,
+        containerPath: path.join(rightRoot, 'Catalogs', 'Products'),
+      },
+    };
+    const leftOwnerXml = '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Catalog uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Products</Name></Properties><ChildObjects><Form>Main</Form></ChildObjects></Catalog></MetaDataObject>';
+    const rightOwnerXml = '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Catalog uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Products</Name><DefaultObjectForm>Catalog.Products.Form.Main</DefaultObjectForm><DefaultListForm>Catalog.Products.Form.Added</DefaultListForm><DefaultChoiceForm>CommonForm.SharedForm</DefaultChoiceForm></Properties><ChildObjects/></Catalog></MetaDataObject>';
+
+    const metadataUnindexed = buildLinkedDesignerAdapterContext({
+      match: ownerMatch,
+      artifactKind: 'metadataXml',
+      leftSnapshot: leftOwnerXml,
+      rightSnapshot: rightOwnerXml,
+      leftInventory,
+      packages,
+      modules,
+    });
+    const metadataIndexed = buildLinkedDesignerAdapterContext({
+      match: ownerMatch,
+      artifactKind: 'metadataXml',
+      leftSnapshot: leftOwnerXml,
+      rightSnapshot: rightOwnerXml,
+      leftInventory,
+      packages,
+      modules,
+      lookup,
+    });
+    assert.deepStrictEqual(metadataIndexed, metadataUnindexed);
+    assert.strictEqual(metadataIndexed.registrations.length, 3);
+    assert.strictEqual(
+      metadataIndexed.defaultObjectForms.find((item) => item.propertyName === 'DefaultListForm')?.packageId,
+      'pkg-first',
+      'copyFormPackagesByNormalizedName must preserve first-match semantics',
+    );
+    assert.strictEqual(
+      metadataIndexed.defaultObjectForms.find((item) => item.propertyName === 'DefaultObjectForm')?.targetFormComplete,
+      true,
+    );
+    assert.strictEqual(
+      metadataIndexed.defaultObjectForms.find((item) => item.propertyName === 'DefaultChoiceForm')?.targetFormComplete,
+      true,
+    );
+
+    const formUnindexed = buildLinkedDesignerAdapterContext({
+      match: { left: leftObjects[1]!, right: leftObjects[1]! },
+      artifactKind: 'formXml',
+      formQualifiedName: 'Catalog.Products.Form.Main',
+      leftSnapshot: formXml('ExistingHandler'),
+      rightSnapshot: formXml('NewHandler'),
+      leftInventory,
+      packages,
+      modules,
+    });
+    const formIndexed = buildLinkedDesignerAdapterContext({
+      match: { left: leftObjects[1]!, right: leftObjects[1]! },
+      artifactKind: 'formXml',
+      formQualifiedName: 'Catalog.Products.Form.Main',
+      leftSnapshot: formXml('ExistingHandler'),
+      rightSnapshot: formXml('NewHandler'),
+      leftInventory,
+      packages,
+      modules,
+      lookup,
+    });
+    assert.deepStrictEqual(formIndexed, formUnindexed);
+
+    const ambiguousUnindexed = buildLinkedDesignerAdapterContext({
+      match: { left: leftObjects[2]!, right: leftObjects[2]! },
+      artifactKind: 'formXml',
+      formQualifiedName: 'CommonForm.SharedForm',
+      leftSnapshot: formXml('ExistingHandler'),
+      rightSnapshot: formXml('NewHandler'),
+      leftInventory,
+      packages,
+      modules,
+    });
+    const ambiguousIndexed = buildLinkedDesignerAdapterContext({
+      match: { left: leftObjects[2]!, right: leftObjects[2]! },
+      artifactKind: 'formXml',
+      formQualifiedName: 'CommonForm.SharedForm',
+      leftSnapshot: formXml('ExistingHandler'),
+      rightSnapshot: formXml('NewHandler'),
+      leftInventory,
+      packages,
+      modules,
+      lookup,
+    });
+    assert.deepStrictEqual(ambiguousIndexed, ambiguousUnindexed);
+    assert.deepStrictEqual(ambiguousIndexed.formEventHandlers, []);
+  });
+
+  test('buildXmlSourceWitnesses stays fast and exact across repeated calls over a large inventory', () => {
+    const leftRoot = path.join(os.tmpdir(), 'witness-perf-left');
+    const rightRoot = path.join(os.tmpdir(), 'witness-perf-right');
+    const objectCount = 10_000;
+    const objects = Array.from({ length: objectCount }, (_, index) => {
+      const name = `Item${index}`;
+      return {
+        objectId: `cat-${index}`,
+        metadataType: 'Catalog',
+        qualifiedName: `Catalog.${name}`,
+        descriptorPath: path.join(leftRoot, 'Catalogs', `${name}.xml`),
+        containerPath: path.join(leftRoot, 'Catalogs', name),
+      };
+    });
+    const artifactsByObjectId = new Map(objects.map((object, index) => [
+      object.objectId,
+      [{
+        artifactId: `art-${index}`,
+        ownerObjectId: object.objectId,
+        kind: 'metadataXml' as const,
+        relativePath: `Catalogs/Item${index}.xml`,
+        filePath: object.descriptorPath,
+        contentHash: `sha256:${index.toString(16).padStart(64, '0')}`,
+        mergeMode: 'xmlPatch' as const,
+      }],
+    ]));
+    const leftInventory = {
+      rootPath: leftRoot,
+      objects,
+      objectsByDescriptorPath: new Map(objects.map((object) => [object.descriptorPath.toLowerCase(), object])),
+      artifactsByObjectId,
+    };
+    const rightInventory = {
+      rootPath: rightRoot,
+      objects: [],
+      objectsByDescriptorPath: new Map(),
+      artifactsByObjectId: new Map(),
+    };
+    const availableMetadataReferences = objects
+      .filter((_, index) => index % 2 === 0)
+      .map((object) => object.qualifiedName);
+    const session = CompareSession.create({
+      sessionId: 'witness-perf-session',
+      createdAt: '2026-12-20T12:00:00.000Z',
+      sources: [
+        { sourceId: 'left-source', side: 'left', kind: 'workspace', displayName: 'left', rootUri: `file:///${leftRoot}`, writable: true },
+        { sourceId: 'right-source', side: 'right', kind: 'file', displayName: 'right', rootUri: `file:///${rightRoot}`, writable: false },
+      ],
+    });
+    try {
+      const adapterInput = {
+        strategy: 'right' as const,
+        leftInventory,
+        rightInventory,
+        match: { left: objects[0] },
+        session,
+        snapshots: { left: '<Catalog/>', right: '<Catalog/>' },
+        semanticValidationContext: { availableMetadataReferences },
+      };
+
+      const start = Date.now();
+      let lastWithRefs = buildXmlSourceWitnesses(
+        adapterInput,
+        { left: objects[0]!.descriptorPath },
+        'metadataXml',
+        ['Catalog.Item42', 'Catalog.Item43', 'Catalog.Missing'],
+      );
+      for (let iteration = 0; iteration < 50; iteration += 1) {
+        buildXmlSourceWitnesses(adapterInput, { left: objects[0]!.descriptorPath }, 'metadataXml', []);
+        lastWithRefs = buildXmlSourceWitnesses(
+          adapterInput,
+          { left: objects[0]!.descriptorPath },
+          'metadataXml',
+          ['Catalog.Item42', 'Catalog.Item43', 'Catalog.Missing'],
+        );
+      }
+      const elapsedMs = Date.now() - start;
+
+      const relativePaths = lastWithRefs.sourceWitnesses.map((witness) => witness.relativePath);
+      assert.ok(relativePaths.includes('Catalogs/Item42.xml'), 'registered referenced object must produce a witness');
+      assert.ok(!relativePaths.includes('Catalogs/Item43.xml'), 'unregistered object must not produce a witness');
+      assert.ok(!relativePaths.includes('Catalogs/Missing.xml'));
+      assert.ok(elapsedMs < 200, `Expected 50 calls over ${objectCount} objects in < 200ms, took ${elapsedMs}ms`);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  test('validateSemanticXmlMerge reuses cached normalized metadata reference set across repeated validations', () => {
+    const refCount = 10_000;
+    const availableMetadataReferences = Array.from({ length: refCount }, (_, index) => `Catalog.Item${index}`);
+    const context = { availableMetadataReferences };
+    const metadataXml = '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name></Properties><ChildObjects/></Catalog></MetaDataObject>';
+    const roleRightsXml = '<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><setForAttributesByDefault>true</setForAttributesByDefault><independentRightsOfChildObjects>false</independentRightsOfChildObjects><object><name>Catalog.Item42</name><right><name>Read</name><value>true</value></right></object><object><name>Catalog.Missing</name><right><name>Read</name><value>true</value></right></object></Rights>';
+    const dcsXml = '<DataCompositionSchema xmlns="http://v8.1c.ru/8.1/data-composition-system/schema" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config"><dataSource><name>DS</name><dataSourceType>Local</dataSourceType></dataSource><dataSet><name>S</name><dataSource>DS</dataSource><query>SELECT 1</query><field><field>F</field><valueType><Type><v8:Type>cfg:CatalogRef.Missing</v8:Type></Type></valueType></field></dataSet><settingsVariant><name>Main</name><presentation><v8:item><v8:lang>ru</v8:lang><v8:content>Main</v8:content></v8:item></presentation></settingsVariant></DataCompositionSchema>';
+
+    const start = Date.now();
+    let metaResult = validateSemanticXmlMerge(metadataXml, 'metadataXml', context);
+    let rightsResult = validateSemanticXmlMerge(roleRightsXml, 'roleRightsXml', context);
+    let dcsResult = validateSemanticXmlMerge(dcsXml, 'dcsXml', context);
+    for (let iteration = 0; iteration < 50; iteration += 1) {
+      metaResult = validateSemanticXmlMerge(metadataXml, 'metadataXml', context);
+      rightsResult = validateSemanticXmlMerge(roleRightsXml, 'roleRightsXml', context);
+      dcsResult = validateSemanticXmlMerge(dcsXml, 'dcsXml', context);
+    }
+    const elapsedMs = Date.now() - start;
+
+    assert.strictEqual(metaResult.diagnostics.filter((item) => item.code === 'XML_TYPE_REFERENCE').length, 0);
+    assert.strictEqual(rightsResult.diagnostics.filter((item) => item.code === 'XML_TYPE_REFERENCE').length, 1);
+    assert.strictEqual(dcsResult.diagnostics.filter((item) => item.code === 'XML_TYPE_REFERENCE').length, 1);
+    assert.ok(elapsedMs < 250, `Expected 50x3 validations over ${refCount} refs in < 250ms, took ${elapsedMs}ms`);
+  });
+
+  test('captureLinkedTemplateTypeTransitions skips disk reads for byte-identical paired Template descriptors', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'template-transition-skip-'));
+    const leftRoot = path.join(tempRoot, 'left');
+    const rightRoot = path.join(tempRoot, 'right');
+    const uuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const descRel = path.join('CommonTemplates', 'SameTemplate.xml');
+    const leftDescPath = path.join(leftRoot, descRel);
+    const rightDescPath = path.join(rightRoot, descRel);
+    const descriptorXml = `<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonTemplate uuid="${uuid}"><Properties><Name>SameTemplate</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>`;
+    const rawHash = 'sha256:' + (await import('crypto')).createHash('sha256').update(Buffer.from(descriptorXml, 'utf8')).digest('hex');
+
+    await writeFile(leftDescPath, descriptorXml);
+    await writeFile(rightDescPath, descriptorXml);
+
+    const leftObject = {
+      objectId: 'tpl-left',
+      metadataType: 'CommonTemplate',
+      qualifiedName: 'CommonTemplate.SameTemplate',
+      uuid,
+      descriptorPath: leftDescPath,
+      containerPath: path.join(leftRoot, 'CommonTemplates', 'SameTemplate'),
+    };
+    const rightObject = {
+      objectId: 'tpl-right',
+      metadataType: 'CommonTemplate',
+      qualifiedName: 'CommonTemplate.SameTemplate',
+      uuid,
+      descriptorPath: rightDescPath,
+      containerPath: path.join(rightRoot, 'CommonTemplates', 'SameTemplate'),
+    };
+    const leftInventory = {
+      rootPath: leftRoot,
+      objects: [leftObject],
+      objectsByDescriptorPath: new Map([[path.normalize(leftDescPath).toLowerCase(), leftObject]]),
+      artifactsByObjectId: new Map([['tpl-left', [{
+        artifactId: 'art-tpl-left',
+        ownerObjectId: 'tpl-left',
+        kind: 'metadataXml' as const,
+        relativePath: 'CommonTemplates/SameTemplate.xml',
+        filePath: leftDescPath,
+        contentHash: rawHash,
+        mergeMode: 'xmlPatch' as const,
+      }]]]),
+    };
+    const rightInventory = {
+      rootPath: rightRoot,
+      objects: [rightObject],
+      objectsByDescriptorPath: new Map([[path.normalize(rightDescPath).toLowerCase(), rightObject]]),
+      artifactsByObjectId: new Map([['tpl-right', [{
+        artifactId: 'art-tpl-right',
+        ownerObjectId: 'tpl-right',
+        kind: 'metadataXml' as const,
+        relativePath: 'CommonTemplates/SameTemplate.xml',
+        filePath: rightDescPath,
+        contentHash: rawHash,
+        mergeMode: 'xmlPatch' as const,
+      }]]]),
+    };
+    const metadata = matchMetadataIdentities({
+      left: [{
+        sourceId: 'left-source',
+        side: 'left' as const,
+        metadataType: 'CommonTemplate',
+        qualifiedName: 'CommonTemplate.SameTemplate',
+        uuid,
+        filePath: leftDescPath,
+        containerPath: path.dirname(leftDescPath),
+        objectPath: 'CommonTemplate.SameTemplate',
+        nameSource: 'callerInput' as const,
+        uuidSource: 'xmlAttribute' as const,
+        confidence: 'strong' as const,
+      }],
+      right: [{
+        sourceId: 'right-source',
+        side: 'right' as const,
+        metadataType: 'CommonTemplate',
+        qualifiedName: 'CommonTemplate.SameTemplate',
+        uuid,
+        filePath: rightDescPath,
+        containerPath: path.dirname(rightDescPath),
+        objectPath: 'CommonTemplate.SameTemplate',
+        nameSource: 'callerInput' as const,
+        uuidSource: 'xmlAttribute' as const,
+        confidence: 'strong' as const,
+      }],
+    });
+
+    const originalOpen = fsPromisesRuntime.open;
+    const originalOpenDescriptor = Object.getOwnPropertyDescriptor(fsPromisesRuntime, 'open')!;
+    const originalReadFile = fsPromisesRuntime.readFile;
+    const originalReadFileDescriptor = Object.getOwnPropertyDescriptor(fsPromisesRuntime, 'readFile')!;
+    let descriptorReads = 0;
+    const watched = new Set([path.resolve(leftDescPath).toLowerCase(), path.resolve(rightDescPath).toLowerCase()]);
+    Object.defineProperty(fsPromisesRuntime, 'open', {
+      ...originalOpenDescriptor,
+      value: (async (...args: Parameters<typeof originalOpen>) => {
+        if (watched.has(path.resolve(String(args[0])).toLowerCase())) {descriptorReads += 1;}
+        return Reflect.apply(originalOpen, fsPromisesRuntime, args);
+      }) as typeof originalOpen,
+    });
+    Object.defineProperty(fsPromisesRuntime, 'readFile', {
+      ...originalReadFileDescriptor,
+      value: (async (...args: Parameters<typeof originalReadFile>) => {
+        if (watched.has(path.resolve(String(args[0])).toLowerCase())) {descriptorReads += 1;}
+        return Reflect.apply(originalReadFile, fsPromisesRuntime, args);
+      }) as typeof originalReadFile,
+    });
+
+    try {
+      const transitions = await captureLinkedTemplateTypeTransitions({
+        metadata,
+        leftInventory,
+        rightInventory,
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+      });
+      assert.deepStrictEqual(transitions, []);
+      assert.strictEqual(descriptorReads, 0, 'byte-identical Template descriptors with matching UUID must not be reread from disk');
+    } finally {
+      Object.defineProperty(fsPromisesRuntime, 'open', originalOpenDescriptor);
+      Object.defineProperty(fsPromisesRuntime, 'readFile', originalReadFileDescriptor);
       await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });

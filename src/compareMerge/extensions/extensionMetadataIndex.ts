@@ -85,7 +85,7 @@ export interface ExtensionMetadataRootEvidence {
 
 const CFE_PURPOSES = new Set(['Customization', 'Patch', 'AddOn']);
 export const SUPPORTED_EXTENSION_FORMATS: ReadonlySet<string> = new Set(['2.17', '2.18', '2.19', '2.20', '2.21']);
-const CFE_MARKER_PATTERN = /<(?:[\w.-]+:)?(?:ObjectBelonging|ExtendedConfigurationObject|ConfigurationExtensionPurpose)\b/iu;
+export const CFE_MARKER_PATTERN = /<(?:[\w.-]+:)?(?:ObjectBelonging|ExtendedConfigurationObject|ConfigurationExtensionPurpose)\b/iu;
 
 interface RootProbe {
   rootPath: string;
@@ -218,6 +218,7 @@ export async function indexExtensionMetadataRoot(input: {
 export async function probeExtensionMetadataRoot(input: {
   readonly rootPath: string;
   readonly cancellation?: CompareCancellationToken;
+  readonly skipObjectMarkerScanWhenValidCf?: boolean;
 }): Promise<ExtensionMetadataRootEvidence> {
   throwIfCompareCancelled(input.cancellation);
   const probe = await probeRoot({
@@ -225,6 +226,7 @@ export async function probeExtensionMetadataRoot(input: {
     sourceId: '',
     side: 'left',
     cancellation: input.cancellation,
+    skipObjectMarkerScanWhenValidCf: input.skipObjectMarkerScanWhenValidCf,
   });
   const evidence: ExtensionMetadataRootEvidence = Object.freeze({
     rootKind: probe.rootKind,
@@ -295,6 +297,7 @@ async function probeRoot(input: {
   sourceId: string;
   side: CompareSide;
   cancellation?: CompareCancellationToken;
+  skipObjectMarkerScanWhenValidCf?: boolean;
 }): Promise<RootProbe> {
   const diagnostics: ExtensionIndexDiagnostic[] = [];
   let canonicalRootPath: string | undefined;
@@ -403,12 +406,14 @@ async function probeRoot(input: {
     }
   }
 
-  if (!cfeMarkerSeen && canonicalRootPath) {
+  const hasValidCfConfiguration = hasConfigurationXml
+    && !diagnostics.some((item) => item.code.startsWith('EXTENSION_CONFIGURATION_'));
+  if (!cfeMarkerSeen && canonicalRootPath && !(input.skipObjectMarkerScanWhenValidCf && hasValidCfConfiguration)) {
     cfeMarkerSeen = await hasObjectCfeMarkers(canonicalRootPath, input.cancellation);
   }
   const rootKind: ExtensionRootKind = cfeMarkerSeen
     ? 'cfe'
-    : hasConfigurationXml && !diagnostics.some((item) => item.code.startsWith('EXTENSION_CONFIGURATION_'))
+    : hasValidCfConfiguration
       ? 'cf'
       : 'unknown';
 

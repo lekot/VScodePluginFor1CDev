@@ -1,11 +1,13 @@
 import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { StringDecoder } from 'string_decoder';
 
 import type { CompareSide, MetadataIdentity, MetadataNameSource } from '../domain/compareContracts';
 import { getValueByLocalName, localName } from '../../parsers/xmlNavHelpers';
 import { XmlParser } from '../../parsers/xmlParser';
 import { getMetadataTypeDescriptorByRootTag, METADATA_TYPE_DESCRIPTORS } from '../../constants/metadataTypeDescriptors';
+import { CFE_MARKER_PATTERN } from '../extensions/extensionMetadataIndex';
 import { readMetadataHeaderPrefix } from './metadataHeaderReader';
 import {
   type CompareCancellationToken,
@@ -21,6 +23,7 @@ export interface MetadataIndexFileInput {
   readUuid?: boolean;
   cancellation?: CompareCancellationToken;
   descriptorRawHashes?: Map<string, string>;
+  onCfeMarkerDetected?: () => void;
 }
 
 export interface MetadataIndexFolderInput {
@@ -33,13 +36,21 @@ export interface MetadataIndexFolderInput {
   cancellation?: CompareCancellationToken;
   directoryConcurrency?: number;
   descriptorRawHashes?: Map<string, string>;
+  onCfeMarkerDetected?: () => void;
 }
 
 export async function indexMetadataFile(input: MetadataIndexFileInput): Promise<MetadataIdentity> {
   throwIfCompareCancelled(input.cancellation);
   if (input.metadataType && input.qualifiedName) {
     const uuid =
-      input.readUuid === false ? undefined : await readMetadataUuidPrefix(input.filePath, input.descriptorRawHashes);
+      input.readUuid === false
+        ? await (async () => {
+            if (input.onCfeMarkerDetected) {
+              await readMetadataUuidPrefix(input.filePath, undefined, input.onCfeMarkerDetected);
+            }
+            return undefined;
+          })()
+        : await readMetadataUuidPrefix(input.filePath, input.descriptorRawHashes, input.onCfeMarkerDetected);
     throwIfCompareCancelled(input.cancellation);
     return {
       sourceId: input.sourceId,
@@ -56,6 +67,9 @@ export async function indexMetadataFile(input: MetadataIndexFileInput): Promise<
     };
   }
 
+  if (input.onCfeMarkerDetected) {
+    await scanFileForCfeMarker(input.filePath, input.onCfeMarkerDetected, input.cancellation);
+  }
   const parsed = await XmlParser.parseFileAsync(input.filePath);
   throwIfCompareCancelled(input.cancellation);
   return projectMetadataIdentity(input, parsed);
@@ -97,33 +111,112 @@ function projectMetadataIdentity(
   };
 }
 
+const CFE_MARKER_OVERLAP_CHARS = 128;
+
 async function readMetadataUuidPrefix(
   filePath: string,
   descriptorRawHashes?: Map<string, string>,
+  onCfeMarkerDetected?: () => void,
 ): Promise<string | undefined> {
   const handle = await fs.open(filePath, 'r');
   try {
     const buffer = Buffer.alloc(65536);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    const uuid = readMetadataUuidFast(buffer.toString('utf-8', 0, bytesRead));
-    if (descriptorRawHashes) {
-      const hash = createHash('sha256');
-      if (bytesRead > 0) {
-        hash.update(buffer.subarray(0, bytesRead));
+    const decoder = new StringDecoder('utf8');
+    const firstChunk = bytesRead > 0 ? decoder.write(buffer.subarray(0, bytesRead)) : '';
+    const uuid = readMetadataUuidFast(firstChunk);
+    let markerFound = false;
+    let tail = '';
+    if (onCfeMarkerDetected && firstChunk.length > 0) {
+      if (CFE_MARKER_PATTERN.test(firstChunk)) {
+        markerFound = true;
+        onCfeMarkerDetected();
+      } else {
+        tail = firstChunk.slice(-CFE_MARKER_OVERLAP_CHARS);
       }
+    }
+    const needRestForHash = Boolean(descriptorRawHashes);
+    const needRestForMarker = Boolean(onCfeMarkerDetected && !markerFound);
+    const hash = needRestForHash ? createHash('sha256') : undefined;
+    if (hash && bytesRead > 0) {
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+    if ((needRestForHash || needRestForMarker) && bytesRead > 0) {
       let position = bytesRead;
       let chunkBytes = bytesRead;
       while (chunkBytes > 0) {
+        if (!needRestForHash && markerFound) {
+          break;
+        }
         const next = await handle.read(buffer, 0, buffer.length, position);
         chunkBytes = next.bytesRead;
         if (chunkBytes > 0) {
-          hash.update(buffer.subarray(0, chunkBytes));
+          const slice = buffer.subarray(0, chunkBytes);
+          hash?.update(slice);
           position += chunkBytes;
+          if (onCfeMarkerDetected && !markerFound) {
+            const text = tail + decoder.write(slice);
+            if (CFE_MARKER_PATTERN.test(text)) {
+              markerFound = true;
+              onCfeMarkerDetected();
+            } else {
+              tail = text.slice(-CFE_MARKER_OVERLAP_CHARS);
+            }
+          }
         }
       }
+      if (onCfeMarkerDetected && !markerFound) {
+        const endText = tail + decoder.end();
+        if (CFE_MARKER_PATTERN.test(endText)) {
+          onCfeMarkerDetected();
+        }
+      }
+    } else if (onCfeMarkerDetected && !markerFound) {
+      const endText = tail + decoder.end();
+      if (CFE_MARKER_PATTERN.test(endText)) {
+        onCfeMarkerDetected();
+      }
+    }
+    if (hash && descriptorRawHashes) {
       descriptorRawHashes.set(path.normalize(filePath), `sha256:${hash.digest('hex')}`);
     }
     return uuid;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function scanFileForCfeMarker(
+  filePath: string,
+  onCfeMarkerDetected: () => void,
+  cancellation?: CompareCancellationToken,
+): Promise<void> {
+  const handle = await fs.open(filePath, 'r');
+  try {
+    const buffer = Buffer.alloc(65536);
+    const decoder = new StringDecoder('utf8');
+    let position = 0;
+    let tail = '';
+    let chunkBytes = -1;
+    while (chunkBytes !== 0) {
+      throwIfCompareCancelled(cancellation);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+      chunkBytes = bytesRead;
+      if (bytesRead === 0) {
+        const endText = tail + decoder.end();
+        if (CFE_MARKER_PATTERN.test(endText)) {
+          onCfeMarkerDetected();
+        }
+        return;
+      }
+      position += bytesRead;
+      const text = tail + decoder.write(buffer.subarray(0, bytesRead));
+      if (CFE_MARKER_PATTERN.test(text)) {
+        onCfeMarkerDetected();
+        return;
+      }
+      tail = text.slice(-CFE_MARKER_OVERLAP_CHARS);
+    }
   } finally {
     await handle.close();
   }
@@ -152,6 +245,7 @@ export async function indexMetadataFolder(
       }
     }
 
+    const isTopLevelDescriptor = isTopLevelMetadataDescriptor(input.folderPath, filePath, input.metadataType);
     const fileInput: MetadataIndexFileInput = {
       sourceId: input.sourceId,
       side: input.side,
@@ -161,6 +255,7 @@ export async function indexMetadataFolder(
       readUuid: input.readUuid,
       cancellation: input.cancellation,
       descriptorRawHashes: input.descriptorRawHashes,
+      onCfeMarkerDetected: isTopLevelDescriptor ? input.onCfeMarkerDetected : undefined,
     };
     if (fileInput.metadataType && !fileInput.qualifiedName) {
       return indexMetadataFileFromHeader(fileInput);
@@ -351,6 +446,22 @@ async function mapLimit<T, R>(
   }
   throwIfCompareCancelled(cancellation);
   return results;
+}
+
+const TOP_LEVEL_DESCRIPTOR_FOLDERS = new Set(METADATA_TYPE_DESCRIPTORS.map((descriptor) => descriptor.designerFolder));
+
+function isTopLevelMetadataDescriptor(
+  folderPath: string,
+  filePath: string,
+  explicitMetadataType: string | undefined,
+): boolean {
+  if (explicitMetadataType !== undefined) {
+    return false;
+  }
+  const relativeParts = path.relative(folderPath, filePath).split(path.sep).filter(Boolean);
+  return relativeParts.length === 2
+    && TOP_LEVEL_DESCRIPTOR_FOLDERS.has(relativeParts[0])
+    && path.extname(relativeParts[1]).toLowerCase() === '.xml';
 }
 
 function inferMetadataPathContext(

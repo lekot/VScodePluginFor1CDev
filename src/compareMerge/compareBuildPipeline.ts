@@ -11,6 +11,7 @@ import { ambiguousArtifactPairResult, findArtifactPairs } from './adapters/artif
 import { buildMetadataReferenceContext } from './adapters/metadataReferenceContext';
 import { matchMetadataIdentities } from './metadata/metadataMatcher';
 import { compareLinkedDesignerXmlArtifact } from './linkedDesignerAdapterCompare';
+import { createLinkedDesignerCompareLookup } from './linkedDesignerContext';
 import {
   type LinkedDesignerPackageReference,
   type LinkedFormModuleSnapshot,
@@ -149,6 +150,12 @@ export async function buildAdapterCompareResults(input: {
     sourceId: input.targetSourceId,
     readTextFile: input.readTextFile,
   });
+  const linkedLookup = createLinkedDesignerCompareLookup({
+    leftInventory: input.leftInventory,
+    rightInventory: input.rightInventory,
+    packages: input.linkedDesignerPackages,
+    modules: input.linkedModules,
+  });
   const matches = buildMetadataObjectMatches(input);
   input.onProgress?.(0, matches.length, []);
 
@@ -191,7 +198,8 @@ export async function buildAdapterCompareResults(input: {
             match,
             artifactPair,
             artifactKind,
-            metadataReferenceContext
+            metadataReferenceContext,
+            linkedLookup
           )
         );
       }

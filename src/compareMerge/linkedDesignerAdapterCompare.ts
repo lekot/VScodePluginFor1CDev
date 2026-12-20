@@ -17,7 +17,13 @@ import type { CompareSession } from './domain/compareSession';
 import { throwIfCompareCancelled, type CompareCancellationToken } from './compareCancellation';
 import type { CompareJoinStrategy } from './configurationCompareWorkspace';
 import type { LinkedDefaultFormDependency, LinkedDesignerPackageReference, LinkedEventDependency, LinkedFormModuleSnapshot } from './linkedDesignerTypes';
-import { buildLinkedDesignerAdapterContext, collectDefaultFormDependencies, collectEventRoutineDependencies, findFormModuleSnapshot } from './linkedDesignerContext';
+import {
+  buildLinkedDesignerAdapterContext,
+  collectDefaultFormDependencies,
+  collectEventRoutineDependencies,
+  findFormModuleSnapshot,
+  type LinkedDesignerCompareLookup,
+} from './linkedDesignerContext';
 
 const MDCLASSES_NAMESPACE = 'http://v8.1c.ru/8.3/MDClasses';
 
@@ -38,10 +44,15 @@ export async function compareLinkedDesignerXmlArtifact(
   artifactPair: { left: ArtifactUnit; right: ArtifactUnit },
   artifactKind: 'metadataXml' | 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml',
   metadataReferenceContext: Awaited<ReturnType<typeof buildMetadataReferenceContext>>,
+  lookup?: LinkedDesignerCompareLookup,
 ): Promise<AdapterCompareResult> {
   throwIfCompareCancelled(input.cancellation);
-  const leftFormObject = artifactKind === 'formXml' ? formObjectForArtifact(input.leftInventory, artifactPair.left) : undefined;
-  const rightFormObject = artifactKind === 'formXml' ? formObjectForArtifact(input.rightInventory, artifactPair.right) : undefined;
+  const leftFormObject = artifactKind === 'formXml'
+    ? formObjectForArtifact(input.leftInventory, artifactPair.left, lookup?.leftObjectsById)
+    : undefined;
+  const rightFormObject = artifactKind === 'formXml'
+    ? formObjectForArtifact(input.rightInventory, artifactPair.right, lookup?.rightObjectsById)
+    : undefined;
   const pairedFormName = leftFormObject && rightFormObject
     && leftFormObject.metadataType === rightFormObject.metadataType
     && normalizeQualifiedName(leftFormObject.qualifiedName) === normalizeQualifiedName(rightFormObject.qualifiedName)
@@ -70,10 +81,11 @@ export async function compareLinkedDesignerXmlArtifact(
       leftInventory: input.leftInventory,
       packages: input.linkedDesignerPackages,
       modules: input.linkedModules,
+      ...(lookup ? { lookup } : {}),
     }),
   };
   const context = artifactKind === 'dcsXml'
-    ? await attachDcsOwnerVersions(metadataReferenceContext, artifactPair, input, readTextFile)
+    ? await attachDcsOwnerVersions(metadataReferenceContext, artifactPair, input, readTextFile, lookup)
     : metadataReferenceContext;
   attachMetadataReferenceContext(adapterInput, context);
 
@@ -86,7 +98,7 @@ export async function compareLinkedDesignerXmlArtifact(
     case 'dcsXml': result = await dcsXmlAdapter.compare(adapterInput); break;
   }
   if (artifactKind === 'formXml' && match.right) {
-    const module = pairedFormName ? findFormModuleSnapshot(pairedFormName, input.linkedModules) : undefined;
+    const module = pairedFormName ? findFormModuleSnapshot(pairedFormName, input.linkedModules, lookup) : undefined;
     if (module) {
       collectEventRoutineDependencies(result.nodes, adapterInput.linkedDesignerContext?.formEventHandlers ?? [], module, input.eventRoutineDependencies);
     }
@@ -100,9 +112,12 @@ export async function compareLinkedDesignerXmlArtifact(
 function formObjectForArtifact(
   inventory: ConfigurationInventory,
   artifact: ArtifactUnit,
+  objectsById?: ReadonlyMap<string, readonly MetadataObjectUnit[]>,
 ): MetadataObjectUnit | undefined {
   if (!artifact.ownerObjectId) {return undefined;}
-  const owner = inventory.objects.find((object) => object.objectId === artifact.ownerObjectId);
+  const owner = objectsById
+    ? objectsById.get(artifact.ownerObjectId)?.[0]
+    : inventory.objects.find((object) => object.objectId === artifact.ownerObjectId);
   return owner && (owner.metadataType === 'Form' || owner.metadataType === 'CommonForm') ? owner : undefined;
 }
 
@@ -115,9 +130,10 @@ async function attachDcsOwnerVersions(
   artifactPair: { left: ArtifactUnit; right: ArtifactUnit },
   input: { readonly leftInventory: ConfigurationInventory; readonly rightInventory: ConfigurationInventory },
   readTextFile: (filePath: string) => Promise<string>,
+  lookup?: LinkedDesignerCompareLookup,
 ): Promise<Awaited<ReturnType<typeof buildMetadataReferenceContext>>> {
-  const leftOwner = ownerForArtifact(input.leftInventory, artifactPair.left);
-  const rightOwner = ownerForArtifact(input.rightInventory, artifactPair.right);
+  const leftOwner = ownerForArtifact(input.leftInventory, artifactPair.left, lookup?.leftObjectsById);
+  const rightOwner = ownerForArtifact(input.rightInventory, artifactPair.right, lookup?.rightObjectsById);
   const left = leftOwner ? descriptorArtifact(input.leftInventory, leftOwner) : undefined;
   const right = rightOwner ? descriptorArtifact(input.rightInventory, rightOwner) : undefined;
   const witnesses = [...context.witnesses];
@@ -152,9 +168,15 @@ async function capturedOwnerDescriptorVersion(
   return readOwnerDescriptorVersion(source, expectedOwner);
 }
 
-function ownerForArtifact(inventory: ConfigurationInventory, artifact: ArtifactUnit): MetadataObjectUnit | undefined {
+function ownerForArtifact(
+  inventory: ConfigurationInventory,
+  artifact: ArtifactUnit,
+  objectsById?: ReadonlyMap<string, readonly MetadataObjectUnit[]>,
+): MetadataObjectUnit | undefined {
   if (!artifact.ownerObjectId) {return undefined;}
-  const owners = inventory.objects.filter((object) => object.objectId === artifact.ownerObjectId);
+  const owners = objectsById
+    ? objectsById.get(artifact.ownerObjectId) ?? []
+    : inventory.objects.filter((object) => object.objectId === artifact.ownerObjectId);
   return owners.length === 1 ? owners[0] : undefined;
 }
 
