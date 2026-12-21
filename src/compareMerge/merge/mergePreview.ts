@@ -60,7 +60,7 @@ export interface XmlPatchPayload {
   insertBefore?: XmlAddress;
   insertPosition?: 'append';
   insertOrder?: number;
-  semanticKind?: 'metadataXml' | 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml';
+  semanticKind?: 'metadataXml' | 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml' | 'xdtoXml';
   expectedOldHash: string;
   newHash: string;
   replacementXml?: string;

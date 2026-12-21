@@ -28,7 +28,8 @@ export function toExtensionSemanticInventory(index: ExtensionMetadataIndex): Con
         : baseName === 'predefined.xml' ? 'predefinedXml'
           : baseName === 'rights.xml' && file.rootExpandedName === '{http://v8.1c.ru/8.2/roles}Rights' ? 'roleRightsXml'
             : baseName === 'template.xml' && file.rootExpandedName === '{http://v8.1c.ru/8.1/data-composition-system/schema}DataCompositionSchema' ? 'dcsXml'
-              : undefined;
+              : (baseName === 'package.bin' || baseName === 'package.xdto') && file.rootExpandedName === '{http://v8.1c.ru/8.1/xdto}package' ? 'xdtoXml'
+                : undefined;
       if (!kind) {continue;}
       artifacts.push({
         artifactId: `${unit.objectId}:${normalizeArtifactPath(file.relativePath)}`, ownerObjectId: unit.objectId,

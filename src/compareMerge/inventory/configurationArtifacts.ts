@@ -9,6 +9,7 @@ export type ArtifactKind =
   | 'predefinedXml'
   | 'roleRightsXml'
   | 'dcsXml'
+  | 'xdtoXml'
   | 'bslModule'
   | 'objectFolder'
   | 'binaryOrOpaqueFile';
@@ -34,7 +35,7 @@ export interface CreateArtifactInput {
 
 export async function createArtifactUnit(input: CreateArtifactInput): Promise<ArtifactUnit> {
   const rootProbe = !(input.descriptorPath && samePath(input.filePath, input.descriptorPath))
-    && ['rights.xml', 'template.xml'].includes(path.basename(input.filePath).toLocaleLowerCase('en-US'));
+    && ['rights.xml', 'template.xml', 'package.bin', 'package.xdto'].includes(path.basename(input.filePath).toLocaleLowerCase('en-US'));
   const { rootName, contentHash } = await hashFileWithRootProbe(input.filePath, rootProbe);
   return createArtifactUnitFromKnownHash(input, contentHash, rootName);
 }
@@ -87,6 +88,10 @@ export function classifyArtifactKind(
     && rootExpandedName === '{http://v8.1c.ru/8.1/data-composition-system/schema}DataCompositionSchema') {
     return 'dcsXml';
   }
+  if ((fileName === 'package.bin' || fileName === 'package.xdto')
+    && rootExpandedName === '{http://v8.1c.ru/8.1/xdto}package') {
+    return 'xdtoXml';
+  }
 
   return 'binaryOrOpaqueFile';
 }
@@ -98,6 +103,7 @@ export function mergeModeForKind(kind: ArtifactKind): ArtifactMergeMode {
     case 'predefinedXml':
     case 'roleRightsXml':
     case 'dcsXml':
+    case 'xdtoXml':
       return 'xmlPatch';
     case 'bslModule':
       return 'bslRoutine';

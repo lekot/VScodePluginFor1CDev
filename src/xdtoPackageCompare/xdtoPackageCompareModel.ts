@@ -5,7 +5,7 @@ import type { XdtoFacet, XdtoImport, XdtoPackageModel, XdtoProperty, XdtoRawNode
 import { stripUtf8Bom } from '../xdtoPackageEditor/xdtoPackageFiles';
 import { convertXsdTo1cPackage } from '../xdtoPackageEditor/xdtoXsdConverter';
 
-const PROPERTY_FIELD_LABELS = [
+export const XDTO_PROPERTY_FIELD_LABELS = [
   ['type', 'Тип'],
   ['ref', 'Ссылка'],
   ['lowerBound', 'Нижняя граница'],
@@ -21,6 +21,8 @@ const PROPERTY_FIELD_LABELS = [
   ['qualified', 'Квалифицированное'],
   ['use', 'Использование'],
 ] as const;
+
+const PROPERTY_FIELD_LABELS = XDTO_PROPERTY_FIELD_LABELS;
 
 type PropertyField = typeof PROPERTY_FIELD_LABELS[number][0];
 type TypeSection = 'valueTypes' | 'objectTypes';

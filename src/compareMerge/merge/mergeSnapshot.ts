@@ -359,7 +359,7 @@ async function readFileWithCancellation(filePath: string, cancellation?: Compare
 
 function shouldProbeXmlRoot(filePath: string): boolean {
   const name = path.basename(filePath).toLocaleLowerCase('en-US');
-  return name === 'rights.xml' || name === 'template.xml';
+  return name === 'rights.xml' || name === 'template.xml' || name === 'package.bin' || name === 'package.xdto';
 }
 
 function hashBuffer(content: Buffer): string {

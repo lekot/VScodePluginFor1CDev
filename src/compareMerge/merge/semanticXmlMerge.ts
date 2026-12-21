@@ -222,7 +222,7 @@ function isXmlPointerAncestor(parent: string, child: string): boolean {
 
 function isSemanticXmlKind(value: string | undefined): value is SemanticXmlKind {
   return value === 'metadataXml' || value === 'formXml' || value === 'predefinedXml' ||
-    value === 'roleRightsXml' || value === 'dcsXml';
+    value === 'roleRightsXml' || value === 'dcsXml' || value === 'xdtoXml';
 }
 
 function errorMessage(error: unknown): string {

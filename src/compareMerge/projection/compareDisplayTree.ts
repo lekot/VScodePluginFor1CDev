@@ -112,6 +112,7 @@ const CANONICAL_ARTIFACT_LABELS: Readonly<Record<string, string>> = {
   metadataXml: 'Свойства',
   predefinedXml: 'Предопределённые данные',
   roleRightsXml: 'Права',
+  xdtoXml: 'XDTO-пакет',
 };
 
 const BSL_MODULE_LABELS: Readonly<Record<string, string>> = {

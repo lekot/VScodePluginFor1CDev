@@ -176,7 +176,7 @@ export async function buildAdapterCompareResults(input: {
       return matchResults;
     }
 
-    for (const artifactKind of ['metadataXml', 'formXml', 'predefinedXml', 'roleRightsXml', 'dcsXml'] as const) {
+    for (const artifactKind of ['metadataXml', 'formXml', 'predefinedXml', 'roleRightsXml', 'dcsXml', 'xdtoXml'] as const) {
       throwIfCompareCancelled(input.cancellation);
       const pairing = findArtifactPairs(
         input.leftInventory,

@@ -397,7 +397,7 @@ function normalizeMetadataName(value: string): string {return value.normalize('N
 
 export function buildLinkedDesignerAdapterContext(input: {
   readonly match: MetadataObjectMatch;
-  readonly artifactKind: 'metadataXml' | 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml';
+  readonly artifactKind: 'metadataXml' | 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml' | 'xdtoXml';
   /** The Form/CommonForm owning this Form.xml artifact; match may refer to its parent object. */
   readonly formQualifiedName?: string;
   readonly leftSnapshot: string;

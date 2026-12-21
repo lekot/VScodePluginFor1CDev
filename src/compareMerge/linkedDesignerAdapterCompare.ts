@@ -10,6 +10,7 @@ import { formXmlAdapter } from './adapters/formXmlAdapter';
 import { predefinedXmlAdapter } from './adapters/predefinedXmlAdapter';
 import { roleRightsXmlAdapter } from './adapters/roleRightsXmlAdapter';
 import { dcsXmlAdapter } from './adapters/dcsXmlAdapter';
+import { xdtoXmlAdapter } from './adapters/xdtoXmlAdapter';
 import { parseXmlDocument, elementChildren, textContent } from './xml/xmlDom';
 import { namespaceUriForName } from './adapters/semanticXml/semanticXmlIdentity';
 import { stripHash } from './linkedDesignerUtils';
@@ -42,7 +43,7 @@ export async function compareLinkedDesignerXmlArtifact(
   },
   match: MetadataObjectMatch,
   artifactPair: { left: ArtifactUnit; right: ArtifactUnit },
-  artifactKind: 'metadataXml' | 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml',
+  artifactKind: 'metadataXml' | 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml' | 'xdtoXml',
   metadataReferenceContext: Awaited<ReturnType<typeof buildMetadataReferenceContext>>,
   lookup?: LinkedDesignerCompareLookup,
 ): Promise<AdapterCompareResult> {
@@ -96,6 +97,7 @@ export async function compareLinkedDesignerXmlArtifact(
     case 'predefinedXml': result = await predefinedXmlAdapter.compare(adapterInput); break;
     case 'roleRightsXml': result = await roleRightsXmlAdapter.compare(adapterInput); break;
     case 'dcsXml': result = await dcsXmlAdapter.compare(adapterInput); break;
+    case 'xdtoXml': result = await xdtoXmlAdapter.compare(adapterInput); break;
   }
   if (artifactKind === 'formXml' && match.right) {
     const module = pairedFormName ? findFormModuleSnapshot(pairedFormName, input.linkedModules, lookup) : undefined;

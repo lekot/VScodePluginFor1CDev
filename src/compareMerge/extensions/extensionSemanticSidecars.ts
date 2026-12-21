@@ -14,12 +14,12 @@ export function pairedXmlSidecars(
   target: ExtensionIndexedObject,
   incoming: ExtensionIndexedObject,
 ): {
-  pairs: { kind: 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml'; relativePath: string; target: ExtensionIndexedObject['sidecarFiles'][number]; source: ExtensionIndexedObject['sidecarFiles'][number] }[];
+  pairs: { kind: 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml' | 'xdtoXml'; relativePath: string; target: ExtensionIndexedObject['sidecarFiles'][number]; source: ExtensionIndexedObject['sidecarFiles'][number] }[];
   duplicatePaths: string[];
 } {
   const targetFiles = xmlSidecarsByOwnerPath(target);
   const sourceFiles = xmlSidecarsByOwnerPath(incoming);
-  const pairs: { kind: 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml'; relativePath: string; target: ExtensionIndexedObject['sidecarFiles'][number]; source: ExtensionIndexedObject['sidecarFiles'][number] }[] = [];
+  const pairs: { kind: 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml' | 'xdtoXml'; relativePath: string; target: ExtensionIndexedObject['sidecarFiles'][number]; source: ExtensionIndexedObject['sidecarFiles'][number] }[] = [];
   for (const [key, targetFile] of targetFiles.files) {
     const sourceFile = sourceFiles.files.get(key);
     if (!sourceFile) {continue;}
@@ -130,12 +130,13 @@ function xmlSidecarsByOwnerPath(object: ExtensionIndexedObject): {
   return { files: result, duplicatePaths: [...duplicates] };
 }
 
-function semanticSidecarKind(file: ExtensionIndexedObject['sidecarFiles'][number]): 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml' | undefined {
+function semanticSidecarKind(file: ExtensionIndexedObject['sidecarFiles'][number]): 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml' | 'xdtoXml' | undefined {
   const name = path.posix.basename(file.relativePath.replace(/\\/gu, '/')).toLocaleLowerCase('en-US');
   if (name === 'form.xml') {return 'formXml';}
   if (name === 'predefined.xml') {return 'predefinedXml';}
   if (name === 'rights.xml' && file.rootExpandedName === '{http://v8.1c.ru/8.2/roles}Rights') {return 'roleRightsXml';}
   if (name === 'template.xml' && file.rootExpandedName === '{http://v8.1c.ru/8.1/data-composition-system/schema}DataCompositionSchema') {return 'dcsXml';}
+  if ((name === 'package.bin' || name === 'package.xdto') && file.rootExpandedName === '{http://v8.1c.ru/8.1/xdto}package') {return 'xdtoXml';}
   return undefined;
 }
 

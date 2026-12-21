@@ -62,9 +62,9 @@ export function expandedXmlName(element: XmlElement): string {
 export function semanticXmlIdentityKey(
   element: XmlElement,
   parent: XmlElement | undefined,
-  kind: 'metadataXml' | 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml'
+  kind: 'metadataXml' | 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml' | 'xdtoXml'
 ): string | undefined {
-  if (kind === 'roleRightsXml' || kind === 'dcsXml') {
+  if (kind === 'roleRightsXml' || kind === 'dcsXml' || kind === 'xdtoXml') {
     return getXmlElementIdentityKey(element);
   }
   if (kind === 'metadataXml' && parent?.localName === 'MetaDataObject' && attributeByLocalName(element, 'uuid') && !hasCfeMetadataMarker(parent)) {
