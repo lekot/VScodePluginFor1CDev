@@ -1,3 +1,5 @@
+import type { CustomMetadataPair } from './domain/compareContracts';
+
 export type CompareTreeStatus = 'equal' | 'changed' | 'leftOnly' | 'rightOnly';
 
 export type CompareTreeMergeStateKind = 'ready' | 'blocked' | 'identityConflict' | 'readOnly';
@@ -34,6 +36,7 @@ export interface CompareTreeNodePresentation {
   identityConflict?: boolean;
   ambiguousIdentitySet?: boolean;
   identities?: CompareTreeIdentityPresentation[];
+  customPair?: CustomMetadataPair;
 }
 
 export interface CompareTreeNode {

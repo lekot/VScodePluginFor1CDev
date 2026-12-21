@@ -1286,6 +1286,150 @@ suite('Semantic XML deep merge (#335)', () => {
     assert.ok(witnesses.some((item) => item.relativePath === 'Catalogs/ОсновнойПлан.xml'));
     assert.ok(!witnesses.some((item) => item.relativePath === 'Catalogs/Unused.xml'));
   });
+
+  test('allows adding Attribute, Dimension, and Resource with standard complex Designer XML children', async () => {
+    const ns = 'xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"';
+    const richChildren = [
+      '<ToolTip><v8:item><v8:lang>ru</v8:lang><v8:content>Подсказка поля</v8:content></v8:item></ToolTip>',
+      '<Format><v8:item><v8:lang>ru</v8:lang><v8:content>ДФ=dd.MM.yyyy</v8:content></v8:item></Format>',
+      '<EditFormat><v8:item><v8:lang>ru</v8:lang><v8:content>ДФ=dd.MM.yyyy</v8:content></v8:item></EditFormat>',
+      '<ChoiceParameterLinks><xr:Link><xr:Name>Отбор.Владелец</xr:Name><xr:DataPath xsi:type="xs:string">Catalog.Products.Owner</xr:DataPath><xr:ValueChange>Clear</xr:ValueChange></xr:Link></ChoiceParameterLinks>',
+      '<ChoiceParameters><app:item name="Отбор.ПометкаУдаления"><app:value xsi:type="v8:FixedArray"><v8:Value xsi:type="xs:boolean">false</v8:Value></app:value></app:item></ChoiceParameters>',
+      '<LinkByType><xr:DataPath>Catalog.Products.Owner</xr:DataPath><xr:LinkItem>0</xr:LinkItem></LinkByType>',
+    ].join('');
+
+    const specs = [
+      ['Attribute', '10000000-0000-4000-8000-000000000001', 'RichAttr'],
+      ['Dimension', '10000000-0000-4000-8000-000000000002', 'RichDim'],
+      ['Resource', '10000000-0000-4000-8000-000000000003', 'RichRes'],
+    ] as const;
+
+    const left = `<MetaDataObject ${ns} version="2.20"><InformationRegister uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Prices</Name></Properties><ChildObjects/></InformationRegister></MetaDataObject>`;
+    const added = specs
+      .map(([kind, uuid, name]) => `<${kind} uuid="${uuid}"><Properties><Name>${name}</Name><Type><v8:Type>xs:string</v8:Type></Type>${richChildren}</Properties></${kind}>`)
+      .join('');
+    const right = left.replace('<ChildObjects/>', `<ChildObjects>${added}</ChildObjects>`);
+    const result = await metadataXmlAdapter.compare(makeInput(left, right));
+
+    const patches: Parameters<typeof applyXmlPatch>[1][] = [];
+    for (const [, , name] of specs) {
+      const node = requireNode(result.nodes, name, (candidate) => candidate.status === 'rightOnly');
+      assert.strictEqual(node.mergeable, true, `${name} should be mergeable`);
+      const factory = result.candidateFactories.get(node.id);
+      assert.ok(factory, `Expected factory for ${name}`);
+      const built = await factory!();
+      assert.strictEqual(built.ok, true, `${name} factory should succeed`);
+      const patch = (built as { ok: true; candidate: { xmlPatch: Parameters<typeof applyXmlPatch>[1] } }).candidate.xmlPatch;
+      patches.push(patch);
+    }
+    const current = applyXmlPatchBatch(left, patches);
+
+    assert.match(current, /Подсказка поля/u);
+    assert.match(current, /<ChoiceParameterLinks>/u);
+    assert.match(current, /<ChoiceParameters>/u);
+    assert.match(current, /<LinkByType>/u);
+    const validation = validateSemanticXmlMerge(current, 'metadataXml', { baselineSource: left });
+    assert.strictEqual(validation.valid, true, JSON.stringify(validation.diagnostics));
+  });
+
+  test('allows updating standard complex metadata properties on paired objects', async () => {
+    const ns = 'xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"';
+    const localized = (tag: string, text: string) => `<${tag}><v8:item><v8:lang>ru</v8:lang><v8:content>${text}</v8:content></v8:item></${tag}>`;
+    const props = [
+      localized('ObjectPresentation', 'Товар'),
+      localized('ExtendedObjectPresentation', 'Товар (расш.)'),
+      localized('ListPresentation', 'Товары'),
+      localized('ExtendedListPresentation', 'Товары (расш.)'),
+      localized('RecordPresentation', 'Запись'),
+      localized('ExtendedRecordPresentation', 'Запись (расш.)'),
+      localized('Explanation', 'Пояснение'),
+      '<InputByString><xr:Field>Catalog.Products.StandardAttribute.Description</xr:Field></InputByString>',
+      '<DataLockFields><xr:Field>Catalog.Products.Attribute.Code</xr:Field></DataLockFields>',
+      '<RegisterRecords><xr:Item xsi:type="xr:MDObjectRef">AccumulationRegister.Stock</xr:Item></RegisterRecords>',
+      '<BasedOn><xr:Item xsi:type="xr:MDObjectRef">Document.Order</xr:Item></BasedOn>',
+      '<Owners><xr:Item xsi:type="xr:MDObjectRef">Catalog.Groups</xr:Item></Owners>',
+      '<Characteristics><xr:Characteristic><xr:CharacteristicTypes><xr:KeyField>a</xr:KeyField></xr:CharacteristicTypes><xr:CharacteristicValues><xr:ObjectField>b</xr:ObjectField></xr:CharacteristicValues></xr:Characteristic></Characteristics>',
+      '<Source><v8:Type>xs:string</v8:Type></Source>',
+      '<CommandParameterType><v8:Type>xs:string</v8:Type></CommandParameterType>',
+      '<UsePurposes><v8:Value xsi:type="xs:string">PlatformApplication</v8:Value></UsePurposes>',
+      '<References><xr:Item xsi:type="xr:MDObjectRef">Catalog.Products</xr:Item></References>',
+      '<RegisteredDocuments><xr:Item xsi:type="xr:MDObjectRef">Document.Order</xr:Item></RegisteredDocuments>',
+      '<XDTOPackages><xr:Item xsi:type="xr:MDObjectRef">XDTOPackage.Pkg</xr:Item></XDTOPackages>',
+      '<Use><xr:Item xsi:type="xr:MDObjectRef">Catalog.Products</xr:Item></Use>',
+      '<StandardTabularSections><xr:StandardTabularSection name="ExtDimensions"><xr:Synonym/></xr:StandardTabularSection></StandardTabularSections>',
+      '<Visibility><xr:Common>true</xr:Common></Visibility>',
+    ].join('');
+    const left = `<MetaDataObject ${ns} version="2.20"><Catalog uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Products</Name></Properties></Catalog></MetaDataObject>`;
+    const right = left.replace('</Properties>', `${props}</Properties>`);
+    const result = await metadataXmlAdapter.compare(makeInput(left, right));
+
+    const expectedTags = [
+      'ObjectPresentation', 'ExtendedObjectPresentation', 'ListPresentation', 'ExtendedListPresentation',
+      'RecordPresentation', 'ExtendedRecordPresentation', 'Explanation', 'InputByString', 'DataLockFields',
+      'RegisterRecords', 'BasedOn', 'Owners', 'Characteristics', 'Source', 'CommandParameterType',
+      'UsePurposes', 'References', 'RegisteredDocuments', 'XDTOPackages', 'Use', 'StandardTabularSections', 'Visibility',
+    ];
+    for (const tag of expectedTags) {
+      const node = requireNode(result.nodes, tag, (candidate) => candidate.status === 'rightOnly');
+      assert.strictEqual(node.mergeable, true, `${tag} should be mergeable`);
+    }
+    assert.ok(result.nodes.length > 0);
+  });
+
+  test('allows TabularSection InternalInfo on add while protecting root InternalInfo and GeneratedType IDs', async () => {
+    const ns = 'xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"';
+    const tsInfo = (typeId: string, valueId: string) =>
+      `<InternalInfo><xr:GeneratedType name="CatalogTabularSection.Products.Lines" category="TabularSection"><xr:TypeId>${typeId}</xr:TypeId><xr:ValueId>${valueId}</xr:ValueId></xr:GeneratedType></InternalInfo>`;
+
+    // 1. Adding a new TabularSection with InternalInfo succeeds.
+    const leftAdd = `<MetaDataObject ${ns} version="2.20"><Catalog uuid="11111111-1111-4111-8111-111111111111"><InternalInfo/><Properties><Name>Products</Name></Properties><ChildObjects/></Catalog></MetaDataObject>`;
+    const rightAdd = leftAdd.replace(
+      '<ChildObjects/>',
+      `<ChildObjects><TabularSection uuid="22222222-2222-4222-8222-222222222222">${tsInfo('aaaa0000-0000-4000-8000-000000000001', 'bbbb0000-0000-4000-8000-000000000001')}<Properties><Name>Lines</Name></Properties></TabularSection></ChildObjects>`
+    );
+    const addResult = await metadataXmlAdapter.compare(makeInput(leftAdd, rightAdd));
+    const linesNode = requireNode(addResult.nodes, 'Lines', (n) => n.status === 'rightOnly');
+    assert.strictEqual(linesNode.mergeable, true, 'new TabularSection with InternalInfo should be mergeable');
+
+    // 2. Paired root Catalog InternalInfo stays readOnly.
+    const leftRoot = `<MetaDataObject ${ns} version="2.20"><Catalog uuid="11111111-1111-4111-8111-111111111111"><InternalInfo><xr:GeneratedType name="CatalogObject.Products" category="Object"><xr:TypeId>11110000-0000-4000-8000-000000000001</xr:TypeId><xr:ValueId>22220000-0000-4000-8000-000000000001</xr:ValueId></xr:GeneratedType></InternalInfo><Properties><Name>Products</Name></Properties></Catalog></MetaDataObject>`;
+    const rightRoot = leftRoot.replace('11110000-0000-4000-8000-000000000001', '99990000-0000-4000-8000-000000000001');
+    const rootResult = await metadataXmlAdapter.compare(makeInput(leftRoot, rightRoot));
+    const rootInfoNode = requireNode(rootResult.nodes, 'InternalInfo');
+    assert.strictEqual(rootInfoNode.mergeState?.state, 'readOnly', 'root InternalInfo must stay readOnly');
+
+    // 3. Paired TabularSection differing TypeId/ValueId stay protected readOnly leaves.
+    const leftTs = `<MetaDataObject ${ns} version="2.20"><Catalog uuid="11111111-1111-4111-8111-111111111111"><InternalInfo/><Properties><Name>Products</Name></Properties><ChildObjects><TabularSection uuid="22222222-2222-4222-8222-222222222222">${tsInfo('aaaa0000-0000-4000-8000-000000000001', 'bbbb0000-0000-4000-8000-000000000001')}<Properties><Name>Lines</Name></Properties></TabularSection></ChildObjects></Catalog></MetaDataObject>`;
+    const rightTs = leftTs
+      .replace('aaaa0000-0000-4000-8000-000000000001', 'cccc0000-0000-4000-8000-000000000001')
+      .replace('bbbb0000-0000-4000-8000-000000000001', 'dddd0000-0000-4000-8000-000000000001');
+    const tsResult = await metadataXmlAdapter.compare(makeInput(leftTs, rightTs));
+    const typeIdNode = requireNode(tsResult.nodes, 'xr:TypeId');
+    const valueIdNode = requireNode(tsResult.nodes, 'xr:ValueId');
+    assert.strictEqual(typeIdNode.mergeable, false);
+    assert.strictEqual(typeIdNode.mergeState?.state, 'readOnly');
+    assert.strictEqual(valueIdNode.mergeable, false);
+    assert.strictEqual(valueIdNode.mergeState?.state, 'readOnly');
+  });
+
+  test('allows IntegrationServiceChannel addition and keeps truly unknown complex tags readOnly', async () => {
+    const ns = 'xmlns="http://v8.1c.ru/8.3/MDClasses"';
+    const left = `<MetaDataObject ${ns} version="2.20"><IntegrationService uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Bus</Name></Properties><ChildObjects/></IntegrationService></MetaDataObject>`;
+    const right = left.replace(
+      '<ChildObjects/>',
+      '<ChildObjects><IntegrationServiceChannel uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Orders</Name></Properties></IntegrationServiceChannel></ChildObjects>'
+    );
+    const result = await metadataXmlAdapter.compare(makeInput(left, right));
+    const channel = requireNode(result.nodes, 'Orders', (n) => n.status === 'rightOnly');
+    assert.strictEqual(channel.mergeable, true);
+
+    const unknownLeft = `<MetaDataObject ${ns} version="2.20"><Catalog uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Products</Name></Properties></Catalog></MetaDataObject>`;
+    const unknownRight = unknownLeft.replace('</Properties>', '<FutureTarget><Child>val</Child></FutureTarget></Properties>');
+    const unknownResult = await metadataXmlAdapter.compare(makeInput(unknownLeft, unknownRight));
+    const futureNode = requireNode(unknownResult.nodes, 'FutureTarget');
+    assert.strictEqual(futureNode.mergeable, false);
+    assert.strictEqual(futureNode.mergeState?.state, 'readOnly');
+  });
 });
 
 suite('ConfigurationRootReferenceResolver', () => {

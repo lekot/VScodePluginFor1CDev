@@ -1,4 +1,5 @@
 import type { BslModuleDiagnostic, BslModuleIdentity } from './bslModuleIndexer';
+import type { CustomBslModulePair } from './bslCustomPairing';
 
 export interface ResolvedBslInventoryFile {
   readonly filePath: string;
@@ -16,6 +17,7 @@ export function selectBslSourceRetention(input: {
   left: readonly ResolvedBslInventoryFile[];
   right: readonly ResolvedBslInventoryFile[];
   matchedFormModuleIds: ReadonlySet<string>;
+  customPairs?: readonly CustomBslModulePair[];
 }): BslSourceRetention {
   const leftPathsByModuleId = collectPathsByModuleId(input.left);
   const rightPathsByModuleId = collectPathsByModuleId(input.right);
@@ -28,6 +30,11 @@ export function selectBslSourceRetention(input: {
     }
     paths.forEach((filePath) => leftPaths.add(filePath));
     rightPathsByModuleId.get(moduleId)?.forEach((filePath) => rightPaths.add(filePath));
+  }
+
+  for (const pair of input.customPairs ?? []) {
+    leftPaths.add(pair.leftFile.filePath);
+    rightPaths.add(pair.rightFile.filePath);
   }
 
   for (const file of input.right) {

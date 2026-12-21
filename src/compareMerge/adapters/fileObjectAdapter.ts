@@ -87,8 +87,14 @@ function compareFileArtifacts(
     return [];
   }
 
-  const leftArtifacts = fileArtifactsFor(input.leftInventory, input.match.left);
-  const rightArtifacts = fileArtifactsFor(input.rightInventory, input.match.right);
+  const isManualRename = input.match.identity?.matchKind === 'manual' &&
+    input.match.left.qualifiedName !== input.match.right.qualifiedName;
+  const leftArtifacts = isManualRename
+    ? fileArtifactsByOwnerRelative(input.leftInventory, input.match.left)
+    : fileArtifactsFor(input.leftInventory, input.match.left);
+  const rightArtifacts = isManualRename
+    ? fileArtifactsByOwnerRelative(input.rightInventory, input.match.right)
+    : fileArtifactsFor(input.rightInventory, input.match.right);
   const relativePaths = [...new Set([...leftArtifacts.keys(), ...rightArtifacts.keys()])].sort(compareCodeUnits);
   const nodes: CompareTreeNode[] = [];
 
@@ -113,7 +119,14 @@ function compareFileArtifacts(
       continue;
     }
 
-    const targetPath = left?.filePath ?? targetArtifactPath(input, relativePath);
+    const targetPath = left?.filePath ?? (
+      isManualRename
+        ? path.join(input.match.left.containerPath, relativePath)
+        : targetArtifactPath(input, relativePath)
+    );
+    const displayRelativePath = isManualRename
+      ? path.relative(input.leftInventory.rootPath, targetPath).replace(/\\/g, '/')
+      : relativePath;
     const operation: FileOperationPayload =
       status === 'leftOnly'
         ? {
@@ -134,7 +147,7 @@ function compareFileArtifacts(
     nodes.push(
       fileArtifactNode({
         input,
-        relativePath,
+        relativePath: displayRelativePath,
         status,
         leftValue: left?.contentHash ?? '',
         rightValue: right?.contentHash ?? '',
@@ -284,6 +297,22 @@ function fileArtifactsFor(
 ): Map<string, ArtifactUnit> {
   const artifacts = inventory.artifactsByObjectId.get(object.objectId) ?? [];
   return new Map(artifacts.map((artifact) => [artifact.relativePath, artifact]));
+}
+
+function fileArtifactsByOwnerRelative(
+  inventory: AdapterCompareInput['leftInventory'],
+  object: MetadataObjectUnit
+): Map<string, ArtifactUnit> {
+  const result = new Map<string, ArtifactUnit>();
+  const artifacts = inventory.artifactsByObjectId.get(object.objectId) ?? [];
+  for (const artifact of artifacts) {
+    const rel = path.relative(object.containerPath, artifact.filePath).replace(/\\/g, '/');
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      continue;
+    }
+    result.set(rel, artifact);
+  }
+  return result;
 }
 
 function isFileOperationArtifact(left: ArtifactUnit, right: ArtifactUnit): boolean {

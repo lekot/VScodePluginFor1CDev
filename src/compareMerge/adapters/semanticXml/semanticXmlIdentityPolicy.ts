@@ -30,6 +30,12 @@ export function isProtectedLeaf(
     const object = parent.parent;
     return Boolean(object && (attributeByLocalName(object.dom, 'uuid') || DESCRIPTOR_OBJECT_NAMES.has(localName(object.name))));
   }
+  if (kind === 'metadataXml' && (
+    (['TypeId', 'ValueId'].includes(name) && localName(parent.name) === 'GeneratedType') ||
+    (name === 'ThisNode' && localName(parent.name) === 'InternalInfo')
+  )) {
+    return true;
+  }
   if (isStructuredIdentityLeaf(element, parent, kind)) {
     return true;
   }
@@ -71,7 +77,12 @@ function isStructuredIdentityLeaf(element: SemanticIdentityNode, parent: Semanti
   return false;
 }
 
-export function isProtectedIdentityMismatch(left: SemanticIdentityNode, right: SemanticIdentityNode, kind: SemanticXmlKind): boolean {
+export function isProtectedIdentityMismatch(
+  left: SemanticIdentityNode,
+  right: SemanticIdentityNode,
+  kind: SemanticXmlKind,
+  options?: { allowCustomRootMatch?: boolean }
+): boolean {
   if (localName(left.name) !== localName(right.name)) {
     return true;
   }
@@ -84,6 +95,9 @@ export function isProtectedIdentityMismatch(left: SemanticIdentityNode, right: S
     return directChildText(left, 'Name') !== directChildText(right, 'Name');
   }
   if (kind === 'metadataXml' && (attributeByLocalName(left.dom, 'uuid') || DESCRIPTOR_OBJECT_NAMES.has(localName(left.name)))) {
+    if (options?.allowCustomRootMatch && localName(left.parent?.name ?? '') === 'MetaDataObject') {
+      return false;
+    }
     return propertiesName(left) !== propertiesName(right);
   }
   return false;
@@ -92,19 +106,23 @@ export function isProtectedIdentityMismatch(left: SemanticIdentityNode, right: S
 export function findIdentityMismatches(
   left: SemanticIdentityNode,
   right: SemanticIdentityNode,
-  kind: SemanticXmlKind
+  kind: SemanticXmlKind,
+  options?: { allowCustomRootMatch?: boolean }
 ): string[] {
   const problems: string[] = [];
   if (kind === 'metadataXml') {
     const leftObjects = left.children.filter((child) => isDescriptorObject(child));
     const rightObjects = right.children.filter((child) => isDescriptorObject(child));
     if (leftObjects.length > 0 || rightObjects.length > 0) {
+      const hasCfe = leftObjects.some((obj) => hasCfeMetadataMarker(obj.dom)) ||
+        rightObjects.some((obj) => hasCfeMetadataMarker(obj.dom));
+      const allowDifferentRootName = options?.allowCustomRootMatch === true && !hasCfe;
       if (leftObjects.length !== 1 || rightObjects.length !== 1) {
         problems.push('Дескриптор должен содержать один объект метаданных с обеих сторон.');
       } else if (
         localName(leftObjects[0]!.name) !== localName(rightObjects[0]!.name) ||
-        propertiesName(leftObjects[0]!) !== propertiesName(rightObjects[0]!) ||
-        ((hasCfeMetadataMarker(leftObjects[0]!.dom) || hasCfeMetadataMarker(rightObjects[0]!.dom)) &&
+        (!allowDifferentRootName && propertiesName(leftObjects[0]!) !== propertiesName(rightObjects[0]!)) ||
+        (hasCfe &&
           attributeByLocalName(leftObjects[0]!.dom, 'uuid') !== attributeByLocalName(rightObjects[0]!.dom, 'uuid'))
       ) {
         problems.push('Корневой объект метаданных изменил идентичность или имя; такое изменение нельзя выполнять через XML merge.');
@@ -125,7 +143,7 @@ export function findIdentityMismatches(
       return;
     }
     const matching = leftByIdentity.get(identity);
-    if (matching && isProtectedIdentityMismatch(matching, element, kind)) {
+    if (matching && isProtectedIdentityMismatch(matching, element, kind, options)) {
       problems.push(identityMismatchMessage(kind));
     }
   });

@@ -8,6 +8,7 @@ import {
 import { hashXmlText } from '../../xml/xmlPatch';
 import {
   expandedXmlName,
+  hasCfeMetadataMarker,
   localXmlName as localName,
   namespaceUriForName,
 } from './semanticXmlIdentity';
@@ -32,6 +33,7 @@ import {
 import { metadataReferencesInXml } from './semanticXmlMetadataScan';
 import { roleRightsMetadataReferences } from './semanticXmlRights';
 import { hasMetadataSiblingNameCollision } from './semanticXmlMetadataIdentity';
+import { buildCustomChildMatchMap } from './semanticXmlCustomChildPairing';
 import { hasUnsupportedChangedAttributes, isFormEventElement, unsupportedSubtreeReason, wrapXmlElement } from './semanticXmlSubtreeSafety';
 import { buildFormPlacementProjection, type FormPlacementProjection } from './semanticXmlFormPlacement';
 import { formPlacementContainerNode, formPlacementNode } from './semanticXmlFormPlacementNodes';
@@ -136,6 +138,7 @@ export interface CompareContext {
   sourceWitnesses: NonNullable<XmlPatchPayload['sourceWitnesses']>;
   semanticContext: XmlPatchPayload['semanticContext'];
   formPlacement?: FormPlacementProjection;
+  allowCustomRootMatch?: boolean;
 }
 
 export const metadataXmlAdapter: MergeAdapter = {
@@ -159,6 +162,9 @@ export const metadataXmlAdapter: MergeAdapter = {
         }
         if (name === 'EnumValue') {
           return isSupportedEnumValueStructure(element);
+        }
+        if (name === 'InternalInfo') {
+          return localName(parent?.name ?? '') === 'TabularSection';
         }
         return isKnownMetadataStructure(name);
       },
@@ -234,7 +240,11 @@ export function buildXmlAdapterResult(
     });
   }
 
-  const identityErrors = findIdentityMismatches(left, right, kind);
+  const allowCustomRootMatch = kind === 'metadataXml' &&
+    input.match.identity?.matchKind === 'manual' &&
+    !hasCfeMetadataMarker(left.dom) &&
+    !hasCfeMetadataMarker(right.dom);
+  const identityErrors = findIdentityMismatches(left, right, kind, { allowCustomRootMatch });
   for (const message of identityErrors) {
     diagnostics.push({
       severity: 'error',
@@ -273,6 +283,7 @@ export function buildXmlAdapterResult(
     sourceWitnesses: witnesses.sourceWitnesses,
     semanticContext: witnesses.semanticContext,
     formPlacement: kind === 'formXml' ? buildFormPlacementProjection(left, right) : undefined,
+    allowCustomRootMatch,
   };
   for (const placement of context.formPlacement?.placementsByRight.values() ?? []) {
     if (placement.reason) {
@@ -340,15 +351,29 @@ function compareChildren(
   context: CompareContext,
   depth: number
 ): CompareTreeNode[] {
-  const leftIndex = indexChildren(leftParent.children, leftParent, context.kind, context.options.elementIdentityKey, depth);
-  const rightIndex = indexChildren(rightParent.children, rightParent, context.kind, context.options.elementIdentityKey, depth);
+  const identityKeyOverride = context.allowCustomRootMatch
+    ? ({ element, parent }: { element: XmlElementNode; parent?: XmlElementNode }) =>
+      parent && localName(parent.name) === 'MetaDataObject'
+        ? `metadata-root=${expandedXmlName(element.dom)}`
+        : context.options.elementIdentityKey?.({ element, parent, depth })
+    : context.options.elementIdentityKey;
+  const leftIndex = indexChildren(leftParent.children, leftParent, context.kind, identityKeyOverride, depth);
+  const rightIndex = indexChildren(rightParent.children, rightParent, context.kind, identityKeyOverride, depth);
+  const customChildMatches = context.allowCustomRootMatch &&
+      context.kind === 'metadataXml' &&
+      localName(leftParent.name) === 'ChildObjects' &&
+      localName(rightParent.name) === 'ChildObjects'
+    ? buildCustomChildMatchMap(leftIndex.ordered, rightIndex.ordered, leftIndex.map, rightIndex.map)
+    : undefined;
   const keys = [
     ...rightIndex.ordered.map((item) => item.key),
-    ...leftIndex.ordered.map((item) => item.key).filter((key) => !rightIndex.map.has(key)),
+    ...leftIndex.ordered
+      .map((item) => item.key)
+      .filter((key) => !rightIndex.map.has(key) && !customChildMatches?.matchedLeftKeys.has(key)),
   ];
   const nodes = compareAttributes(leftParent, rightParent, parentLocation, context);
   for (const key of keys) {
-    const localLeft = leftIndex.map.get(key);
+    const localLeft = leftIndex.map.get(key) ?? customChildMatches?.leftForRight.get(key);
     const r = rightIndex.map.get(key);
     if (!r && localLeft && context.formPlacement?.rightByLeft.has(localLeft.element)) {
       continue;
@@ -600,7 +625,7 @@ function compareElement(input: {
       input.context.candidateFactories.clear();
       return readOnlyNode(element, input.left, input.status, input.location, input.context, input.depth, 'XML-узел изменил пространство имён и доступен только для чтения.');
     }
-    if (isProtectedIdentityMismatch(input.left, input.right, input.context.kind)) {
+    if (isProtectedIdentityMismatch(input.left, input.right, input.context.kind, { allowCustomRootMatch: input.context.allowCustomRootMatch })) {
       input.context.diagnostics.push({
         severity: 'error',
         code: identityMismatchCode(input.context.kind),

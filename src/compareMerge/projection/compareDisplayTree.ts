@@ -1,5 +1,6 @@
 import { compareCodeUnits } from '../../utils/compareCodeUnits';
 import { getPropertyLabel } from '../../constants/propertyLabels';
+import type { CustomMetadataPair } from '../domain/compareContracts';
 import type { CompareTreeNode, CompareTreeStatus } from '../compareTreeTypes';
 
 export interface CompareDisplayIdentity {
@@ -31,6 +32,7 @@ export interface CompareDisplayNode {
   canonicalNodeIds: string[];
   candidateNodeIds: string[];
   identities: CompareDisplayIdentity[];
+  customPair?: CustomMetadataPair;
   children: CompareDisplayNode[];
 }
 
@@ -412,6 +414,7 @@ function displayMetadataOwner(
       ? node.presentation.ownerAliases
       : node.presentation?.ownerKey ? [node.presentation.ownerKey] : []
   ))];
+  const customPair = nodes.find((node) => node.presentation?.customPair)?.presentation?.customPair;
   const keyDiscriminator = ambiguousDiscriminator
     ? `:${encodeURIComponent(ambiguousDiscriminator)}`
     : '';
@@ -420,9 +423,11 @@ function displayMetadataOwner(
     label:
       conflictNode?.presentation?.ambiguousIdentitySet
         ? ambiguousIdentityLabel(conflictNode)
-        : qualifiedNames.length > 1
-          ? `${shortQualifiedName(qualifiedNames.find((name) => identities.find((identity) => identity.side === 'left')?.qualifiedName === name) ?? qualifiedNames[0])} → ${shortQualifiedName(qualifiedNames.find((name) => identities.find((identity) => identity.side === 'right')?.qualifiedName === name) ?? qualifiedNames[1])}`
-          : shortQualifiedName(qualifiedName ?? preferred.label),
+        : customPair && customPair.leftQualifiedName !== customPair.rightQualifiedName
+          ? `${shortQualifiedName(customPair.leftQualifiedName)} ↔ ${shortQualifiedName(customPair.rightQualifiedName)}`
+          : qualifiedNames.length > 1
+            ? `${shortQualifiedName(qualifiedNames.find((name) => identities.find((identity) => identity.side === 'left')?.qualifiedName === name) ?? qualifiedNames[0])} → ${shortQualifiedName(qualifiedNames.find((name) => identities.find((identity) => identity.side === 'right')?.qualifiedName === name) ?? qualifiedNames[1])}`
+            : shortQualifiedName(qualifiedName ?? preferred.label),
     kind: 'metadataOwner',
     status: conflictNode || ambiguousOwner ? 'changed' : status,
     leftValue: sideSummary(nodes, 'left'),
@@ -436,6 +441,7 @@ function displayMetadataOwner(
     canonicalNodeIds: nodes.map((node) => node.id),
     candidateNodeIds,
     identities,
+    ...(customPair ? { customPair: { ...customPair } } : {}),
     ownerAliases,
     metadataType: nodes.map((node) => node.presentation?.metadataType).find(isString),
     qualifiedNames: [...new Set(identities.map((identity) => identity.qualifiedName))],
@@ -553,6 +559,7 @@ function displayCanonicalNode(node: CompareTreeNode): CompareDisplayNode {
     canonicalNodeIds: [node.id],
     candidateNodeIds: node.mergeable && !node.presentation?.identityConflict ? [node.id] : [],
     identities: uniqueIdentities(node.presentation?.identities ?? []),
+    ...(node.presentation?.customPair ? { customPair: { ...node.presentation.customPair } } : {}),
     ownerAliases: node.presentation?.ownerAliases ? [...node.presentation.ownerAliases] : undefined,
     metadataType: node.presentation?.metadataType,
     qualifiedNames: node.presentation?.qualifiedName ? [node.presentation.qualifiedName] : undefined,
@@ -595,6 +602,7 @@ function displayBslModuleNode(node: CompareTreeNode): CompareDisplayNode {
     canonicalNodeIds: [node.id],
     candidateNodeIds,
     identities: uniqueIdentities(node.presentation?.identities ?? []),
+    ...(node.presentation?.customPair ? { customPair: { ...node.presentation.customPair } } : {}),
     ownerAliases: node.presentation?.ownerAliases ? [...node.presentation.ownerAliases] : undefined,
     metadataType: node.presentation?.metadataType,
     qualifiedNames: node.presentation?.qualifiedName ? [node.presentation.qualifiedName] : undefined,

@@ -710,6 +710,78 @@ suite('ConfigCompareProvider', () => {
 
     assert.deepStrictEqual(workspace.calls, ['dispose']);
   });
+
+  test('handles addCustomPair and removeCustomPair messages, rejects while busy, and ignores cancelled QuickPick', async () => {
+    const panel = makePanel();
+    const baseWorkspace = makeWorkspace({ deferPreview: true });
+    const workspace = {
+      ...baseWorkspace,
+      getAvailablePairCandidates: () => ({
+        left: [{ qualifiedName: 'Catalog.TargetCat', metadataType: 'Catalog' }],
+        right: [{ qualifiedName: 'Catalog.SourceCat', metadataType: 'Catalog' }],
+      }),
+      addCustomPair: async (pair: { leftQualifiedName: string; rightQualifiedName: string }) => {
+        baseWorkspace.calls.push(`addPair:${pair.leftQualifiedName}->${pair.rightQualifiedName}`);
+        return { ok: true as const, payload: baseWorkspace.payload, diagnostics: [] as [] };
+      },
+      removeCustomPair: async (pair: { leftQualifiedName: string; rightQualifiedName: string }) => {
+        baseWorkspace.calls.push(`removePair:${pair.leftQualifiedName}->${pair.rightQualifiedName}`);
+        return { ok: true as const, payload: baseWorkspace.payload, diagnostics: [] as [] };
+      },
+    };
+
+    const vscodeMod = require('vscode') as { window: { showQuickPick: (items: unknown[]) => Promise<unknown> } };
+    const originalQuickPick = vscodeMod.window.showQuickPick;
+    try {
+      bindConfigurationCompareWebview(panel as any, workspace, 'Compare');
+
+      // Direct add/remove messages invoke workspace methods.
+      await panel.send({
+        type: 'addCustomPair',
+        leftQualifiedName: 'Catalog.TargetCat',
+        rightQualifiedName: 'Catalog.SourceCat',
+      });
+      await panel.send({
+        type: 'removeCustomPair',
+        leftQualifiedName: 'Catalog.TargetCat',
+        rightQualifiedName: 'Catalog.SourceCat',
+      });
+      assert.deepStrictEqual(
+        workspace.calls.filter((call) => call.startsWith('addPair:') || call.startsWith('removePair:')),
+        [
+          'addPair:Catalog.TargetCat->Catalog.SourceCat',
+          'removePair:Catalog.TargetCat->Catalog.SourceCat',
+        ]
+      );
+
+      // Cancelled QuickPick is a no-op.
+      vscodeMod.window.showQuickPick = async () => undefined;
+      await panel.send({ type: 'addCustomPair' });
+      assert.strictEqual(workspace.calls.filter((call) => call.startsWith('addPair:')).length, 1);
+
+      // Reject while preview creation is busy.
+      const pending = panel.send({
+        type: 'createPreview',
+        nodeIds: ['bsl:routine:Catalog.Products.Object:run'],
+      });
+      await panel.send({
+        type: 'addCustomPair',
+        leftQualifiedName: 'Catalog.TargetCat',
+        rightQualifiedName: 'Catalog.SourceCat',
+      });
+      await panel.send({
+        type: 'removeCustomPair',
+        leftQualifiedName: 'Catalog.TargetCat',
+        rightQualifiedName: 'Catalog.SourceCat',
+      });
+      assert.strictEqual(workspace.calls.filter((call) => call.startsWith('addPair:')).length, 1);
+      assert.strictEqual(workspace.calls.filter((call) => call.startsWith('removePair:')).length, 1);
+      baseWorkspace.releasePreview();
+      await pending;
+    } finally {
+      vscodeMod.window.showQuickPick = originalQuickPick;
+    }
+  });
 });
 
 function makePanel() {

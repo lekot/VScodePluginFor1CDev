@@ -84,6 +84,7 @@ export function redactTreeNode(node: CompareTreeNode): CompareTreeNode {
             ownership: identity.ownership,
             sourceUuid: identity.sourceUuid,
           })),
+          ...(node.presentation.customPair ? { customPair: { ...node.presentation.customPair } } : {}),
         }
       : undefined,
     children: node.children.map(redactTreeNode),

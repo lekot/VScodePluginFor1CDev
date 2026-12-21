@@ -1,5 +1,4 @@
 import * as path from 'path';
-import { randomUUID } from 'crypto';
 import { pathToFileURL } from 'url';
 import type { ConfigurationMutationEngine } from '../services/configurationSession/ConfigurationMutationEngine';
 import type { ConfigurationId } from '../services/configurationSession/types';
@@ -15,10 +14,14 @@ import {
   type BslModuleComparisonResolution,
 } from './bsl/bslModuleComparison';
 import { CompareSession } from './domain/compareSession';
-import type { CompareMessage, CompareSide } from './domain/compareContracts';
+import type { CompareMessage, CustomMetadataPair } from './domain/compareContracts';
+import {
+  addCustomPairToList,
+  removeCustomPairFromList,
+  type PairPickCandidate,
+} from './customPairing';
 import {
   createMergePreview,
-  MISSING_TARGET_HASH,
   validateMergePreflight,
   type BackupPlan,
   type MergeCandidate,
@@ -31,9 +34,18 @@ import {
   type MergeExecutionResult,
   type MergeExecutorInput,
 } from './merge/mergeExecutor';
-import { isCanonicalWitnessRelativePath } from './merge/capturedFileWrite';
 import { validateSemanticXmlCandidates } from './merge/semanticXmlPreviewValidation';
 import { isConfigurationCompareCancelled } from './compareCancellation';
+import {
+  currentSnapshotIds,
+  currentTargetHashes,
+  findNode,
+  isDefined,
+  previewHasDestructiveOperations,
+  previewOperationIsDestructive,
+  randomBackupBasename,
+  safeRelativePreviewPath,
+} from './configurationCompareWorkspaceHelpers';
 import {
   cancelledRefreshDiagnostic,
   redactConfigurationCompareDiagnostic,
@@ -54,6 +66,7 @@ export interface ConfigCompareWebviewPayload {
   strategy?: CompareJoinStrategy;
   comparisonInfo?: ConfigurationCompareInfo;
   bslModuleDiffNodeIds?: string[];
+  customPairs?: readonly CustomMetadataPair[];
 }
 
 export interface ConfigurationCompareInfo {
@@ -183,6 +196,11 @@ export interface ConfigurationCompareWorkspaceState {
   mergeableNodeIds?: readonly string[];
   comparisonInfo?: ConfigurationCompareInfo;
   bslModuleComparisons?: ReadonlyMap<string, BslModuleComparisonReference>;
+  customPairs?: readonly CustomMetadataPair[];
+  availablePairTargets?: {
+    left: readonly PairPickCandidate[];
+    right: readonly PairPickCandidate[];
+  };
 }
 
 export interface ConfigurationCompareWorkspaceInput extends ConfigurationCompareWorkspaceState {
@@ -194,7 +212,8 @@ export interface ConfigurationCompareWorkspaceInput extends ConfigurationCompare
   configurationId?: ConfigurationId;
   refreshWorkspace?: (
     strategy: CompareJoinStrategy,
-    options?: CompareBuildOptions
+    options?: CompareBuildOptions,
+    customPairs?: readonly CustomMetadataPair[]
   ) => Promise<ConfigurationCompareWorkspaceState>;
   createPreview?: typeof createMergePreview;
   validatePreflight?: typeof validateMergePreflight;
@@ -218,7 +237,8 @@ export class ConfigurationCompareWorkspace {
   private readonly configurationId?: ConfigurationId;
   private readonly refreshWorkspace?: (
     strategy: CompareJoinStrategy,
-    options?: CompareBuildOptions
+    options?: CompareBuildOptions,
+    customPairs?: readonly CustomMetadataPair[]
   ) => Promise<ConfigurationCompareWorkspaceState>;
   private readonly createPreview: typeof createMergePreview;
   private readonly validatePreflight: typeof validateMergePreflight;
@@ -229,6 +249,9 @@ export class ConfigurationCompareWorkspace {
   private mergeableNodeIds: string[] = [];
   private comparisonInfo?: ConfigurationCompareInfo;
   private bslModuleComparisons: ReadonlyMap<string, BslModuleComparisonReference> = new Map();
+  private customPairs: CustomMetadataPair[] = [];
+  private committedCustomPairs: CustomMetadataPair[] = [];
+  private availablePairTargets: { left: readonly PairPickCandidate[]; right: readonly PairPickCandidate[] } = { left: [], right: [] };
   private selectionRevision = 0;
   private previewCounter = 0;
   private disposed = false;
@@ -267,7 +290,51 @@ export class ConfigurationCompareWorkspace {
       strategy: this.strategy,
       comparisonInfo: this.comparisonInfo,
       bslModuleDiffNodeIds: this.listBslModuleComparisonNodeIds(),
+      customPairs: this.customPairs.map((pair) => ({ ...pair })),
     };
+  }
+
+  getCustomPairs(): CustomMetadataPair[] {
+    return this.customPairs.map((pair) => ({ ...pair }));
+  }
+
+  getAvailablePairCandidates(): { left: readonly PairPickCandidate[]; right: readonly PairPickCandidate[] } {
+    return {
+      left: [...this.availablePairTargets.left],
+      right: [...this.availablePairTargets.right],
+    };
+  }
+
+  async addCustomPair(pair: CustomMetadataPair, options?: CompareBuildOptions): Promise<WorkspaceStrategyResult> {
+    return this.updateCustomPairs((pairs) => addCustomPairToList(pairs, pair), options);
+  }
+
+  async removeCustomPair(pair: CustomMetadataPair, options?: CompareBuildOptions): Promise<WorkspaceStrategyResult> {
+    return this.updateCustomPairs((pairs) => removeCustomPairFromList(pairs, pair), options);
+  }
+
+  private async updateCustomPairs(
+    update: (pairs: readonly CustomMetadataPair[]) => CustomMetadataPair[],
+    options?: CompareBuildOptions
+  ): Promise<WorkspaceStrategyResult> {
+    if (this.comparisonInfo?.mode === 'extension') {
+      return {
+        ok: false,
+        payload: this.payload,
+        diagnostics: [diagnostic('CONFIG_COMPARE_CUSTOM_PAIR_UNSUPPORTED', 'Ручное сопоставление объектов пока доступно только для сравнения конфигураций CF↔CF.')],
+      };
+    }
+    const unavailable = this.disposed || (this.locked && !this.retryableCompareRefreshLock)
+      ? this.unavailableDiagnostic()
+      : undefined;
+    if (unavailable) {
+      return { ok: false, payload: this.payload, diagnostics: [unavailable] };
+    }
+    this.customPairs = update(this.customPairs);
+    const result = await this.refresh(options);
+    return result.ok
+      ? { ok: true, payload: result.payload, diagnostics: [] }
+      : { ok: false, payload: this.payload, diagnostics: result.diagnostics };
   }
 
   listBslModuleComparisonNodeIds(): string[] {
@@ -615,6 +682,7 @@ export class ConfigurationCompareWorkspace {
       this.locked = true;
       this.retryableCompareRefreshLock = false;
       this.strategy = this.committedStrategy;
+      this.customPairs = [...this.committedCustomPairs];
       return {
         ok: false,
         payload: this.payload,
@@ -631,7 +699,7 @@ export class ConfigurationCompareWorkspace {
       this.retryableCompareRefreshLock = true;
     }
     try {
-      const refreshed = await this.refreshWorkspace(this.strategy, options);
+      const refreshed = await this.refreshWorkspace(this.strategy, options, this.customPairs);
       if (this.disposed) {
         refreshed.session.dispose();
         return {
@@ -656,6 +724,7 @@ export class ConfigurationCompareWorkspace {
         refreshed.session.dispose();
         this.locked = true;
         this.strategy = this.committedStrategy;
+        this.customPairs = [...this.committedCustomPairs];
         this.retryableCompareRefreshLock = retryableCompareRefresh;
         return {
           ok: false,
@@ -667,6 +736,7 @@ export class ConfigurationCompareWorkspace {
       const previousSession = this.session;
       this.applyWorkspaceState(refreshed);
       this.committedStrategy = this.strategy;
+      this.committedCustomPairs = [...this.customPairs];
       previousSession.dispose();
       this.locked = false;
       this.retryableCompareRefreshLock = false;
@@ -699,6 +769,7 @@ export class ConfigurationCompareWorkspace {
       this.retryableCompareRefreshLock = retryableCompareRefresh;
       if (options?.cancellation?.isCancellationRequested || isConfigurationCompareCancelled(error)) {
         this.strategy = this.committedStrategy;
+        this.customPairs = [...this.committedCustomPairs];
         return {
           ok: false,
           payload: this.payload,
@@ -707,6 +778,7 @@ export class ConfigurationCompareWorkspace {
         };
       }
       this.strategy = this.committedStrategy;
+      this.customPairs = [...this.committedCustomPairs];
       return {
         ok: false,
         payload: this.payload,
@@ -835,6 +907,16 @@ export class ConfigurationCompareWorkspace {
       : [...this.candidateFactories.keys()];
     this.comparisonInfo = state.comparisonInfo;
     this.bslModuleComparisons = new Map(state.bslModuleComparisons ?? []);
+    if (state.customPairs !== undefined) {
+      this.customPairs = state.customPairs.map((pair) => ({ ...pair }));
+      this.committedCustomPairs = state.customPairs.map((pair) => ({ ...pair }));
+    }
+    if (state.availablePairTargets !== undefined) {
+      this.availablePairTargets = {
+        left: [...state.availablePairTargets.left],
+        right: [...state.availablePairTargets.right],
+      };
+    }
   }
 
   private async materializeLegacyCandidates(
@@ -905,84 +987,4 @@ export class ConfigurationCompareWorkspace {
     this.previewCounter += 1;
     return `preview-${this.previewCounter}`;
   }
-}
-
-function currentSnapshotIds(session: CompareSession): Readonly<Partial<Record<CompareSide, string>>> {
-  const snapshotIds: Partial<Record<CompareSide, string>> = {};
-  for (const source of session.state.sources) {
-    if (source.role !== 'base' && source.snapshotId) {
-      snapshotIds[source.side] = source.snapshotId;
-    }
-  }
-
-  return snapshotIds;
-}
-
-function currentTargetHashes(
-  operations: readonly Pick<MergeCandidate, 'targetUri' | 'expectedOldHash'>[]
-): Readonly<Record<string, string>> {
-  return Object.fromEntries(
-    operations
-      .filter((operation) => operation.targetUri && operation.expectedOldHash)
-      .map((operation) => [operation.targetUri!, operation.expectedOldHash!])
-  );
-}
-
-function previewHasDestructiveOperations(preview: MergePreview): boolean {
-  return preview.operations.some((operation) => previewOperationIsDestructive(operation));
-}
-
-function previewOperationIsDestructive(
-  operation: MergePreview['operations'][number],
-  legacyNodeDestructive = false
-): boolean {
-  if (operation.kind === 'fileWrite') {
-    return (
-      operation.previewEffect === 'replace' ||
-      operation.previewEffect === 'delete' ||
-      Boolean(operation.expectedOldHash && operation.expectedOldHash !== MISSING_TARGET_HASH)
-    );
-  }
-  if (operation.kind === 'fileDelete') {
-    return true;
-  }
-  if (operation.previewEffect === 'replace' || operation.previewEffect === 'delete') {
-    return true;
-  }
-  return (
-    operation.fileOperation?.destructive === true ||
-    legacyNodeDestructive ||
-    operation.kind === 'xmlNodeDelete' ||
-    operation.kind === 'folderDelete' ||
-    operation.kind === 'bslRoutineDelete'
-  );
-}
-
-function safeRelativePreviewPath(value: string | undefined): string | undefined {
-  if (!value || !isCanonicalWitnessRelativePath(value, 'file')) {
-    return undefined;
-  }
-  return value.replace(/\\/g, '/');
-}
-
-function findNode(node: CompareTreeNode, id: string): CompareTreeNode | undefined {
-  if (node.id === id) {
-    return node;
-  }
-  for (const child of node.children) {
-    const found = findNode(child, id);
-    if (found) {
-      return found;
-    }
-  }
-
-  return undefined;
-}
-
-function randomBackupBasename(): string {
-  return `${randomUUID()}.bak`;
-}
-
-function isDefined<T>(value: T | undefined): value is T {
-  return value !== undefined;
 }

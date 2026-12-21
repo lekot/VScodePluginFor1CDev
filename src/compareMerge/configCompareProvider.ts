@@ -9,7 +9,10 @@ import type { MutationFailureProjection } from '../services/configurationSession
 import type { BslModuleComparisonResolution } from './bsl/bslModuleComparison';
 import { createBslModuleDiffController, type BslModuleDiffController } from './configCompareModuleDiff';
 import type { CompareTreeNode } from './compareTreeTypes';
-import type { CompareMessage } from './domain/compareContracts';
+import { parseWebviewMessage } from './configCompareMessageParser';
+export { parseWebviewMessage } from './configCompareMessageParser';
+import { pickCustomMetadataPair } from './configCompareCustomPairPicker';
+import type { CompareMessage, CustomMetadataPair } from './domain/compareContracts';
 import type { CompareBuildOptions, CompareBuildProgress } from './compareProgress';
 import type { CompareTreeProjection } from './projection/compareTreeProjection';
 import { buildCompareDisplayTree } from './projection/compareDisplayTree';
@@ -76,6 +79,15 @@ export type ConfigCompareWorkspaceLike = Pick<
     strategy: CompareJoinStrategy,
     options?: CompareBuildOptions
   ) => WorkspaceStrategyResult | Promise<WorkspaceStrategyResult>;
+  addCustomPair?: (
+    pair: CustomMetadataPair,
+    options?: CompareBuildOptions
+  ) => WorkspaceStrategyResult | Promise<WorkspaceStrategyResult>;
+  removeCustomPair?: (
+    pair: CustomMetadataPair,
+    options?: CompareBuildOptions
+  ) => WorkspaceStrategyResult | Promise<WorkspaceStrategyResult>;
+  getAvailablePairCandidates?: ConfigurationCompareWorkspace['getAvailablePairCandidates'];
 };
 
 export interface BindConfigurationCompareWebviewOptions {
@@ -352,7 +364,8 @@ export function bindConfigurationCompareWebview(
     if (
       state.busy &&
       !operationSource &&
-      (message.type === 'refresh' || message.type === 'setStrategy' || message.type === 'retry')
+      (message.type === 'refresh' || message.type === 'setStrategy' || message.type === 'retry' ||
+        message.type === 'addCustomPair' || message.type === 'removeCustomPair')
     ) {
       await rejectBusyMessage(panel.webview, workspace, title, state);
       return;
@@ -378,6 +391,33 @@ export function bindConfigurationCompareWebview(
         await runBuildOperation((buildOptions) => workspace.setStrategy
           ? Promise.resolve(workspace.setStrategy(message.strategy, buildOptions))
           : Promise.resolve({ ok: false, payload: workspace.payload, diagnostics: [] }));
+      } else if (message.type === 'addCustomPair') {
+        if (workspace.addCustomPair) {
+          let pair: CustomMetadataPair | undefined;
+          if (message.leftQualifiedName && message.rightQualifiedName) {
+            pair = { leftQualifiedName: message.leftQualifiedName, rightQualifiedName: message.rightQualifiedName };
+          } else {
+            const candidates = workspace.getAvailablePairCandidates?.() ?? { left: [], right: [] };
+            pair = await pickCustomMetadataPair({
+              leftCandidates: candidates.left,
+              rightCandidates: candidates.right,
+              presetLeft: message.leftQualifiedName,
+              presetRight: message.rightQualifiedName,
+            });
+          }
+          if (pair) {
+            const resolvedPair = pair;
+            await runBuildOperation((buildOptions) => Promise.resolve(workspace.addCustomPair!(resolvedPair, buildOptions)));
+          }
+        }
+      } else if (message.type === 'removeCustomPair') {
+        if (workspace.removeCustomPair) {
+          const targetPair: CustomMetadataPair = {
+            leftQualifiedName: message.leftQualifiedName,
+            rightQualifiedName: message.rightQualifiedName,
+          };
+          await runBuildOperation((buildOptions) => Promise.resolve(workspace.removeCustomPair!(targetPair, buildOptions)));
+        }
       } else {
         await handleWebviewMessage(
           panel.webview,
@@ -476,6 +516,8 @@ async function handleWebviewMessage(
     case 'refresh':
       await refresh(webview, workspace, title, state);
       return;
+    case 'addCustomPair':
+    case 'removeCustomPair':
     case 'cancel':
     case 'retry':
     case 'close':
@@ -728,6 +770,7 @@ export function toWebviewPayload(
     locked: lockedOverride ?? payload.locked,
     strategy: payload.strategy ?? 'right',
     bslModuleDiffNodeIds: [...(payload.bslModuleDiffNodeIds ?? [])],
+    customPairs: payload.customPairs?.map((pair) => ({ ...pair })),
     executableNodeIds: [...executableNodeIds],
     ...summarizeCanonicalSelection(payload.root, executableNodeIds),
     comparisonInfo: payload.comparisonInfo
@@ -852,74 +895,6 @@ function redactAppliedOperation(input: {
   };
 }
 
-export function parseWebviewMessage(message: unknown): ConfigCompareWebviewToHostMessage | undefined {
-  if (!isRecord(message) || typeof message.type !== 'string') {
-    return undefined;
-  }
-
-  switch (message.type) {
-    case 'ready':
-    case 'cancel':
-    case 'retry':
-    case 'close':
-    case 'refresh':
-      return hasOnlyKeys(message, ['type']) ? { type: message.type } : undefined;
-    case 'setStrategy':
-      return hasOnlyKeys(message, ['type', 'strategy']) && isCompareJoinStrategy(message.strategy)
-        ? { type: 'setStrategy', strategy: message.strategy }
-        : undefined;
-    case 'openBslModuleDiff':
-      return hasOnlyKeys(message, ['type', 'nodeId']) && typeof message.nodeId === 'string' && message.nodeId.length > 0
-        ? { type: 'openBslModuleDiff', nodeId: message.nodeId }
-        : undefined;
-    case 'selectionChanged':
-    case 'createPreview':
-      return hasOnlyKeys(message, ['type', 'nodeIds']) && isStringArray(message.nodeIds)
-        ? { type: message.type, nodeIds: message.nodeIds }
-        : undefined;
-    case 'approvePreview':
-      return hasOnlyKeys(message, ['type', 'previewId']) && typeof message.previewId === 'string'
-        ? { type: message.type, previewId: message.previewId }
-        : undefined;
-    case 'executeMerge':
-      return isExecuteMergeMessage(message)
-        ? {
-            type: 'executeMerge',
-            previewId: message.previewId,
-            destructiveConfirmed: message.destructiveConfirmed,
-          }
-        : undefined;
-    default:
-      return undefined;
-  }
-}
-function isExecuteMergeMessage(
-  message: Record<string, unknown>
-): message is { type: 'executeMerge'; previewId: string; destructiveConfirmed?: boolean } {
-  return (
-    hasOnlyAllowedKeys(message, ['type', 'previewId', 'destructiveConfirmed']) &&
-    message.type === 'executeMerge' &&
-    typeof message.previewId === 'string' &&
-    (message.destructiveConfirmed === undefined || typeof message.destructiveConfirmed === 'boolean')
-  );
-}
-function isCompareJoinStrategy(value: unknown): value is CompareJoinStrategy {
-  return value === 'left' || value === 'right' || value === 'full';
-}
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-function hasOnlyKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  const expected = new Set(keys);
-  return Object.keys(value).every((key) => expected.has(key)) && Object.keys(value).length === keys.length;
-}
-function hasOnlyAllowedKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  const expected = new Set(keys);
-  return Object.keys(value).every((key) => expected.has(key));
-}
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string');
-}
 function readConfigCompareWebviewTemplate(): string {
   const htmlPath = resolveConfigCompareWebviewHtmlPath();
   return htmlPath ? fs.readFileSync(htmlPath, 'utf8') : DEFAULT_CONFIG_COMPARE_WEBVIEW_HTML;
