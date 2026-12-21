@@ -316,7 +316,7 @@ function metadataOrderIdentity(element: XmlElement, kind: string): string | unde
 function metadataOrderScope(kind: string): Extract<XmlOrderScope, { kind: 'metadataChildObjects' }> | undefined {
   const supported = new Set<MetadataOrderKind>([
     'EnumValue', 'Attribute', 'TabularSection', 'Dimension', 'Resource', 'AddressingAttribute',
-    'AccountingFlag', 'ExtDimensionAccountingFlag', 'URLTemplate', 'Method', 'Operation', 'Parameter',
+    'AccountingFlag', 'ExtDimensionAccountingFlag', 'URLTemplate', 'Method', 'Operation', 'Parameter', 'Column',
   ]);
   return supported.has(kind as MetadataOrderKind)
     ? { kind: 'metadataChildObjects', elementKind: kind as MetadataOrderKind }

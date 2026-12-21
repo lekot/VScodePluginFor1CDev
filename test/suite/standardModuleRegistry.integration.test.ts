@@ -96,6 +96,10 @@ const EXPECTED_MODULES: Partial<
   [MetadataType.CommonModule]: [COMMON_MODULE],
   [MetadataType.HTTPService]: [COMMON_MODULE],
   [MetadataType.WebService]: [COMMON_MODULE],
+  [MetadataType.DocumentJournal]: [MANAGER_MODULE],
+  [MetadataType.SettingsStorage]: [MANAGER_MODULE],
+  [MetadataType.FilterCriterion]: [MANAGER_MODULE],
+  [MetadataType.IntegrationService]: [COMMON_MODULE],
   [MetadataType.Configuration]: [
     {
       kind: 'ManagedApplicationModule',

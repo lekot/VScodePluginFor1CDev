@@ -26,6 +26,12 @@ suite('Scoped Designer XML order profiles', () => {
       { ownerChain: ['AccumulationRegister'], childKind: 'Dimension' },
       { ownerChain: ['AccumulationRegister'], childKind: 'Resource' },
       { ownerChain: ['AccumulationRegister'], childKind: 'Attribute' },
+      { ownerChain: ['AccountingRegister'], childKind: 'Dimension' },
+      { ownerChain: ['AccountingRegister'], childKind: 'Resource' },
+      { ownerChain: ['CalculationRegister'], childKind: 'Resource' },
+      { ownerChain: ['CalculationRegister'], childKind: 'Dimension' },
+      { ownerChain: ['Sequence'], childKind: 'Dimension' },
+      { ownerChain: ['DocumentJournal'], childKind: 'Column' },
       { ownerChain: ['Task'], childKind: 'AddressingAttribute' },
       { ownerChain: ['ChartOfAccounts'], childKind: 'AccountingFlag' },
       { ownerChain: ['ChartOfAccounts'], childKind: 'ExtDimensionAccountingFlag' },
@@ -199,6 +205,67 @@ suite('Scoped Designer XML order profiles', () => {
     for (const xml of [foreignUuid, foreignOwnershipMarker, adoptedAncestor]) {
       assert.throws(() => applyXmlPatch(xml, metadataMovePatch(xml)), /order scope|owner|identity|UUID|ownership/iu);
     }
+  });
+
+  test('inserts CalculationRegister Resource before Attribute/Dimension and Dimension after Resource/Attribute and before Form', async () => {
+    const left = `<MetaDataObject xmlns="${MDCLASSES}" version="2.20"><CalculationRegister uuid="${uuid(20)}"><Properties><Name>Accruals</Name></Properties><ChildObjects>` +
+      metadataChild('Resource', 'Res1', 1) +
+      metadataChild('Attribute', 'Attr1', 2) +
+      metadataChild('Dimension', 'Dim1', 3) +
+      '<Form>ListForm</Form>' +
+      '</ChildObjects></CalculationRegister></MetaDataObject>';
+    const right = `<MetaDataObject xmlns="${MDCLASSES}" version="2.20"><CalculationRegister uuid="${uuid(20)}"><Properties><Name>Accruals</Name></Properties><ChildObjects>` +
+      metadataChild('Resource', 'Res1', 1) +
+      metadataChild('Resource', 'ResNew', 4) +
+      metadataChild('Attribute', 'Attr1', 2) +
+      metadataChild('Dimension', 'Dim1', 3) +
+      metadataChild('Dimension', 'DimNew', 5) +
+      '<Form>ListForm</Form>' +
+      '</ChildObjects></CalculationRegister></MetaDataObject>';
+
+    const compared = await metadataXmlAdapter.compare(makeInput(left, right, 'metadataXml', 'CalculationRegister'));
+    const candidates = await resolveCandidates(compared);
+    const inserts = candidates.filter((candidate) => candidate.xmlPatch?.kind === 'insertNode');
+    assert.strictEqual(inserts.length, 2, `expected Resource and Dimension inserts; got ${inserts.map((c) => c.nodeId).join(', ')}`);
+
+    const applied = applySelectedXmlPatches(left, inserts.map((candidate) => candidate.xmlPatch!));
+    assert.strictEqual(applied.ok, true, applied.ok ? undefined : applied.message);
+    if (!applied.ok) {return;}
+    const owner = elementChildren(parseXmlDocument(applied.source).root)[0]!;
+    const collection = elementChildren(owner).find((element) => element.localName === 'ChildObjects')!;
+    const kinds = elementChildren(collection).map((element) => element.localName);
+    assert.deepStrictEqual(kinds, ['Resource', 'Resource', 'Attribute', 'Dimension', 'Dimension', 'Form']);
+  });
+
+  test('inserts DocumentJournal Column before Form and merges Column properties semantically', async () => {
+    const left = `<MetaDataObject xmlns="${MDCLASSES}" version="2.20"><DocumentJournal uuid="${uuid(20)}"><Properties><Name>Journal</Name></Properties><ChildObjects>` +
+      `<Column uuid="${uuid(1)}"><Properties><Name>Col1</Name><Comment>old</Comment></Properties></Column>` +
+      '<Form>ListForm</Form>' +
+      '</ChildObjects></DocumentJournal></MetaDataObject>';
+    const right = `<MetaDataObject xmlns="${MDCLASSES}" version="2.20"><DocumentJournal uuid="${uuid(20)}"><Properties><Name>Journal</Name></Properties><ChildObjects>` +
+      `<Column uuid="${uuid(1)}"><Properties><Name>Col1</Name><Comment>new</Comment></Properties></Column>` +
+      `<Column uuid="${uuid(2)}"><Properties><Name>ColNew</Name><Comment>added</Comment></Properties></Column>` +
+      '<Form>ListForm</Form>' +
+      '</ChildObjects></DocumentJournal></MetaDataObject>';
+
+    const compared = await metadataXmlAdapter.compare(makeInput(left, right, 'metadataXml', 'DocumentJournal'));
+    const candidates = await resolveCandidates(compared);
+    const colInsert = candidates.find((candidate) => candidate.xmlPatch?.kind === 'insertNode' && orderScope(candidate.xmlPatch)?.kind === 'metadataChildObjects');
+    const commentEdit = candidates.find((candidate) => candidate.xmlPatch?.kind === 'replaceNode' && candidate.xmlPatch.target.pointer.includes('Comment'));
+    assert.ok(colInsert, 'expected DocumentJournal Column insert candidate');
+    assert.deepStrictEqual(orderScope(colInsert!.xmlPatch), { kind: 'metadataChildObjects', elementKind: 'Column' });
+    assert.ok(commentEdit, 'expected DocumentJournal Column Comment edit candidate');
+
+    const applied = applySelectedXmlPatches(left, [colInsert!.xmlPatch!, commentEdit!.xmlPatch!]);
+    assert.strictEqual(applied.ok, true, applied.ok ? undefined : applied.message);
+    if (!applied.ok) {return;}
+    const owner = elementChildren(parseXmlDocument(applied.source).root)[0]!;
+    const collection = elementChildren(owner).find((element) => element.localName === 'ChildObjects')!;
+    const columns = elementChildren(collection).filter((element) => element.localName === 'Column');
+    assert.deepStrictEqual(elementChildren(collection).map((element) => element.localName), ['Column', 'Column', 'Form']);
+    const col1Props = elementChildren(columns[0]!).find((element) => element.localName === 'Properties')!;
+    const col1Comment = elementChildren(col1Props).find((element) => element.localName === 'Comment')!;
+    assert.strictEqual(col1Comment.children.map((child) => child.kind === 'text' ? child.text : '').join(''), 'new');
   });
 });
 

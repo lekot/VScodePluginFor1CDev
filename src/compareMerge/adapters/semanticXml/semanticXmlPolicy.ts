@@ -41,7 +41,7 @@ export const DESCRIPTOR_OBJECT_NAMES = new Set([
   'IntegrationService', 'Interface', 'Language', 'Report', 'Role', 'ScheduledJob',
   'SessionParameter', 'SettingsStorage', 'Style', 'Subsystem', 'Task', 'WebService',
   'URLTemplate', 'Method', 'Operation', 'Parameter', 'AddressingAttribute',
-  'AccountingFlag', 'ExtDimensionAccountingFlag',
+  'AccountingFlag', 'ExtDimensionAccountingFlag', 'Column',
   'WSReference', 'XDTOPackage',
 ]);
 const METADATA_COMPLEX_NAMES = new Set([
@@ -50,7 +50,7 @@ const METADATA_COMPLEX_NAMES = new Set([
   'Synonym', 'Comment', 'ExtendedDescription', 'StandardAttributes', 'StandardAttribute',
   'GeneratedType', 'TabularSection', 'Attribute', 'Dimension', 'Resource', 'Recalculation',
   'Command', 'Form', 'Template', 'Picture', 'TableParts', 'URLTemplate', 'Method',
-  'Operation', 'Parameter', 'AddressingAttribute', 'AccountingFlag', 'ExtDimensionAccountingFlag',
+  'Operation', 'Parameter', 'AddressingAttribute', 'AccountingFlag', 'ExtDimensionAccountingFlag', 'Column',
 ]);
 
 const ROOT_NAMESPACE_BY_KIND: Record<SemanticXmlKind, string> = {

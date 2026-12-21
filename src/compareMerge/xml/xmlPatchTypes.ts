@@ -14,7 +14,8 @@ export type XmlOrderScope =
         | 'URLTemplate'
         | 'Method'
         | 'Operation'
-        | 'Parameter';
+        | 'Parameter'
+        | 'Column';
     }
   | {
       kind: 'formSection';

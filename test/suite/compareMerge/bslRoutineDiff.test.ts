@@ -719,7 +719,7 @@ suite('BslRoutineDiff', () => {
               ? '.ValueManager'
               : '';
       const expectedId = descriptor.kind === 'CommonModule'
-        ? descriptor.metadataType === 'HTTPService' || descriptor.metadataType === 'WebService'
+        ? descriptor.metadataType === 'HTTPService' || descriptor.metadataType === 'WebService' || descriptor.metadataType === 'IntegrationService'
           ? `${descriptor.metadataType}.${objectName}`
           : `CommonModule.${objectName}`
         : `${descriptor.metadataType}.${objectName}${idSuffix}`;
