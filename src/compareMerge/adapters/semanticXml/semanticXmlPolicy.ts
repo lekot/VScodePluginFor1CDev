@@ -43,15 +43,30 @@ export const DESCRIPTOR_OBJECT_NAMES = new Set([
   'SessionParameter', 'SettingsStorage', 'Style', 'Subsystem', 'Task', 'WebService',
   'URLTemplate', 'Method', 'Operation', 'Parameter', 'AddressingAttribute',
   'AccountingFlag', 'ExtDimensionAccountingFlag', 'Column',
-  'WSReference', 'XDTOPackage',
+  'WSReference', 'XDTOPackage', 'IntegrationServiceChannel',
 ]);
 const METADATA_COMPLEX_NAMES = new Set([
   'MetaDataObject', 'Properties', 'ChildObjects', 'Type', 'StringQualifiers', 'NumberQualifiers',
-  'DateQualifiers', 'Content', 'item', 'Item', 'lang', 'content', 'Presentation', 'Title',
+  'DateQualifiers', 'BinaryDataQualifiers', 'Content', 'item', 'Item', 'lang', 'content', 'Presentation', 'Title',
   'Synonym', 'Comment', 'ExtendedDescription', 'StandardAttributes', 'StandardAttribute',
   'GeneratedType', 'TabularSection', 'Attribute', 'Dimension', 'Resource', 'Recalculation',
   'Command', 'Form', 'Template', 'Picture', 'TableParts', 'URLTemplate', 'Method',
   'Operation', 'Parameter', 'AddressingAttribute', 'AccountingFlag', 'ExtDimensionAccountingFlag', 'Column',
+  'IntegrationServiceChannel',
+  'ToolTip', 'Format', 'EditFormat',
+  'ObjectPresentation', 'ExtendedObjectPresentation',
+  'ListPresentation', 'ExtendedListPresentation',
+  'RecordPresentation', 'ExtendedRecordPresentation',
+  'Explanation', 'ExtendedPresentation', 'ShortPresentation',
+  'BriefInformation', 'DetailedInformation', 'Copyright',
+  'VendorInformationAddress', 'ConfigurationInformationAddress',
+  'ChoiceParameterLinks', 'Link', 'ChoiceParameters', 'value', 'Value', 'LinkByType',
+  'InputByString', 'DataLockFields',
+  'Characteristics', 'Characteristic', 'CharacteristicTypes', 'CharacteristicValues',
+  'Source', 'CommandParameterType', 'RegisterRecords', 'RegisteredDocuments',
+  'BasedOn', 'Owners', 'References', 'Use', 'UsePurposes', 'XDTOPackages',
+  'BaseCalculationTypes', 'Documents', 'Visibility',
+  'StandardTabularSections', 'StandardTabularSection',
 ]);
 
 const ROOT_NAMESPACE_BY_KIND: Record<SemanticXmlKind, string> = {

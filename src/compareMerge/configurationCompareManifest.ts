@@ -1,6 +1,6 @@
 import * as path from 'path';
 
-import type { MetadataIdentity, MatchResult } from './domain/compareContracts';
+import type { CustomMetadataPair, MetadataIdentity, MatchResult } from './domain/compareContracts';
 import { awaitAllSettled } from './compareBuildPipeline';
 import { throwIfCompareCancelled, type CompareCancellationToken } from './compareCancellation';
 import { indexMetadataFolder, type PrefetchedDirectoryEntry } from './metadata/metadataIndexer';
@@ -17,6 +17,7 @@ export async function discoverConfigurationCompareManifest(input: {
   rightDescriptorRawHashes?: Map<string, string>;
   leftDiscoveredDirectoryEntries?: Map<string, readonly PrefetchedDirectoryEntry[]>;
   rightDiscoveredDirectoryEntries?: Map<string, readonly PrefetchedDirectoryEntry[]>;
+  customPairs?: readonly CustomMetadataPair[];
 }): Promise<{
   leftMetadata: MetadataIdentity[];
   rightMetadata: MetadataIdentity[];
@@ -55,7 +56,7 @@ export async function discoverConfigurationCompareManifest(input: {
     }),
   ]);
   throwIfCompareCancelled(input.cancellation);
-  const metadata = matchMetadataIdentities({ left: leftMetadata, right: rightMetadata });
+  const metadata = matchMetadataIdentities({ left: leftMetadata, right: rightMetadata, customPairs: input.customPairs });
   throwIfCompareCancelled(input.cancellation);
   return { leftMetadata, rightMetadata, metadata, cfeMarkerSeen };
 }

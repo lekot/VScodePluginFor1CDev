@@ -7,6 +7,7 @@ import { createCompactLinkedModuleSnapshot } from '../linkedDesignerContext';
 import type { LinkedFormModuleSnapshot } from '../linkedDesignerTypes';
 import { normalizeAbsolutePath, stripHash } from '../linkedDesignerUtils';
 import type { BslRoutineDiffProjectionInput } from '../projection/compareTreeProjection';
+import type { CustomBslModulePair } from './bslCustomPairing';
 import { hashTextUtf8, type BslModuleComparisonReference } from './bslModuleComparison';
 import { indexBslModuleSource, type BslModuleIndexEntry } from './bslModuleIndexer';
 import { diffBslModules, type BslRoutineDiffResult } from './bslRoutineDiff';
@@ -19,6 +20,7 @@ export interface StreamPairedBslModulesInput {
   readonly rightFiles: readonly ResolvedBslInventoryFile[];
   readonly excludedModuleIds: ReadonlySet<string>;
   readonly changedFormModuleIds?: ReadonlySet<string>;
+  readonly customPairs?: readonly CustomBslModulePair[];
   readonly leftSuppressedUnmatchedPaths: ReadonlySet<string>;
   readonly rightSuppressedUnmatchedPaths: ReadonlySet<string>;
   readonly leftRawHashes?: ReadonlyMap<string, string>;
@@ -67,9 +69,23 @@ export async function streamPairedBslModules(
   const moduleIds = new Set([...leftByModuleId.keys(), ...rightByModuleId.keys()]);
   const paired: Array<{
     moduleId: string;
+    isCustomPair?: boolean;
     leftFile: ResolvedBslInventoryFile & { identity: NonNullable<ResolvedBslInventoryFile['identity']> };
     rightFile: ResolvedBslInventoryFile & { identity: NonNullable<ResolvedBslInventoryFile['identity']> };
   }> = [];
+
+  const customLeftIds = new Set((input.customPairs ?? []).map((pair) => pair.leftFile.identity.moduleId));
+  const customRightIds = new Set((input.customPairs ?? []).map((pair) => pair.rightFile.identity.moduleId));
+  for (const pair of input.customPairs ?? []) {
+    if (!input.excludedModuleIds.has(pair.moduleId)) {
+      paired.push({
+        moduleId: pair.moduleId,
+        isCustomPair: true,
+        leftFile: pair.leftFile,
+        rightFile: pair.rightFile,
+      });
+    }
+  }
 
   for (const moduleId of [...moduleIds].sort(compareCodeUnits)) {
     if (input.excludedModuleIds.has(moduleId)) {
@@ -81,13 +97,21 @@ export async function streamPairedBslModules(
       const leftFile = leftMatches[0]!;
       const rightFile = rightMatches[0]!;
       if (leftFile.identity && rightFile.identity) {
-        paired.push({
-          moduleId,
-          leftFile: leftFile as typeof leftFile & { identity: NonNullable<ResolvedBslInventoryFile['identity']> },
-          rightFile: rightFile as typeof rightFile & { identity: NonNullable<ResolvedBslInventoryFile['identity']> },
-        });
+        if (!customLeftIds.has(leftFile.identity.moduleId) && !customRightIds.has(rightFile.identity.moduleId)) {
+          paired.push({
+            moduleId,
+            leftFile: leftFile as typeof leftFile & { identity: NonNullable<ResolvedBslInventoryFile['identity']> },
+            rightFile: rightFile as typeof rightFile & { identity: NonNullable<ResolvedBslInventoryFile['identity']> },
+          });
+        }
         continue;
       }
+    }
+    if (leftMatches.length === 1 && rightMatches.length === 0 && customLeftIds.has(leftMatches[0]!.identity?.moduleId ?? '')) {
+      continue;
+    }
+    if (rightMatches.length === 1 && leftMatches.length === 0 && customRightIds.has(rightMatches[0]!.identity?.moduleId ?? '')) {
+      continue;
     }
     if (leftMatches.length === 1 && rightMatches.length === 0
       && input.leftSuppressedUnmatchedPaths.has(normalizeAbsolutePath(leftMatches[0]!.filePath))) {
@@ -233,7 +257,7 @@ export async function streamPairedBslModules(
         const effectiveRightSource = rightSource ?? effectiveLeftSource;
         const leftEntry = indexBslModuleSource({ identity: leftFile.identity, source: effectiveLeftSource });
         const rightEntry = indexBslModuleSource({ identity: rightFile.identity, source: effectiveRightSource });
-        const diff = diffBslModules({ left: leftEntry, right: rightEntry });
+        const diff = diffBslModules({ left: leftEntry, right: rightEntry, allowCustomPair: batch[i]!.isCustomPair });
         const candidateFactoriesForModule = new Map<string, ExecutableCandidateFactory>();
         const blockedRoutineReasons = input.registerCandidates({
           left: leftEntry,

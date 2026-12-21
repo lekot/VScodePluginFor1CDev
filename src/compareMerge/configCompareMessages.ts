@@ -1,6 +1,6 @@
 import type { CompareTreeStats } from './compareTreeTypes';
 import type { CompareDisplayNode } from './projection/compareDisplayTree';
-import type { CompareMessage } from './domain/compareContracts';
+import type { CompareMessage, CustomMetadataPair } from './domain/compareContracts';
 import type {
   CompareJoinStrategy,
   ConfigurationCompareInfo,
@@ -15,6 +15,8 @@ export type ConfigCompareWebviewToHostMessage =
   | { type: 'retry' }
   | { type: 'close' }
   | { type: 'setStrategy'; strategy: CompareJoinStrategy }
+  | { type: 'addCustomPair'; leftQualifiedName?: string; rightQualifiedName?: string }
+  | { type: 'removeCustomPair'; leftQualifiedName: string; rightQualifiedName: string }
   | { type: 'openBslModuleDiff'; nodeId: string }
   | { type: 'selectionChanged'; nodeIds: string[] }
   | { type: 'createPreview'; nodeIds: string[] }
@@ -36,6 +38,7 @@ export interface ConfigCompareWebviewPayloadDto {
   unresolvedConflictCount?: number;
   comparisonInfo?: ConfigurationCompareInfo;
   bslModuleDiffNodeIds?: string[];
+  customPairs?: readonly CustomMetadataPair[];
 }
 
 export interface ConfigComparePreviewItemDto extends WorkspacePreviewItemDto {

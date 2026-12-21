@@ -12,7 +12,12 @@ export type PreviewApprovalState = 'draft' | 'approved' | 'executed';
 export type MetadataIdentityConfidence = 'strong' | 'nameOnly';
 export type MetadataNameSource = 'xmlPropertiesName' | 'fileName' | 'folderName' | 'callerInput';
 export type MetadataUuidSource = 'xmlAttribute' | 'missing';
-export type MetadataMatchKind = 'uuid' | 'qualifiedName';
+export type MetadataMatchKind = 'uuid' | 'qualifiedName' | 'manual';
+
+export interface CustomMetadataPair {
+  readonly leftQualifiedName: string;
+  readonly rightQualifiedName: string;
+}
 export type IdentityConflictKind =
   | 'sameUuidDifferentName'
   | 'sameNameDifferentUuid'

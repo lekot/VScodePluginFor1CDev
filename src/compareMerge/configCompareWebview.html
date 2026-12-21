@@ -157,6 +157,7 @@
       <button id="selectAllChangesButton" class="secondary">Выбрать все изменения</button>
       <button id="selectVisibleButton" class="secondary">Выбрать видимые</button>
       <button id="clearSelectionButton" class="secondary">Снять выбор</button>
+      <button id="customPairButton" class="secondary" title="Вручную сопоставить два объекта одного типа">Сопоставить объекты…</button>
     </section>
     <section class="actionbar" aria-label="Действия сравнения">
       <button id="previewButton" disabled>Просмотреть изменения</button>
@@ -252,6 +253,7 @@
       selectAllChangesButton: document.getElementById('selectAllChangesButton'),
       selectVisibleButton: document.getElementById('selectVisibleButton'),
       clearSelectionButton: document.getElementById('clearSelectionButton'),
+      customPairButton: document.getElementById('customPairButton'),
       previewButton: document.getElementById('previewButton'),
       approveButton: document.getElementById('approveButton'),
       executeButton: document.getElementById('executeButton'),
@@ -301,6 +303,9 @@
     });
     elements.clearSelectionButton.addEventListener('click', () => {
       if (isInteractive()) setSelection([]);
+    });
+    elements.customPairButton.addEventListener('click', () => {
+      if (isInteractive()) vscode.postMessage({ type: 'addCustomPair' });
     });
     elements.previewButton.addEventListener('click', () => {
       if (isInteractive()) vscode.postMessage({ type: 'createPreview', nodeIds: selectedExecutableIds() });
@@ -645,6 +650,9 @@
       elements.refreshButton.disabled = !ready || state.busy;
       elements.selectVisibleButton.disabled = !actionable || state.visibleCandidateIds.length === 0;
       elements.clearSelectionButton.disabled = !actionable || selected.length === 0;
+      const isExtensionMode = state.payload?.comparisonInfo?.mode === 'extension';
+      elements.customPairButton.classList.toggle('hidden', isExtensionMode);
+      elements.customPairButton.disabled = !actionable || isExtensionMode;
       elements.selectionText.textContent = state.locked
         ? 'Состояние заблокировано; обновите сравнение.'
         : selected.length === 0
@@ -1030,7 +1038,59 @@
       if (node.replacement === true) {
         contents.push(renderReplacementAction(node));
       }
+      if (node.customPair) {
+        contents.push(renderRemoveCustomPairAction(node));
+      } else if (
+        !state.payload?.comparisonInfo &&
+        node.kind === 'metadataOwner' &&
+        (node.status === 'leftOnly' || node.status === 'rightOnly') &&
+        node.identities?.length === 1 &&
+        node.metadataType
+      ) {
+        contents.push(renderAddCustomPairAction(node));
+      }
       elements.details.replaceChildren(...contents);
+    }
+
+    function renderAddCustomPairAction(node) {
+      const section = document.createElement('section');
+      section.className = 'replacement-action-section';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'secondary custom-pair-add-action';
+      button.textContent = 'Сопоставить с другим объектом…';
+      button.disabled = !isInteractive();
+      button.addEventListener('click', () => {
+        const identity = node.identities[0];
+        const message = node.status === 'leftOnly'
+          ? { type: 'addCustomPair', leftQualifiedName: identity.qualifiedName }
+          : { type: 'addCustomPair', rightQualifiedName: identity.qualifiedName };
+        vscode.postMessage(message);
+      });
+      section.append(button);
+      return section;
+    }
+
+    function renderRemoveCustomPairAction(node) {
+      const section = document.createElement('section');
+      section.className = 'replacement-action-section';
+      const info = document.createElement('p');
+      info.className = 'muted';
+      info.textContent = `Ручное сопоставление: ${node.customPair.leftQualifiedName} ↔ ${node.customPair.rightQualifiedName}`;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'secondary custom-pair-remove-action';
+      button.textContent = 'Снять сопоставление';
+      button.disabled = !isInteractive();
+      button.addEventListener('click', () => {
+        vscode.postMessage({
+          type: 'removeCustomPair',
+          leftQualifiedName: node.customPair.leftQualifiedName,
+          rightQualifiedName: node.customPair.rightQualifiedName,
+        });
+      });
+      section.append(info, button);
+      return section;
     }
 
     function renderReplacementAction(node) {

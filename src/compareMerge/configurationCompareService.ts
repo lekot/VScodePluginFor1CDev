@@ -45,7 +45,9 @@ import {
   buildAdapterCompareResults,
 } from './compareBuildPipeline';
 import { CompareSession } from './domain/compareSession';
-import type { CompareMessage, CompareSide, MetadataIdentity } from './domain/compareContracts';
+import { resolveCustomBslModulePairs } from './bsl/bslCustomPairing';
+import { availablePairTargetsFromMetadata } from './customPairing';
+import type { CompareMessage, CompareSide, CustomMetadataPair, MetadataIdentity } from './domain/compareContracts';
 import {
   appendHashedBslArtifacts,
   hydrateConfigurationInventoryFromManifest,
@@ -128,6 +130,7 @@ export interface ConfigurationCompareInput extends CompareBuildOptions {
   extensionBaseRoots?: Readonly<Partial<Record<CompareSide, string>>>;
   limits?: ConfigurationCompareLimits;
   io?: ConfigurationCompareIo;
+  customPairs?: readonly CustomMetadataPair[];
 }
 
 export interface ConfigurationCompareIo {
@@ -172,8 +175,8 @@ export async function buildConfigurationCompare(
     backupRootPath: input.backupRootPath,
     mutationEngine: input.mutationEngine,
     configurationId: input.configurationId,
-    refreshWorkspace: (strategy, options) =>
-      buildConfigurationCompareState({ ...refreshInput, ...options }, strategy),
+    refreshWorkspace: (strategy, options, customPairs) =>
+      buildConfigurationCompareState({ ...refreshInput, ...options, customPairs }, strategy),
   });
 
   return {
@@ -248,6 +251,7 @@ async function buildConfigurationCompareState(
       rightDescriptorRawHashes,
       leftDiscoveredDirectoryEntries,
       rightDiscoveredDirectoryEntries,
+      customPairs: input.customPairs,
     });
     if (cfeMarkerSeen) {
       leftDiscoveredDirectoryEntries.clear();
@@ -344,10 +348,16 @@ async function buildConfigurationCompareState(
         locationResolver: (filePath) => locateMetadataFileWithinRoot(filePath, rightRootPath),
       }),
     ]);
+    const customBslPairs = resolveCustomBslModulePairs({
+      matches: metadata.matches,
+      leftFiles: leftResolution.files,
+      rightFiles: rightResolution.files,
+    });
     const retention = selectBslSourceRetention({
       left: leftResolution.files,
       right: rightResolution.files,
       matchedFormModuleIds: collectMatchedFormModuleIds(metadata.matches),
+      customPairs: customBslPairs,
     });
     const deferredPackageBslPaths = collectUnmatchedLinkedDesignerBslPaths({
       metadata,
@@ -525,6 +535,7 @@ async function buildConfigurationCompareState(
       rightFiles: rightResolution.files,
       excludedModuleIds: rootModuleIds,
       changedFormModuleIds,
+      customPairs: customBslPairs,
       leftSuppressedUnmatchedPaths: collectBslPathsOwnedBy(metadata.unmatchedLeft, leftManifest),
       rightSuppressedUnmatchedPaths: collectBslPathsOwnedBy(metadata.unmatchedRight, rightManifest),
       leftRawHashes: leftCollection.rawFileHashes,
@@ -737,6 +748,8 @@ async function buildConfigurationCompareState(
       candidateFactories,
       mergeableNodeIds: [...candidateFactories.keys(), ...(rootPropertiesHostContext ? [...rootPropertiesHostContext.selectionsByNodeId.keys()] : [])],
       bslModuleComparisons,
+      customPairs: [...(input.customPairs ?? [])],
+      availablePairTargets: availablePairTargetsFromMetadata(leftMetadata, rightMetadata),
       materializeSelection: (nodeIds) => materializeLinkedDesignerSelection(materializerContext, nodeIds),
     };
   } catch (error) {

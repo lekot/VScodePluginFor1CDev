@@ -1,5 +1,6 @@
 import type {
   CompareSide,
+  CustomMetadataPair,
   IdentityConflict,
   MatchResult,
   MetadataIdentity,
@@ -9,6 +10,7 @@ import type {
 export interface MetadataMatchInput {
   left: MetadataIdentity[];
   right: MetadataIdentity[];
+  customPairs?: readonly CustomMetadataPair[];
 }
 
 export function matchMetadataIdentities(input: MetadataMatchInput): MatchResult {
@@ -21,7 +23,61 @@ export function matchMetadataIdentities(input: MetadataMatchInput): MatchResult 
 
   const matchedLeft = new Set<MetadataIdentity>();
   const matchedRight = new Set<MetadataIdentity>();
+  const manuallyMatchedLeft = new Set<MetadataIdentity>();
+  const manuallyMatchedRight = new Set<MetadataIdentity>();
   const matches: MatchResult['matches'] = [];
+
+  for (const pair of input.customPairs ?? []) {
+    const left = resolveUniqueByQualifiedName(input.left, pair.leftQualifiedName, blocked);
+    const right = resolveUniqueByQualifiedName(input.right, pair.rightQualifiedName, blocked);
+    if (!left || !right) {
+      diagnostics.push({
+        severity: 'warning',
+        code: 'CUSTOM_PAIR_NOT_FOUND',
+        phase: 'compare',
+        blocking: false,
+        message: `Manual pair ${pair.leftQualifiedName} <-> ${pair.rightQualifiedName} cannot be resolved.`,
+        path: left?.filePath ?? right?.filePath,
+        identities: [left, right].filter((item): item is MetadataIdentity => Boolean(item)),
+      });
+      continue;
+    }
+    if (left.metadataType !== right.metadataType) {
+      diagnostics.push({
+        severity: 'warning',
+        code: 'CUSTOM_PAIR_TYPE_MISMATCH',
+        phase: 'compare',
+        blocking: false,
+        message: `Manual pair ${left.qualifiedName} (${left.metadataType}) <-> ${right.qualifiedName} (${right.metadataType}) has mismatched metadata types.`,
+        path: left.filePath,
+        identities: [left, right],
+      });
+      continue;
+    }
+    if (matchedLeft.has(left) || matchedRight.has(right)) {
+      diagnostics.push({
+        severity: 'warning',
+        code: 'CUSTOM_PAIR_CONFLICT',
+        phase: 'compare',
+        blocking: false,
+        message: `Manual pair ${left.qualifiedName} <-> ${right.qualifiedName} conflicts with an earlier manual pair.`,
+        path: left.filePath,
+        identities: [left, right],
+      });
+      continue;
+    }
+    matches.push({
+      left,
+      right,
+      matchKind: 'manual',
+      confidence: 'nameOnly',
+    });
+    matchedLeft.add(left);
+    matchedRight.add(right);
+    manuallyMatchedLeft.add(left);
+    manuallyMatchedRight.add(right);
+  }
+
   const rightByUuid = uniqueBy(input.right, (identity) => identity.uuid);
   const rightByName = uniqueBy(input.right, (identity) => identity.qualifiedName);
 
@@ -59,12 +115,12 @@ export function matchMetadataIdentities(input: MetadataMatchInput): MatchResult 
   }
 
   for (const left of input.left) {
-    if (blocked.has(left)) {
+    if (blocked.has(left) || manuallyMatchedLeft.has(left)) {
       continue;
     }
 
     const right = rightByName.get(left.qualifiedName);
-    if (!right || blocked.has(right)) {
+    if (!right || blocked.has(right) || manuallyMatchedRight.has(right)) {
       continue;
     }
 
@@ -230,4 +286,26 @@ function groupBy(
   }
 
   return groups;
+}
+
+function resolveUniqueByQualifiedName(
+  identities: readonly MetadataIdentity[],
+  qualifiedName: string,
+  blocked: ReadonlySet<MetadataIdentity>
+): MetadataIdentity | undefined {
+  const target = qualifiedName.trim().normalize('NFC');
+  if (!target) {
+    return undefined;
+  }
+  const available = identities.filter((identity) => !blocked.has(identity));
+  const exact = available.filter((identity) => identity.qualifiedName.normalize('NFC') === target);
+  if (exact.length === 1) {
+    return exact[0];
+  }
+  if (exact.length > 1) {
+    return undefined;
+  }
+  const folded = target.toLocaleLowerCase('en-US');
+  const ci = available.filter((identity) => identity.qualifiedName.normalize('NFC').toLocaleLowerCase('en-US') === folded);
+  return ci.length === 1 ? ci[0] : undefined;
 }

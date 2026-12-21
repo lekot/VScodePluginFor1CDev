@@ -46,11 +46,12 @@ export interface BslRoutineDiffResult {
 export interface BslRoutineDiffInput {
   left: BslModuleIndexEntry;
   right: BslModuleIndexEntry;
+  allowCustomPair?: boolean;
 }
 
 export function diffBslModules(input: BslRoutineDiffInput): BslRoutineDiffResult {
   const diagnostics = [...input.left.diagnostics, ...input.right.diagnostics];
-  const identityDiagnostic = validateIdentity(input.left.identity, input.right.identity);
+  const identityDiagnostic = validateIdentity(input.left.identity, input.right.identity, input.allowCustomPair);
   if (identityDiagnostic) {
     diagnostics.push(identityDiagnostic);
   }
@@ -379,9 +380,10 @@ function indexCommonRoutineOrder(routines: readonly BslRoutineInfo[]): Map<strin
 
 function validateIdentity(
   left: BslModuleIdentity,
-  right: BslModuleIdentity
+  right: BslModuleIdentity,
+  allowCustomPair?: boolean
 ): BslModuleDiagnostic | undefined {
-  if (left.moduleId === right.moduleId) {
+  if (left.moduleId === right.moduleId || (allowCustomPair === true && left.moduleKind === right.moduleKind)) {
     return undefined;
   }
 

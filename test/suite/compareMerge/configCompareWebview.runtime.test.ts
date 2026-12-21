@@ -464,6 +464,99 @@ suite('ConfigCompareWebview runtime', () => {
       dom.window.close();
     }
   });
+
+  test('renders custom pair toolbar and details actions and hides them in extension mode', () => {
+    const cfPayload: ConfigCompareWebviewPayload = {
+      root: testNode('configCompare', 'Compare', 'configCompare', 'changed', {
+        children: [
+          testNode('metadata', 'Metadata', 'metadataGroup', 'changed', {
+            children: [
+              testNode('unmatched-right', 'SourceCat', 'metadataObject', 'rightOnly', {
+                presentation: {
+                  ownerKey: 'Catalog:name:Catalog.SourceCat',
+                  ownerAliases: ['Catalog:name:Catalog.SourceCat'],
+                  metadataType: 'Catalog',
+                  qualifiedName: 'Catalog.SourceCat',
+                  identities: [{ side: 'right', qualifiedName: 'Catalog.SourceCat', uuid: 'r-uuid' }],
+                },
+              }),
+              testNode('manual-pair', 'TargetCat', 'metadataMatch', 'changed', {
+                presentation: {
+                  ownerKey: 'Catalog:name:Catalog.TargetCat',
+                  ownerAliases: ['Catalog:name:Catalog.TargetCat'],
+                  metadataType: 'Catalog',
+                  qualifiedName: 'Catalog.TargetCat',
+                  customPair: { leftQualifiedName: 'Catalog.TargetCat', rightQualifiedName: 'Catalog.SourceCat2' },
+                  identities: [
+                    { side: 'left', qualifiedName: 'Catalog.TargetCat', uuid: 'l-uuid' },
+                    { side: 'right', qualifiedName: 'Catalog.SourceCat2', uuid: 'r2-uuid' },
+                  ],
+                },
+              }),
+            ],
+          }),
+        ],
+      }),
+      stats: { total: 2, different: 2, mergeable: 0 },
+      sourceRoots: { left: 'Цель', right: 'Источник' },
+      locked: false,
+      strategy: 'full',
+      customPairs: [{ leftQualifiedName: 'Catalog.TargetCat', rightQualifiedName: 'Catalog.SourceCat2' }],
+    };
+
+    const posted: Array<{ type: string; leftQualifiedName?: string; rightQualifiedName?: string }> = [];
+    const { dom, errors } = createDom({ generation: 0, status: 'ready' }, posted, cfPayload, []);
+    try {
+      const document = dom.window.document;
+      const toolbarButton = document.getElementById('customPairButton') as HTMLButtonElement;
+      assert.ok(toolbarButton);
+      assert.strictEqual(toolbarButton.classList.contains('hidden'), false);
+      assert.strictEqual(toolbarButton.disabled, false);
+      toolbarButton.click();
+
+      expandVisibleGroups(document);
+      const unmatchedRow = [...document.querySelectorAll<HTMLElement>('#rows [role="treeitem"]')]
+        .find((row) => row.querySelector('.row-label')?.textContent === 'SourceCat');
+      assert.ok(unmatchedRow, 'expected unmatched SourceCat row');
+      unmatchedRow!.click();
+      const addAction = document.querySelector<HTMLButtonElement>('.custom-pair-add-action');
+      assert.ok(addAction, 'expected add custom pair button in details');
+      addAction!.click();
+
+      const manualRow = [...document.querySelectorAll<HTMLElement>('#rows [role="treeitem"]')]
+        .find((row) => row.querySelector('.row-label')?.textContent === 'TargetCat ↔ SourceCat2');
+      assert.ok(manualRow, 'expected manual pair row label');
+      manualRow!.click();
+      const removeAction = document.querySelector<HTMLButtonElement>('.custom-pair-remove-action');
+      assert.ok(removeAction, 'expected remove custom pair button in details');
+      removeAction!.click();
+
+      assert.deepStrictEqual(
+        JSON.parse(JSON.stringify(posted.filter((m) => m.type === 'addCustomPair' || m.type === 'removeCustomPair'))),
+        [
+          { type: 'addCustomPair' },
+          { type: 'addCustomPair', rightQualifiedName: 'Catalog.SourceCat' },
+          { type: 'removeCustomPair', leftQualifiedName: 'Catalog.TargetCat', rightQualifiedName: 'Catalog.SourceCat2' },
+        ]
+      );
+      assert.ok(errors.length === 0, errors.join('\n'));
+    } finally {
+      dom.window.close();
+    }
+
+    const extPayload: ConfigCompareWebviewPayload = {
+      ...cfPayload,
+      comparisonInfo: { mode: 'extension', targetLabel: 'ExtA', sourceLabel: 'ExtB', limitations: [] },
+    };
+    const ext = createDom({ generation: 0, status: 'ready' }, [], extPayload, []);
+    try {
+      const toolbarButton = ext.dom.window.document.getElementById('customPairButton') as HTMLButtonElement;
+      assert.strictEqual(toolbarButton.classList.contains('hidden'), true);
+      assert.strictEqual(toolbarButton.disabled, true);
+    } finally {
+      ext.dom.window.close();
+    }
+  });
 });
 
 function createDom(

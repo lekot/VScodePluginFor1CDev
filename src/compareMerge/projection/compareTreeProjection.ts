@@ -131,6 +131,7 @@ function projectMetadata(
 }
 
 function projectMetadataMatch(match: MatchResult['matches'][number]): CompareTreeNode {
+  const isManual = match.matchKind === 'manual';
   const status: CompareTreeStatus =
     match.left.qualifiedName === match.right.qualifiedName ? 'equal' : 'changed';
   return leafNode({
@@ -143,7 +144,7 @@ function projectMetadataMatch(match: MatchResult['matches'][number]): CompareTre
     mergeable: false,
     payloadRef: `metadataMatch:${match.left.qualifiedName}`,
     mergeState:
-      status === 'equal'
+      status === 'equal' || isManual
         ? undefined
         : {
             state: 'readOnly',
@@ -154,6 +155,14 @@ function projectMetadataMatch(match: MatchResult['matches'][number]): CompareTre
       ownerAliases: metadataOwnerAliases([match.left, match.right]),
       metadataType: match.right.metadataType || match.left.metadataType,
       qualifiedName: match.right.qualifiedName || match.left.qualifiedName,
+      ...(isManual
+        ? {
+            customPair: {
+              leftQualifiedName: match.left.qualifiedName,
+              rightQualifiedName: match.right.qualifiedName,
+            },
+          }
+        : {}),
       identities: [match.left, match.right].map((identity) => ({
         side: identity.side,
         qualifiedName: identity.qualifiedName,
