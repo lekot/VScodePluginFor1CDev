@@ -174,5 +174,5 @@ function xmlKindForOperation(kind: MergeCandidate['kind']): XmlPatchPayload['kin
 
 function isSemanticXmlKind(value: unknown): value is NonNullable<XmlPatchPayload['semanticKind']> {
   return value === 'metadataXml' || value === 'formXml' || value === 'predefinedXml' ||
-    value === 'roleRightsXml' || value === 'dcsXml';
+    value === 'roleRightsXml' || value === 'dcsXml' || value === 'xdtoXml';
 }

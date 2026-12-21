@@ -26,6 +26,7 @@ export const HARD_DIAGNOSTIC_CODES = new Set([
   'XML_DCS_DATASET_TYPE_UNSUPPORTED', 'XML_DCS_DATA_SOURCE_TYPE_UNSUPPORTED', 'XML_DCS_UNION_EMPTY', 'XML_DCS_REQUIRED_FIELD_MISSING',
   'XML_DCS_DUPLICATE_FIELD', 'XML_DCS_IDENTITY_MISSING', 'XML_DCS_DUPLICATE_IDENTITY',
   'XML_RIGHTS_IDENTITY_MISSING', 'XML_RIGHTS_DUPLICATE_IDENTITY',
+  'XML_XDTO_PARSE_FAILED', 'XML_XDTO_IDENTITY_MISSING', 'XML_XDTO_DUPLICATE_IDENTITY', 'XML_XDTO_UNBOUND_QNAME_PREFIX',
 ]);
 
 export const DESCRIPTOR_OBJECT_NAMES = new Set([
@@ -59,6 +60,7 @@ const ROOT_NAMESPACE_BY_KIND: Record<SemanticXmlKind, string> = {
   predefinedXml: 'http://v8.1c.ru/8.3/xcf/predef',
   roleRightsXml: 'http://v8.1c.ru/8.2/roles',
   dcsXml: 'http://v8.1c.ru/8.1/data-composition-system/schema',
+  xdtoXml: 'http://v8.1c.ru/8.1/xdto',
 };
 const SUPPORTED_ONEC_NAMESPACES = new Set([
   'http://v8.1c.ru/8.3/MDClasses',
@@ -83,6 +85,7 @@ const SUPPORTED_ONEC_NAMESPACES = new Set([
   'http://v8.1c.ru/8.1/data-composition-system/core',
   'http://v8.1c.ru/8.1/data-composition-system/settings',
   'http://v8.1c.ru/8.1/data-composition-system/area-template',
+  'http://v8.1c.ru/8.1/xdto',
 ]);
 const SUPPORTED_EXTERNAL_NAMESPACES = new Set([
   'http://www.w3.org/2001/XMLSchema',
@@ -95,7 +98,7 @@ export const SHARED_FORM_VALUE_STRUCTURES = new Set([
 
 export function isSupportedRootNamespace(element: XmlElement, kind: SemanticXmlKind): boolean {
   const namespace = namespaceUriForName(element);
-  if (kind === 'roleRightsXml' || kind === 'dcsXml') {
+  if (kind === 'roleRightsXml' || kind === 'dcsXml' || kind === 'xdtoXml') {
     return namespace === ROOT_NAMESPACE_BY_KIND[kind];
   }
   return !namespace || namespace === ROOT_NAMESPACE_BY_KIND[kind];
@@ -117,9 +120,11 @@ export function isSupportedOneCXmlNamespace(namespace: string | undefined): bool
 
 export function isProtectedXmlAttribute(name: string, kind: SemanticXmlKind): boolean {
   const local = localName(name);
-  return IDENTITY_ATTRIBUTE_NAMES.has(local.toLowerCase()) ||
+  const lower = local.toLowerCase();
+  return IDENTITY_ATTRIBUTE_NAMES.has(lower) ||
     name === 'xmlns' || name.startsWith('xmlns:') ||
-    (kind === 'metadataXml' && local.toLowerCase() === 'type' && name.startsWith('xsi:'));
+    (kind === 'xdtoXml' && (lower === 'namespace' || lower === 'schemalocation' || lower === 'ref')) ||
+    (kind === 'metadataXml' && lower === 'type' && name.startsWith('xsi:'));
 }
 
 export function isKnownMetadataStructure(name: string): boolean {

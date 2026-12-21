@@ -145,7 +145,7 @@ export async function materializeExtensionSelection(
       const artifact = selection.adoptedArtifact;
       if (selection.kind !== 'metadataXml' && selection.kind !== 'formXml') {
         return artifact === undefined
-          && (selection.kind === 'predefinedXml' || selection.kind === 'roleRightsXml' || selection.kind === 'dcsXml');
+          && (selection.kind === 'predefinedXml' || selection.kind === 'roleRightsXml' || selection.kind === 'dcsXml' || selection.kind === 'xdtoXml');
       }
       if (selection.kind === 'formXml' && matchesCapturedAdoptedOwnFormSelection(row!, selection)) {
         return artifact === undefined;

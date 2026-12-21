@@ -11,6 +11,7 @@ import { predefinedXmlAdapter } from '../adapters/predefinedXmlAdapter';
 import { roleRightsXmlAdapter } from '../adapters/roleRightsXmlAdapter';
 import { applyRoleRightsProjectionIssues } from '../adapters/roleRightsXmlAdapter';
 import { dcsXmlAdapter } from '../adapters/dcsXmlAdapter';
+import { xdtoXmlAdapter } from '../adapters/xdtoXmlAdapter';
 import { captureMergePath } from '../merge/mergeSnapshot';
 import { replaceRootUuid } from './extensionXmlOverlay';
 import type { ExtensionIndexedObject, ExtensionMetadataIndex } from './extensionMetadataIndex';
@@ -103,6 +104,7 @@ const XML_FILES = [
   { kind: 'predefinedXml' as const, fileName: 'predefined.xml', adapter: predefinedXmlAdapter, label: 'Предопределённые данные' },
   { kind: 'roleRightsXml' as const, fileName: 'rights.xml', adapter: roleRightsXmlAdapter, label: 'Права роли' },
   { kind: 'dcsXml' as const, fileName: 'template.xml', adapter: dcsXmlAdapter, label: 'Схема компоновки данных' },
+  { kind: 'xdtoXml' as const, fileName: 'package.bin', adapter: xdtoXmlAdapter, label: 'XDTO-пакет' },
 ];
 
 export async function projectExtensionSemanticNodes(

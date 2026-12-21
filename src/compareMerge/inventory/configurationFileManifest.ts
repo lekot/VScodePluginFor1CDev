@@ -461,7 +461,7 @@ function artifactKindHint(filePath: string, isDescriptor: boolean): Configuratio
   const basename = path.basename(filePath).toLowerCase();
   if (basename === 'form.xml') {return 'formXml';}
   if (basename === 'predefined.xml') {return 'predefinedXml';}
-  if (basename === 'rights.xml' || basename === 'template.xml') {return 'rootProbeRequired';}
+  if (basename === 'rights.xml' || basename === 'template.xml' || basename === 'package.bin' || basename === 'package.xdto') {return 'rootProbeRequired';}
   return 'binaryOrOpaqueFile';
 }
 

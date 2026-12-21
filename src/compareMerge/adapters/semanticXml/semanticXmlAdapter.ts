@@ -201,7 +201,8 @@ export function buildXmlAdapterResult(
   }
 
   const expectedRoot = kind === 'metadataXml' ? 'MetaDataObject' : kind === 'formXml' ? 'Form'
-    : kind === 'predefinedXml' ? 'PredefinedData' : kind === 'roleRightsXml' ? 'Rights' : 'DataCompositionSchema';
+    : kind === 'predefinedXml' ? 'PredefinedData' : kind === 'roleRightsXml' ? 'Rights'
+    : kind === 'dcsXml' ? 'DataCompositionSchema' : 'package';
   if (localName(left.name) !== expectedRoot || localName(right.name) !== expectedRoot ||
     !isSupportedRootNamespace(left.dom, kind) || !isSupportedRootNamespace(right.dom, kind)) {
     diagnostics.push({

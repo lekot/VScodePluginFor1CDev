@@ -21,9 +21,10 @@ import {
 import { DESCRIPTOR_OBJECT_NAMES, isSupportedOneCXmlNamespace, metadataChildNameScope } from './semanticXmlPolicy';
 import { roleRightsDiagnostics } from './semanticXmlRights';
 import { dcsDiagnostics } from './semanticXmlDcs';
+import { xdtoDiagnostics } from './semanticXmlXdto';
 import { getNormalizedMetadataReferenceSet } from './semanticXmlSourceWitnesses';
 
-export type SemanticXmlKind = 'metadataXml' | 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml';
+export type SemanticXmlKind = 'metadataXml' | 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml' | 'xdtoXml';
 
 export interface SemanticXmlValidationContext {
   baselineSource?: string;
@@ -105,7 +106,8 @@ function expectedRootName(kind: SemanticXmlKind): string {
   if (kind === 'metadataXml') {return 'MetaDataObject';}
   if (kind === 'formXml') {return 'Form';}
   if (kind === 'predefinedXml') {return 'PredefinedData';}
-  return kind === 'roleRightsXml' ? 'Rights' : 'DataCompositionSchema';
+  if (kind === 'roleRightsXml') {return 'Rights';}
+  return kind === 'dcsXml' ? 'DataCompositionSchema' : 'package';
 }
 
 function collectDiagnostics(
@@ -128,7 +130,7 @@ function collectDiagnostics(
   }
   const expectedNamespace = ROOT_NAMESPACE_BY_KIND[kind];
   const rootNamespace = namespaceUriForName(root);
-  if ((kind === 'roleRightsXml' || kind === 'dcsXml') ? rootNamespace !== expectedNamespace : Boolean(rootNamespace && rootNamespace !== expectedNamespace)) {
+  if ((kind === 'roleRightsXml' || kind === 'dcsXml' || kind === 'xdtoXml') ? rootNamespace !== expectedNamespace : Boolean(rootNamespace && rootNamespace !== expectedNamespace)) {
     diagnostics.push(diagnostic('XML_ROOT_NAMESPACE_UNSUPPORTED', `Корневой элемент ${root.name} использует неподдерживаемое пространство имён «${rootNamespace}».`, root));
   }
 
@@ -172,6 +174,9 @@ function collectDiagnostics(
   }
   if (kind === 'dcsXml') {
     diagnostics.push(...dcsDiagnostics(root, context));
+  }
+  if (kind === 'xdtoXml') {
+    diagnostics.push(...xdtoDiagnostics(root, source));
   }
   return diagnostics;
 }
@@ -347,6 +352,7 @@ function duplicateCode(kind: SemanticXmlKind): string {
   if (kind === 'predefinedXml') {return 'XML_PREDEFINED_DUPLICATE_ID';}
   if (kind === 'roleRightsXml') {return 'XML_RIGHTS_DUPLICATE_IDENTITY';}
   if (kind === 'dcsXml') {return 'XML_DCS_DUPLICATE_IDENTITY';}
+  if (kind === 'xdtoXml') {return 'XML_XDTO_DUPLICATE_IDENTITY';}
   return 'XML_METADATA_DUPLICATE_ID';
 }
 
@@ -609,6 +615,7 @@ const ROOT_NAMESPACE_BY_KIND: Record<SemanticXmlKind, string> = {
   predefinedXml: 'http://v8.1c.ru/8.3/xcf/predef',
   roleRightsXml: 'http://v8.1c.ru/8.2/roles',
   dcsXml: 'http://v8.1c.ru/8.1/data-composition-system/schema',
+  xdtoXml: 'http://v8.1c.ru/8.1/xdto',
 };
 const REFERENCE_DIAGNOSTIC_CODES = new Set([
   'XML_FORM_ATTRIBUTE_REFERENCE', 'XML_FORM_COMMAND_REFERENCE', 'XML_FORM_ELEMENT_REFERENCE',

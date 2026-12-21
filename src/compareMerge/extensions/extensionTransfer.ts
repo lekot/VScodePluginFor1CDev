@@ -75,7 +75,7 @@ export interface ExtensionMaterializerInput {
 export interface ExtensionSemanticSelection {
   readonly nodeId: string;
   readonly rowId: string;
-  readonly kind: 'metadataXml' | 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml';
+  readonly kind: 'metadataXml' | 'formXml' | 'predefinedXml' | 'roleRightsXml' | 'dcsXml' | 'xdtoXml';
   readonly targetRelativePath: string;
   readonly sourceRelativePath: string;
   readonly targetHash: string;

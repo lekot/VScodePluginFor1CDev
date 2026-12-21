@@ -2,6 +2,7 @@ import { XMLValidator } from 'fast-xml-parser';
 import { getMetadataTypeDescriptorByRootTag } from '../../constants/metadataTypeDescriptors';
 import { encodeXmlAddressComponent, type XmlAddress } from './xmlAddress';
 import { compareOrdinalStrings } from '../ordinalStringOrder';
+import { structuredXdtoXmlIdentity, XDTO_XML_NAMESPACE } from './xmlDomXdtoIdentity';
 
 const MD_CLASSES_XML_NAMESPACE = 'http://v8.1c.ru/8.3/MDClasses';
 const FILE_BACKED_METADATA_REGISTRATION_KINDS = new Set(['Form', 'Template', 'Command']);
@@ -287,7 +288,7 @@ function structuredDesignerXmlIdentity(element: XmlElement): string | undefined 
   const name = element.localName;
   const rightsNamespace = 'http://v8.1c.ru/8.2/roles';
   const dcsNamespace = 'http://v8.1c.ru/8.1/data-composition-system/schema';
-
+  if (namespace === XDTO_XML_NAMESPACE && parent && elementNamespace(parent) === XDTO_XML_NAMESPACE) { return structuredXdtoXmlIdentity(element, parent, { elementNamespace, expandQName, normalizeValue: normalizeXmlIdentityValue }); }
   if (namespace === rightsNamespace && parent && elementNamespace(parent) === rightsNamespace) {
     const directName = directTextInNamespace(element, 'name', rightsNamespace);
     if (name === 'object' && parent.localName === 'Rights' && directName) {
