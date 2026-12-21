@@ -131,6 +131,67 @@ suite('ConfigurationCompareService', () => {
     }
   });
 
+  test('compares and produces routine-level BSL candidates for DocumentJournal, SettingsStorage, FilterCriterion, and IntegrationService', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'compare-extra-std-modules-'));
+    const leftRoot = path.join(tempRoot, 'left');
+    const rightRoot = path.join(tempRoot, 'right');
+    const backupRoot = path.join(tempRoot, 'backup');
+    const targets = [
+      { folder: 'DocumentJournals', tag: 'DocumentJournal', name: 'JournalOne', file: 'ManagerModule.bsl', uuid: '00000000-0000-4000-8000-000000000101' },
+      { folder: 'SettingsStorages', tag: 'SettingsStorage', name: 'StorageOne', file: 'ManagerModule.bsl', uuid: '00000000-0000-4000-8000-000000000102' },
+      { folder: 'FilterCriteria', tag: 'FilterCriterion', name: 'FilterOne', file: 'ManagerModule.bsl', uuid: '00000000-0000-4000-8000-000000000103' },
+      { folder: 'IntegrationServices', tag: 'IntegrationService', name: 'ServiceOne', file: 'Module.bsl', uuid: '00000000-0000-4000-8000-000000000104' },
+    ];
+    try {
+      const childObjects = targets.map((t) => `<${t.tag}>${t.name}</${t.tag}>`).join('');
+      for (const [root, isRight] of [[leftRoot, false], [rightRoot, true]] as const) {
+        await writeFile(
+          path.join(root, 'Configuration.xml'),
+          `<MetaDataObject><Configuration uuid="00000000-0000-4000-8000-000000000100"><Properties><Name>Cfg</Name></Properties><ChildObjects>${childObjects}</ChildObjects></Configuration></MetaDataObject>`,
+        );
+        for (const t of targets) {
+          await writeFile(
+            path.join(root, t.folder, `${t.name}.xml`),
+            `<MetaDataObject><${t.tag} uuid="${t.uuid}"><Properties><Name>${t.name}</Name></Properties></${t.tag}></MetaDataObject>`,
+          );
+          const bsl = isRight
+            ? 'Procedure Base()\nEndProcedure\n\nProcedure AddedFromRight()\nEndProcedure\n'
+            : 'Procedure Base()\nEndProcedure\n';
+          await writeFile(path.join(root, t.folder, t.name, 'Ext', t.file), bsl);
+        }
+      }
+
+      const state = await buildConfigurationCompare({
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: backupRoot,
+      });
+      try {
+        const routineNodes: CompareTreeNode[] = [];
+        const walk = (node: CompareTreeNode): void => {
+          if (node.kind === 'bslRoutine') {
+            routineNodes.push(node);
+          }
+          for (const child of node.children) {
+            walk(child);
+          }
+        };
+        walk(state.projection.root);
+        for (const t of targets) {
+          const added = routineNodes.find(
+            (node) => node.label.includes('AddedFromRight') && node.id.includes(t.name),
+          );
+          assert.ok(added, `expected routine-level BSL node for ${t.tag}.${t.name}; got ${routineNodes.map((n) => n.id).join(' | ')}`);
+          assert.strictEqual(added?.mergeable, true, `AddedFromRight in ${t.tag}.${t.name} must be mergeable`);
+        }
+      } finally {
+        state.session.dispose();
+      }
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
   test('captures a detached CF root view without cloning discarded root subtrees', () => {
     const xml = [
       '<p:MetaDataObject xmlns:p="http://v8.1c.ru/8.3/MDClasses" version="2.17">',

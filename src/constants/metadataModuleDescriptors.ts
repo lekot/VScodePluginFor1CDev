@@ -244,6 +244,30 @@ export const METADATA_STANDARD_MODULE_DESCRIPTORS: readonly MetadataStandardModu
     label: 'Модуль',
   },
   {
+    metadataType: MetadataType.DocumentJournal,
+    kind: 'ManagerModule',
+    fileName: 'ManagerModule.bsl',
+    label: 'Модуль менеджера',
+  },
+  {
+    metadataType: MetadataType.SettingsStorage,
+    kind: 'ManagerModule',
+    fileName: 'ManagerModule.bsl',
+    label: 'Модуль менеджера',
+  },
+  {
+    metadataType: MetadataType.FilterCriterion,
+    kind: 'ManagerModule',
+    fileName: 'ManagerModule.bsl',
+    label: 'Модуль менеджера',
+  },
+  {
+    metadataType: MetadataType.IntegrationService,
+    kind: 'CommonModule',
+    fileName: 'Module.bsl',
+    label: 'Модуль',
+  },
+  {
     metadataType: MetadataType.Configuration,
     kind: 'ManagedApplicationModule',
     fileName: 'ManagedApplicationModule.bsl',

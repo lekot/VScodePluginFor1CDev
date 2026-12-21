@@ -8,7 +8,7 @@ export const LOGFORM_ORDER_NAMESPACE = 'http://v8.1c.ru/8.3/xcf/logform';
 const UUID_PATTERN = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu;
 const METADATA_ORDER_KINDS = new Set([
   'EnumValue', 'Attribute', 'TabularSection', 'Dimension', 'Resource', 'AddressingAttribute',
-  'AccountingFlag', 'ExtDimensionAccountingFlag', 'URLTemplate', 'Method', 'Operation', 'Parameter',
+  'AccountingFlag', 'ExtDimensionAccountingFlag', 'URLTemplate', 'Method', 'Operation', 'Parameter', 'Column',
 ]);
 const FORM_SECTION_CHILDREN: Readonly<Record<string, string>> = {
   Attributes: 'Attribute',
@@ -43,9 +43,12 @@ export function supportsMetadataOrderScope(container: XmlElement, elementKind: s
   if (metadataSchemaRank(container, elementKind) === undefined || !hasSafeMetadataCollectionShape(container, elementKind)) {return false;}
   if (owner.parent === root) {
     if (elementKind === 'EnumValue') {return owner.localName === 'Enum';}
-    if (owner.localName === 'InformationRegister' || owner.localName === 'AccumulationRegister') {
+    if (owner.localName === 'InformationRegister' || owner.localName === 'AccumulationRegister' ||
+      owner.localName === 'AccountingRegister' || owner.localName === 'CalculationRegister') {
       return ['Dimension', 'Resource'].includes(elementKind) || rootDescriptorAllows(owner.localName, elementKind);
     }
+    if (owner.localName === 'Sequence' && elementKind === 'Dimension') {return true;}
+    if (owner.localName === 'DocumentJournal' && elementKind === 'Column') {return true;}
     if (owner.localName === 'Task' && elementKind === 'AddressingAttribute') {return true;}
     if (owner.localName === 'ChartOfAccounts' && ['AccountingFlag', 'ExtDimensionAccountingFlag'].includes(elementKind)) {return true;}
     if (owner.localName === 'HTTPService' && elementKind === 'URLTemplate') {return true;}
@@ -154,12 +157,14 @@ function rootMetadataOrder(rootKind: string): string[] {
   const descriptor = getMetadataTypeDescriptorByRootTag(rootKind);
   const supportsGeneric = (kind: 'Attribute' | 'TabularSection'): boolean =>
     Boolean(descriptor?.structure.hasChildObjects && descriptor.genericRootChildObjectKinds.includes(kind));
-  if (rootKind === 'InformationRegister' || rootKind === 'AccumulationRegister') {
+  if (rootKind === 'InformationRegister' || rootKind === 'AccumulationRegister' || rootKind === 'AccountingRegister') {
     return ['Dimension', 'Resource', ...(supportsGeneric('Attribute') ? ['Attribute'] : []), ...(supportsGeneric('TabularSection') ? ['TabularSection'] : []), 'Form', 'Template', 'Command', 'Picture'];
   }
-  if (rootKind === 'AccountingRegister' || rootKind === 'CalculationRegister') {
-    return ['Dimension', 'Resource', ...(supportsGeneric('Attribute') ? ['Attribute'] : []), ...(supportsGeneric('TabularSection') ? ['TabularSection'] : []), 'Form', 'Template', 'Command', 'Picture'];
+  if (rootKind === 'CalculationRegister') {
+    return ['Resource', ...(supportsGeneric('Attribute') ? ['Attribute'] : []), 'Dimension', 'Form', 'Template', 'Command', 'Picture'];
   }
+  if (rootKind === 'DocumentJournal') {return ['Column', 'Form', 'Template', 'Command'];}
+  if (rootKind === 'Sequence') {return ['Dimension'];}
   if (rootKind === 'ChartOfAccounts') {
     return ['Dimension', 'AccountingFlag', 'ExtDimensionAccountingFlag', ...(supportsGeneric('Attribute') ? ['Attribute'] : []), ...(supportsGeneric('TabularSection') ? ['TabularSection'] : []), 'Form', 'Template', 'Command', 'Picture'];
   }

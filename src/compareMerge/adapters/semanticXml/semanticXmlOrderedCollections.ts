@@ -19,7 +19,7 @@ type FormSection = 'Attributes' | 'Commands' | 'Parameters';
 type MetadataOrderKind = Extract<XmlOrderScope, { kind: 'metadataChildObjects' }>['elementKind'];
 const METADATA_ORDER_KINDS: readonly MetadataOrderKind[] = [
   'EnumValue', 'Attribute', 'TabularSection', 'Dimension', 'Resource', 'AddressingAttribute',
-  'AccountingFlag', 'ExtDimensionAccountingFlag', 'URLTemplate', 'Method', 'Operation', 'Parameter',
+  'AccountingFlag', 'ExtDimensionAccountingFlag', 'URLTemplate', 'Method', 'Operation', 'Parameter', 'Column',
 ];
 const FORM_SECTIONS: ReadonlyMap<FormSection, string> = new Map([
   ['Attributes', 'Attribute'],
