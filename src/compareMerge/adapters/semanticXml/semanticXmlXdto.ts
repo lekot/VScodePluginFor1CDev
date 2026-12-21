@@ -3,7 +3,7 @@ import { buildXmlAddress, elementChildren, type XmlElement } from '../../xml/xml
 import { namespaceUriForName, unboundQNamePrefix } from './semanticXmlIdentity';
 import type { SemanticXmlDiagnostic } from './semanticXmlValidator';
 
-export const XDTO_NAMESPACE = 'http://v8.1c.ru/8.1/xdto';
+export const XDTO_NAMESPACE = 'http://v8.1c.ru/8.1/xdto'; // NOSONAR: fixed 1C XML namespace; no network request is made.
 const XML_SCHEMA_INSTANCE_NAMESPACE = 'http://www.w3.org/2001/XMLSchema-instance';
 const SINGLE_QNAME_ATTRIBUTES = new Set(['type', 'base', 'ref', 'itemType']);
 

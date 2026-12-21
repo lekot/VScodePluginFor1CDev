@@ -303,6 +303,7 @@ export const coreSuiteFiles: string[] = [
   'suite/compareMerge/semanticXmlDeepMerge.test.js',
   'suite/compareMerge/roleRightsXmlAdapter.test.js',
   'suite/compareMerge/dcsXmlAdapter.test.js',
+  'suite/compareMerge/xdtoXmlAdapter.test.js',
   'suite/compareMerge/xmlDomDiffPatch.test.js',
   'suite/compareMerge/xmlMoveBatch.test.js',
   'suite/compareMerge/linkedDesignerPackageBinding.test.js',

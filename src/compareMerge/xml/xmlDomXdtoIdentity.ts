@@ -1,6 +1,6 @@
 import type { XmlElement } from './xmlDom';
 
-export const XDTO_XML_NAMESPACE = 'http://v8.1c.ru/8.1/xdto';
+export const XDTO_XML_NAMESPACE = 'http://v8.1c.ru/8.1/xdto'; // NOSONAR: fixed 1C XML namespace; no network request is made.
 
 export function structuredXdtoXmlIdentity(
   element: XmlElement,
