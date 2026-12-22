@@ -4,7 +4,7 @@
 
 Дать стандартному MCP-клиенту полный доступ к существующему Agent API расширения без дублирования предметной логики. MCP является новым транспортом над теми же VS Code Agent-командами: каждый профильный dispatcher валидирует выбранную операцию и вызывает ровно одну команду через `vscode.commands.executeCommand`. `cdt_catalog` описывает закрытый каталог и команду не вызывает. Legacy Agent Bridge `/command` остаётся совместимым.
 
-Нормативная граница Agent API — функция `registerAgentCommands` в `src/agent/agentCommands.ts`. MCP по умолчанию публикует семь компактных tools; закрытый каталог содержит 100 операций: 89 core-операций, 3 task-команды и 8 repository-команд.
+Нормативная граница Agent API — функция `registerAgentCommands` в `src/agent/agentCommands.ts`. MCP по умолчанию публикует семь компактных tools; закрытый каталог содержит 107 операций: 90 core-операций, 3 task-команды, 8 repository-команд и 6 compare-команд.
 
 Четыре UI-команды расширения не являются Agent API, не возвращают `AgentResult` и находятся вне scope:
 
@@ -27,9 +27,9 @@
 | `cdt_verify_live` | `verify_live` | Проверка внешней системы |
 | `cdt_catalog` | — | Перечень операций и описание одной схемы |
 
-Первые шесть принимают strict input `{ operation, arguments }`. `operation` — имя операции из полного каталога и допустимо только в своём profile; `arguments` валидируется исходной strict Zod-схемой операции до dispatch. Ошибка профиля или аргументов не вызывает Agent-команду. `cdt_catalog({})` возвращает имена, описания и profile всех 100 операций; `cdt_catalog({ operation })` возвращает JSON Schema выбранной операции. Refinements, которые невозможно выразить стандартной JSON Schema, остаются runtime-проверкой Agent/Zod операции. Каталог read-only и closed-world.
+Первые шесть принимают strict input `{ operation, arguments }`. `operation` — имя операции из полного каталога и допустимо только в своём profile; `arguments` валидируется исходной strict Zod-схемой операции до dispatch. Ошибка профиля или аргументов не вызывает Agent-команду. `cdt_catalog({})` возвращает имена, описания и profile всех 107 операций; `cdt_catalog({ operation })` возвращает JSON Schema выбранной операции. Refinements, которые невозможно выразить стандартной JSON Schema, остаются runtime-проверкой Agent/Zod операции. Каталог read-only и closed-world.
 
-Переменная среды `CDT_MCP_LEGACY_TOOLS=1` дополнительно регистрирует все 100 индивидуальных operation tool с исходными схемами. По умолчанию эти индивидуальные имена не публикуются. Direct Agent API и legacy Agent Bridge `/command` от этого флага не зависят.
+Переменная среды `CDT_MCP_LEGACY_TOOLS=1` дополнительно регистрирует все 107 индивидуальных operation tool с исходными схемами. По умолчанию эти индивидуальные имена не публикуются. Direct Agent API и legacy Agent Bridge `/command` от этого флага не зависят.
 
 Annotations профилей совпадают с исходной классификацией операций: `read` = T/F/T/F, `write` = F/T/F/F, `write_idempotent` = F/T/T/F, `read_live` = T/F/T/T, `write_live` = F/T/F/T, `verify_live` = F/F/F/T. Для `cdt_catalog` используется `read` (T/F/T/F).
 
@@ -57,6 +57,7 @@ Annotations профилей совпадают с исходной класси
 | `cdt_delete_tabular_section` | `1c-metadata-tree.agent.deleteTabularSection` | F/T/F/F |
 | `cdt_delete_object` | `1c-metadata-tree.agent.deleteObject` | F/T/F/F |
 | `cdt_rename_object` | `1c-metadata-tree.agent.renameObject` | F/T/F/F |
+| `cdt_duplicate_object` | `1c-metadata-tree.agent.duplicateObject` | F/T/F/F |
 | `cdt_set_properties` | `1c-metadata-tree.agent.setProperties` | F/T/F/F |
 | `cdt_roles_set_rights` | `1c-metadata-tree.agent.roles.setRights` | F/T/F/F |
 
@@ -263,6 +264,26 @@ Retryable selection учитывает только текущую master genera
 
 `xdto.exportXsd` без `outputPath` читает XSD, а с `outputPath` пишет файл через mutation plan. Статическая annotation отражает пишущий режим.
 
+### Сравнение и объединение конфигураций (Compare & Merge)
+
+| Tool | Agent command | R/D/I/O |
+|---|---|---|
+| `cdt_compare_start` | `1c-metadata-tree.agent.compare.start` | T/F/T/F |
+| `cdt_compare_list` | `1c-metadata-tree.agent.compare.list` | T/F/T/F |
+| `cdt_compare_pair` | `1c-metadata-tree.agent.compare.pair` | T/F/T/F |
+| `cdt_compare_preview` | `1c-metadata-tree.agent.compare.preview` | T/F/T/F |
+| `cdt_compare_execute` | `1c-metadata-tree.agent.compare.execute` | F/T/F/F |
+| `cdt_compare_close` | `1c-metadata-tree.agent.compare.close` | F/T/T/F |
+
+Правила контрактов compare-инструментов:
+
+- `compare.start`: `configurationId` и `targetPath` взаимоисключающие; `sourcePath` и `sourceConfigurationId` взаимоисключающие, причём один из них обязателен; поддерживаются `strategy` (`left | right | full`), `customPairs` и optional `background`.
+- `compare.pair`: `action` — `add | remove | list | candidates`; для `add` и `remove` обязательны непустые `leftQualifiedName` и `rightQualifiedName`; поддерживается optional `background`.
+- `compare.list`: `limit` — целое в диапазоне `1..200`, `offset` — целое `>= 0`; `status` — `equal | changed | leftOnly | rightOnly`; длинные значения обрезаются до 500 символов.
+- `compare.preview`: `nodeIds` — непустой массив непустых строк.
+- `compare.execute`: при `destructiveCount > 0` и `destructiveConfirmed !== true` возвращает `DESTRUCTIVE_CONFIRMATION_REQUIRED`; все записи идут исключительно через `ConfigurationCompareWorkspace.executeApprovedPreview` с CAS-проверками и backup (при известном `targetConfigurationId` — через очередь `ConfigurationSession`).
+- Реестр `AgentCompareSessionRegistry` удерживает до 8 активных сессий с LRU-вытеснением; `compare.close` идемпотентен.
+
 ## Input schemas
 
 Все schemas — strict objects: неизвестные поля запрещены, coercion строк/чисел/boolean отсутствует. Нормативный источник shape каждого input — соответствующий TypeScript DTO, импортированный `agentCommands.ts`, и фактическая runtime-валидация вызываемой Agent operation. MCP schema не вводит более узких ограничений ради удобства клиента. `properties` — `Record<string, unknown>`. Пустой объект является явным input для tools без параметров.
@@ -305,7 +326,8 @@ Retryable selection учитывает только текущую master genera
 - subsystem/characteristics: `{configurationId?,subsystemPath}`, `{configurationId?,subsystemPath,commandName,common}`, `{configurationId?,subsystemPath,entries: strict {commandName:string,commandGroup:string}[]}`, `{configurationId?,subsystemPath,order:string[]}`, `{configurationId?,path}`, `{configurationId?,path,predefinedName}`, `{configurationId?,path,predefinedName,types:string[]}`;
 - forms: discover `{}`; launch `{dbPath?|infobaseId?,platformPath?,port?,waitTimeoutMs?,background?}` with exactly one of `dbPath`/`infobaseId`; start `{driver?,port,host?,platformVersion?,background?}`; stop `{}`; shot `{file?,timeoutMs?,background?}`; status `{}`; native action union (`overview`, `commandInterface`, `executeCommand`, `find`, `readField`, `writeField`, `act`, `readTable`, `formContext`, `createSnapshot`, `compareSnapshot`, `listSnapshots`, `deleteSnapshot`, `uiLog`) with optional `timeoutMs` and `background`;
 - SKD: `{definitionFile?,value?,outputPath}`, `{templatePath,mode?,name?,batch?,limit?,offset?,outFile?}`, `{templatePath,operation,value,dataSet?,variant?,noSelection?}`, `{templatePath,detailed?,maxErrors?,outFile?}`;
-- XDTO: `{configurationId?}`, selector + `{includeSource?}`, selector + `{outputPath?,includeSource?}`, selector + `{inputPath?,source?}`, `{configurationId?,packageName,inputPath?,source?}`, selector + `{inputPath?,source?,includeTree?,joinStrategy?}`, selector + `{inputPath?,source?,selectedIds,joinStrategy?}`.
+- XDTO: `{configurationId?}`, selector + `{includeSource?}`, selector + `{outputPath?,includeSource?}`, selector + `{inputPath?,source?}`, `{configurationId?,packageName,inputPath?,source?}`, selector + `{inputPath?,source?,includeTree?,joinStrategy?}`, selector + `{inputPath?,source?,selectedIds,joinStrategy?}`;
+- compare: `{configurationId?,targetPath?,sourcePath?,sourceConfigurationId?,strategy?,customPairs?,background?}`, `{sessionId,query?,metadataType?,kind?,status?,mergeableOnly?,onlyDifferences?,limit?,offset?}`, `{sessionId,action,leftQualifiedName?,rightQualifiedName?,metadataType?,query?,limit?,background?}`, `{sessionId,nodeIds}`, `{sessionId,previewId,destructiveConfirmed?}`, `{sessionId}`.
 
 ## Dispatch, результаты и ошибки
 
@@ -359,13 +381,13 @@ Stop: запрет новых запросов → закрытие MCP sessions
 ## Критерии приёмки
 
 1. Official SDK client проходит `initialize → tools/list → tools/call → DELETE session` по discovery URL и Bearer token.
-2. Default `tools/list` содержит ровно семь уникальных compact tools; opt-in legacy добавляет 100 уникальных individual tools.
-3. `MCP_OPERATION_CATALOG` содержит 100 операций и точно покрывает все зарегистрированные Agent command IDs. Coverage-invariant test реально вызывает `registerAgentCommands` на VS Code stub, получает зарегистрированные IDs из `vscodeTestState.registeredCommandIds` и требует точного равенства с command IDs каталога; regex/source parsing не считается доказательством покрытия.
+2. Default `tools/list` содержит ровно семь уникальных compact tools; opt-in legacy добавляет 107 уникальных individual tools.
+3. `MCP_OPERATION_CATALOG` содержит 107 операций и точно покрывает все зарегистрированные Agent command IDs. Coverage-invariant test реально вызывает `registerAgentCommands` на VS Code stub, получает зарегистрированные IDs из `vscodeTestState.registeredCommandIds` и требует точного равенства с command IDs каталога; regex/source parsing не считается доказательством покрытия.
 4. Четыре перечисленные UI-команды отсутствуют в MCP catalog.
-5. Для всех 100 операций проверены имя, command id, strict schema, refinements и статические annotations; `cdt_catalog` сериализует JSON Schema каждой операции.
+5. Для всех 107 операций проверены имя, command id, strict schema, refinements и статические annotations; `cdt_catalog` сериализует JSON Schema каждой операции.
 6. MCP и прямой Agent-вызов дают семантически одинаковый `AgentResult`; invalid outer/inner input не dispatch-ится.
 7. Мутации проходят через существующие очереди Agent API; MCP не создаёт обходной write path.
 8. `debug.start`/`startFromBinding` не раскрывают connection strings или полный launch config ни в логах, ни в неуспешном `AgentResult.error`; отдельные тесты покрывают оба канала.
 9. Нет/неверный token, hostile Host/Origin и non-loopback peer отклоняются до dispatch.
 10. Legacy `/command`, discovery compatibility, lifecycle и cancellation semantics не регрессируют.
-11. Contract, coverage, security, lifecycle, `agentXdtoOperations` и official-client smoke tests входят в штатные core/smoke suites.
+11. Contract, coverage, security, lifecycle, `agentXdtoOperations`, `agentCompareOperations` и official-client smoke tests входят в штатные core/smoke suites.

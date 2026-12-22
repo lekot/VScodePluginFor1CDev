@@ -1,7 +1,7 @@
 # CDT 41 Agent API — Skill Reference
 
-Расширение CDT 41 для VS Code предоставляет **100** runtime-команд Agent API для программного
-управления метаданными, Хранилищем конфигурации, фоновыми задачами, CFE-проектами, поддержкой конфигурации, привязками, раскаткой, отладкой, статическими формами и формами enterprise,
+Расширение CDT 41 для VS Code предоставляет **107** runtime-команд Agent API для программного
+управления метаданными, Хранилищем конфигурации, фоновыми задачами, сравнением и объединением конфигураций, CFE-проектами, поддержкой конфигурации, привязками, раскаткой, отладкой, статическими формами и формами enterprise,
 СКД, XDTO-пакетами и внешними EPF/ERF 1С:Предприятие. Основной транспорт для агента — стандартный Streamable HTTP MCP;
 прямой вызов через `vscode.commands.executeCommand` и legacy `/command` остаются совместимыми.
 
@@ -46,7 +46,7 @@
 
 Подключите MCP-клиент к `mcp.url` и настройте заголовок `Authorization: Bearer <token>` из того же discovery-файла. Endpoint принимает `POST`, `GET` и `DELETE`, использует stateful sessions и отклоняет запросы без token, не с loopback-интерфейса либо с посторонним `Host`/`Origin`.
 
-По умолчанию MCP публикует **семь компактных tools**. Шесть диспетчеров покрывают все **100 операций Agent API** по статическим профилям; `cdt_catalog` перечисляет операции и выдаёт схему по запросу.
+По умолчанию MCP публикует **семь компактных tools**. Шесть диспетчеров покрывают все **107 операций Agent API** по статическим профилям; `cdt_catalog` перечисляет операции и выдаёт схему по запросу.
 
 | Tool | Для чего используется |
 |---|---|
@@ -58,11 +58,11 @@
 | `cdt_verify_live` | Verification against external systems |
 | `cdt_catalog` | List all operation names and profiles, or describe one operation schema |
 
-Шесть диспетчеров принимают `{ operation, arguments }`: `operation` — прежнее имя `cdt_*` из каталога, `arguments` — прежний input Agent-команды. `cdt_catalog({})` возвращает 100 имён, краткие описания и профили; `cdt_catalog({ operation: "cdt_debug_get_variables" })` возвращает JSON Schema одной операции. Все аргументы строго валидируются прежними Zod-схемами до вызова Agent-команды; невоплотимые в JSON Schema refinements остаются runtime-проверками. Полный нормативный mapping и annotations находятся в [MCP specification](../mcp-agent-adapter/spec.md).
+Шесть диспетчеров принимают `{ operation, arguments }`: `operation` — прежнее имя `cdt_*` из каталога, `arguments` — прежний input Agent-команды. `cdt_catalog({})` возвращает 107 имён, краткие описания и профили; `cdt_catalog({ operation: "cdt_debug_get_variables" })` возвращает JSON Schema одной операции. Все аргументы строго валидируются прежними Zod-схемами до вызова Agent-команды; невоплотимые в JSON Schema refinements остаются runtime-проверками. Полный нормативный mapping и annotations находятся в [MCP specification](../mcp-agent-adapter/spec.md).
 
 Например, чтение списка конфигураций вызывается как `cdt_read({ operation: "cdt_list_configurations", arguments: {} })`. Установка прав вызывается через `cdt_write({ operation: "cdt_roles_set_rights", arguments: { roleName: "Менеджер", objects: ["Catalog.Товары: @view"] } })`.
 
-Если процесс расширения запущен с `CDT_MCP_LEGACY_TOOLS=1`, к семи compact tools дополнительно регистрируются 100 индивидуальных имён операций с исходными схемами. Без этой переменной по умолчанию доступны только семь инструментов. Прямые Agent-команды и legacy `/command` сохраняют прежние идентификаторы и поведение.
+Если процесс расширения запущен с `CDT_MCP_LEGACY_TOOLS=1`, к семи compact tools дополнительно регистрируются 107 индивидуальных имён операций с исходными схемами. Без этой переменной по умолчанию доступны только семь инструментов. Прямые Agent-команды и legacy `/command` сохраняют прежние идентификаторы и поведение.
 
 
 Каждый вызов диспетчера выполняет ровно одну существующую Agent-команду и возвращает исходный `AgentResult` в `structuredContent` и JSON-копией в text content. Входные объекты строгие: неизвестные поля запрещены. Mutating tools сохраняют очереди Agent API.
@@ -72,8 +72,10 @@
 Длительные deploy, deploy выбранных/изменённых файлов, pull, export status, EPF/ERF operations,
 команды СКД (`compile`, `info`, `edit`, `validate`), операции поддержки конфигурации
 (`setObjectMode`, `enableObjectRules`, `sync`, `verify`), операции TestClient `launch`, `start`,
-`shot`, `native` и debug-команды `start`, `startFromBinding`, `waitForStop` можно запустить
-с `background: true`. MCP-схемы для этих операций по умолчанию выбирают background; синхронный
+`shot`, `native`, debug-команды `start`, `startFromBinding`, `waitForStop` и команды сравнения
+`compare.start`, `compare.pair` можно запустить с `background: true`. Для операций `compare.start`
+и `compare.pair` вызов без `background` остаётся синхронным. MCP-схемы для длительных операций
+(кроме `compare.*`) по умолчанию выбирают background; синхронный
 MCP-вызов задаёт `background: false`. Прямые Agent-вызовы этих операций сохраняют синхронное
 поведение без `background`; мутации Хранилища остаются фоновыми по умолчанию и принимают
 `background: false` для синхронного вызова.
@@ -143,7 +145,8 @@ Bearer даёт аутентифицированному локальному MC
 - support verify не меняет master или информационные базы, но запускает внешние Configurator dump-процессы и записывает durable audit run в локальный журнал;
 - `cdt_dump_external_processor` и `cdt_build_external_processor` запускают Configurator и создают файлы; standalone может потерять ссылочные типы и требует явного `acknowledgeTypeLoss: true`;
 - debug/forms/SKD запускают и останавливают дочерние процессы; SKD принимает локальные input/output paths;
-- XDTO export с `outputPath`, import/create/merge и metadata tools изменяют файлы конфигурации.
+- XDTO export с `outputPath`, import/create/merge и metadata tools изменяют файлы конфигурации;
+- `cdt_compare_execute` изменяет файлы целевой конфигурации с созданием backup и CAS-проверками; при `destructiveCount > 0` требуется явное `destructiveConfirmed: true`.
 
 Подключайте только доверенный локальный MCP-клиент и не передавайте token в URL или логи. MCP annotations описывают риск, но не являются дополнительной авторизацией. Отмена запроса до dispatch не запускает Agent-команду; отмена после dispatch не прерывает уже запущенный процесс или мутацию, а только отбрасывает итоговый результат.
 
@@ -185,7 +188,7 @@ req.end(data);
 
 Через bridge доступны только команды, соответствующие паттерну:
 ```
-/^1c-metadata-tree\.agent(?:(?:\.debug|\.forms|\.skd|\.xdto)?\.[a-zA-Z]+|\.roles\.setRights)$/
+/^1c-metadata-tree\.agent(?:(?:\.debug|\.forms|\.skd|\.xdto|\.compare)?\.[a-zA-Z]+|\.roles\.setRights)$/
 ```
 
 #### Вызов через helper-скрипт
@@ -1477,6 +1480,96 @@ Inline-вариант: `{ "packageName": "Demo", "source": "<xs:schema .../>" }`
 
 Возвращает: `{ stats, schemaPath, model }`.
 
+### Сравнение и объединение конфигураций (compare)
+
+Движок сравнения и объединения Designer CF/CFE доступен через 6 команд `1c-metadata-tree.agent.compare.*`.
+Одновременно хранится до 8 активных сессий (с LRU-вытеснением). Все изменения целевой конфигурации проходят исключительно через `ConfigurationCompareWorkspace.executeApprovedPreview` (при известном `targetConfigurationId` — сериализуются через `ConfigurationSession`).
+
+#### `1c-metadata-tree.agent.compare.start` (`cdt_compare_start`, profile: `read`)
+
+Запустить сессию сравнения между целью (`configurationId` или `targetPath`, взаимоисключающие) и источником (`sourcePath` или `sourceConfigurationId`, взаимоисключающие; один из них обязателен). Поддерживает `strategy` (`left | right | full`), `customPairs` и `background: true`.
+
+```json
+{
+  "configurationId": "<id>",
+  "sourcePath": "C:/configs/source",
+  "strategy": "full",
+  "customPairs": [{ "leftQualifiedName": "Catalog.Контрагенты", "rightQualifiedName": "Catalog.Клиенты" }],
+  "background": false
+}
+```
+
+Возвращает: `{ sessionId, mode, strategy, targetRootPath, sourceRootPath, stats, customPairs, bslModuleDiffCount, diagnostics }`.
+
+#### `1c-metadata-tree.agent.compare.list` (`cdt_compare_list`, profile: `read`)
+
+Фильтрация и пагинация различий активной сессии (`status`: `equal | changed | leftOnly | rightOnly`, `limit`: `1..200`, `offset`: `>= 0`). Длинные значения полей обрезаются до 500 символов.
+
+```json
+{
+  "sessionId": "<sessionId>",
+  "metadataType": "Catalog",
+  "onlyDifferences": true,
+  "mergeableOnly": true,
+  "limit": 50,
+  "offset": 0
+}
+```
+
+Возвращает: `{ sessionId, totalMatched, returned, offset, limit, hasMore, stats, customPairs, items }`.
+
+#### `1c-metadata-tree.agent.compare.pair` (`cdt_compare_pair`, profile: `read`)
+
+Управление ручными парами объектов `CF↔CF` (`action`: `list | candidates | add | remove`). Для `add` и `remove` обязательны `leftQualifiedName` и `rightQualifiedName`. Поддерживает `background: true`.
+
+```json
+{
+  "sessionId": "<sessionId>",
+  "action": "add",
+  "leftQualifiedName": "InformationRegister.РегА",
+  "rightQualifiedName": "InformationRegister.РегБ"
+}
+```
+
+Возвращает: `{ sessionId, action, customPairs, candidates?, stats?, diagnostics? }`.
+
+#### `1c-metadata-tree.agent.compare.preview` (`cdt_compare_preview`, profile: `read`)
+
+Построить dry-run preview изменений по непустому списку канонических `nodeIds`.
+
+```json
+{
+  "sessionId": "<sessionId>",
+  "nodeIds": ["<nodeId-1>", "<nodeId-2>"]
+}
+```
+
+Возвращает: `{ sessionId, previewId, summary, operationCount, destructiveCount, items, diagnostics }`.
+
+#### `1c-metadata-tree.agent.compare.execute` (`cdt_compare_execute`, profile: `write`)
+
+Одобрить и выполнить ранее построенный `previewId` с повторными CAS-проверками и созданием backup. При `destructiveCount > 0` и отсутствии `destructiveConfirmed: true` операция отклоняется с кодом `DESTRUCTIVE_CONFIRMATION_REQUIRED`.
+
+```json
+{
+  "sessionId": "<sessionId>",
+  "previewId": "<previewId>",
+  "destructiveConfirmed": false
+}
+```
+
+Возвращает: `{ sessionId, previewId, appliedCount, skippedCount, failedCount, backupPaths, locked, stats, diagnostics }`.
+
+#### `1c-metadata-tree.agent.compare.close` (`cdt_compare_close`, profile: `write_idempotent`)
+
+Идемпотентно закрыть и освободить сессию сравнения.
+
+```json
+{ "sessionId": "<sessionId>" }
+```
+
+Возвращает: `{ sessionId, closed }`.
+
 ---
 
 ## Типичные сценарии
@@ -1547,6 +1640,23 @@ Inline-вариант: `{ "packageName": "Demo", "source": "<xs:schema .../>" }`
 ```
 
 Для нового пакета используйте `xdto.createFromXsd({ packageName, inputPath })`; для полной замены существующего — `xdto.importXsd({ packageName, inputPath })`.
+
+### Сценарий E: Сравнение и объединение конфигураций (CF↔CF / произвольная пара)
+
+```
+1. compare.start({ configurationId: '<id>', sourcePath: 'C:/configs/source' })
+   → { sessionId, stats, bslModuleDiffCount, diagnostics }
+2. compare.pair({ sessionId, action: 'add', leftQualifiedName: 'InformationRegister.РегА', rightQualifiedName: 'InformationRegister.РегБ' })
+   → (опционально) вручную сопоставить два разных объекта одного типа CF↔CF
+3. compare.list({ sessionId, onlyDifferences: true, mergeableOnly: true, limit: 50 })
+   → выбрать канонические nodeIds нужных различий
+4. compare.preview({ sessionId, nodeIds: ['<nodeId-1>'] })
+   → получить previewId, summary, operationCount и destructiveCount
+5. compare.execute({ sessionId, previewId, destructiveConfirmed: false })
+   → применить изменения (при destructiveCount > 0 требуется destructiveConfirmed: true)
+6. compare.close({ sessionId })
+   → освободить сессию
+```
 
 ---
 
