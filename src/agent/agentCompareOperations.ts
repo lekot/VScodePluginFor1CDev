@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -178,7 +178,7 @@ export class AgentCompareOperations {
       const backupRootPath = path.join(
         deps.backupBasePath ?? path.join(os.tmpdir(), 'cdt-agent-compare'),
         'merge-backups',
-        `${Date.now()}-${randomBytes(8).toString('hex')}`
+        `${Date.now()}-${randomUUID()}`
       );
       const buildCompare = deps.buildCompare ?? buildConfigurationCompare;
       const result = await buildCompare({
