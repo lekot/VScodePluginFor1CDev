@@ -97,6 +97,7 @@ import type {
 } from './agentFormsTypes';
 import type { StaticFormEditParams, StaticFormSelector, StaticFormValidateParams } from './agentStaticForms';
 import { registerAgentSkdCommands } from './agentSkdCommands';
+import { registerAgentCompareCommands } from './agentCompareCommands';
 import type { SkdOperationsDeps } from './agentSkdOperations';
 import { XdtoAgentOperations } from './agentXdtoOperations';
 import type {
@@ -1357,7 +1358,7 @@ export function registerAgentCommands({
         runForConfiguration,
         runPowerShellScript: skd?.runPowerShellScript,
     });
-
+    const compareCommands = registerAgentCompareCommands({ context, taskManager, getConfigurationRegistry, runForConfiguration });
     const listXdtoPackagesCommand = vscode.commands.registerCommand(
         '1c-metadata-tree.agent.xdto.listPackages',
         async (params: ConfigurationScopedParams = {}) => {
@@ -1556,10 +1557,9 @@ export function registerAgentCommands({
         formsDiscoverCommand, formsLaunchCommand, formsStartCommand, formsStopCommand,
         formsShotCommand, formsStatusCommand, formsNativeCommand, formsInspectCommand, formsValidateCommand, formsEditCommand,
         syntaxHelpCommand,
-        ...skdCommands,
+        ...skdCommands, ...compareCommands,
         listXdtoPackagesCommand, getXdtoPackageCommand, exportXdtoXsdCommand,
-        importXdtoXsdCommand, createXdtoFromXsdCommand,
-        compareXdtoPackageCommand, mergeXdtoPackageCommand,
+        importXdtoXsdCommand, createXdtoFromXsdCommand, compareXdtoPackageCommand, mergeXdtoPackageCommand,
         supportGetStatusCommand, supportSetObjectModeCommand,
         supportEnableObjectRulesCommand, supportSyncCommand,
         supportVerifyCommand, supportGetLastRunCommand,

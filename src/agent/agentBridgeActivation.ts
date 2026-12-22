@@ -29,7 +29,7 @@ export async function activateAgentBridge(
   const version = context.extension?.packageJSON?.version as string | undefined ?? 'unknown';
 
   const bridge = new AgentBridge({
-    commandPattern: /^1c-metadata-tree\.agent(?:(?:\.debug|\.forms|\.skd|\.xdto)?\.[a-zA-Z]+|\.roles\.setRights)$/,
+    commandPattern: /^1c-metadata-tree\.agent(?:(?:\.debug|\.forms|\.skd|\.xdto|\.compare)?\.[a-zA-Z]+|\.roles\.setRights)$/,
     workspaceFolder: folders[0],
     workspaceFolders: folders,
     extensionVersion: version,

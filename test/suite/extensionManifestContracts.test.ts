@@ -114,8 +114,8 @@ suite('extension manifest contracts', () => {
         .filter((command: string) => command.startsWith('1c-metadata-tree.agent.')),
     );
 
-    assert.strictEqual(registered.size, 101, 'Includes the task, repository, role-rights, static-form, syntax-help, child-listing, source-address, native-form, and duplicate-object commands.');
-    assert.strictEqual(contributed.size, 101, 'Manifest must contribute exactly the documented Agent API.');
+    assert.strictEqual(registered.size, 107, 'Includes the task, repository, role-rights, static-form, syntax-help, child-listing, source-address, native-form, duplicate-object, and compare/merge commands.');
+    assert.strictEqual(contributed.size, 107, 'Manifest must contribute exactly the documented Agent API.');
     assert.deepStrictEqual([...contributed].sort(), [...registered].sort());
   });
 
@@ -296,6 +296,7 @@ function registeredAgentCommandIds(root: string): Set<string> {
   const registrySources = [
     path.join(root, 'src', 'agent', 'agentCommands.ts'),
     path.join(root, 'src', 'agent', 'agentSkdCommands.ts'),
+    path.join(root, 'src', 'agent', 'agentCompareCommands.ts'),
     path.join(root, 'src', 'agent', 'agentCfeProjectOperations.ts'),
     path.join(root, 'src', 'agent', 'agentSupportOperations.ts'),
   ];

@@ -71,12 +71,12 @@ suite('MCP adapter: tool contract', () => {
     }
   });
 
-  test('legacy opt-in registers all 101 operations alongside the seven compact tools', () => {
+  test('legacy opt-in registers all 107 operations alongside the seven compact tools', () => {
     const previous = process.env.CDT_MCP_LEGACY_TOOLS;
     process.env.CDT_MCP_LEGACY_TOOLS = '1';
     try {
       const tools = captureRegisteredTools(async () => ({ success: true }));
-      assert.strictEqual(tools.length, 108);
+      assert.strictEqual(tools.length, 114);
       assert.deepStrictEqual(
         tools.slice(0, MCP_TOOL_CATALOG.length).map(({ name }) => name),
         MCP_TOOL_CATALOG.map(({ name }) => name),
@@ -95,7 +95,7 @@ suite('MCP adapter: tool contract', () => {
     }
   });
 
-  test('cdt_catalog lists all operations and serializes all 101 input schemas', async () => {
+  test('cdt_catalog lists all operations and serializes all 107 input schemas', async () => {
     const tools = captureRegisteredTools(async () => {
       assert.fail('cdt_catalog must not dispatch Agent commands');
     });
@@ -110,7 +110,7 @@ suite('MCP adapter: tool contract', () => {
       listed.data.operations.map(({ name, profile }) => ({ name, profile })),
       MCP_OPERATION_CATALOG.map(({ name, profile }) => ({ name, profile })),
     );
-    assert.strictEqual(listed.data.operations.length, 101);
+    assert.strictEqual(listed.data.operations.length, 107);
     assert.ok(!listed.data.operations.some(({ name }) => name === 'cdt_forms_exec'));
 
     for (const operation of MCP_OPERATION_CATALOG) {
@@ -178,6 +178,8 @@ suite('MCP adapter: AgentResult mapping and dispatch', () => {
       ['cdt_read_live', 'cdt_forms_status', {}, '1c-metadata-tree.agent.forms.status'],
       ['cdt_write_live', 'cdt_skd_validate', { templatePath: 'template.xml', background: true }, '1c-metadata-tree.agent.skd.validate'],
       ['cdt_read', 'cdt_xdto_compare', { packageName: 'p', source: '<x/>' }, '1c-metadata-tree.agent.xdto.compare'],
+      ['cdt_read', 'cdt_compare_start', { sourcePath: 'C:/source' }, '1c-metadata-tree.agent.compare.start'],
+      ['cdt_write', 'cdt_compare_execute', { sessionId: 'cmp-1', previewId: 'preview-1', destructiveConfirmed: true }, '1c-metadata-tree.agent.compare.execute'],
       [
         'cdt_write_live',
         'cdt_dump_external_processor',

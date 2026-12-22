@@ -10,6 +10,7 @@ import { ADVANCED_METADATA_TOOLS } from './catalog/advancedMetadataTools';
 import { FORMS_TOOLS } from './catalog/formsTools';
 import { SKD_TOOLS } from './catalog/skdTools';
 import { XDTO_TOOLS } from './catalog/xdtoTools';
+import { COMPARE_TOOLS } from './catalog/compareTools';
 import { SUPPORT_TOOLS } from './catalog/supportTools';
 import { EXTERNAL_PROCESSOR_MCP_TOOLS } from './catalog/externalProcessorTools';
 import { CFE_PROJECT_TOOLS } from './catalog/cfeProjectTools';
@@ -38,6 +39,7 @@ export const LEGACY_MCP_TOOL_CATALOG: readonly McpToolDefinition[] = [
   ...FORMS_TOOLS,
   ...SKD_TOOLS,
   ...XDTO_TOOLS,
+  ...COMPARE_TOOLS,
   ...SUPPORT_TOOLS,
   ...EXTERNAL_PROCESSOR_MCP_TOOLS,
   ...CFE_PROJECT_TOOLS,
