@@ -1072,6 +1072,36 @@
         "category": "CDT 41 Agent"
       },
       {
+        "command": "1c-metadata-tree.agent.compare.start",
+        "title": "Agent: Запустить сравнение конфигураций",
+        "category": "CDT 41 Agent"
+      },
+      {
+        "command": "1c-metadata-tree.agent.compare.list",
+        "title": "Agent: Список различий сравнения конфигураций",
+        "category": "CDT 41 Agent"
+      },
+      {
+        "command": "1c-metadata-tree.agent.compare.pair",
+        "title": "Agent: Ручное сопоставление объектов сравнения",
+        "category": "CDT 41 Agent"
+      },
+      {
+        "command": "1c-metadata-tree.agent.compare.preview",
+        "title": "Agent: Предпросмотр объединения конфигураций",
+        "category": "CDT 41 Agent"
+      },
+      {
+        "command": "1c-metadata-tree.agent.compare.execute",
+        "title": "Agent: Выполнить объединение конфигураций",
+        "category": "CDT 41 Agent"
+      },
+      {
+        "command": "1c-metadata-tree.agent.compare.close",
+        "title": "Agent: Закрыть сессию сравнения конфигураций",
+        "category": "CDT 41 Agent"
+      },
+      {
         "command": "1c-metadata-tree.agent.supportGetStatus",
         "title": "Agent: Получить состояние поддержки",
         "category": "CDT 41 Agent"

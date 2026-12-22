@@ -102,6 +102,13 @@ const EXPECTED_TOOLS: readonly ExpectedTool[] = [
   tool('cdt_xdto_compare', 'xdto.compare', 'readClosed'),
   tool('cdt_xdto_merge', 'xdto.merge', 'writeClosed'),
 
+  tool('cdt_compare_start', 'compare.start', 'readClosed'),
+  tool('cdt_compare_list', 'compare.list', 'readClosed'),
+  tool('cdt_compare_pair', 'compare.pair', 'readClosed'),
+  tool('cdt_compare_preview', 'compare.preview', 'readClosed'),
+  tool('cdt_compare_execute', 'compare.execute', 'writeClosed'),
+  tool('cdt_compare_close', 'compare.close', 'writeClosedIdempotent'),
+
   tool('cdt_support_get_status', 'supportGetStatus', 'readClosed'),
   tool('cdt_support_set_object_mode', 'supportSetObjectMode', 'writeOpen'),
   tool('cdt_support_enable_object_rules', 'supportEnableObjectRules', 'writeOpen'),
@@ -251,6 +258,12 @@ const VALID_INPUTS: Readonly<Record<string, Record<string, unknown>>> = {
   cdt_xdto_create_from_xsd: { configurationId: 'cfg', packageName: 'example', inputPath: 'C:/project/example.xsd' },
   cdt_xdto_compare: { configurationId: 'cfg', packageName: 'example', source: '<xs:schema/>', includeTree: true, joinStrategy: 'full' },
   cdt_xdto_merge: { configurationId: 'cfg', metadataPath: 'XDTOPackage.example', inputPath: 'C:/project/example.xsd', selectedIds: ['type:Product'], joinStrategy: 'left' },
+  cdt_compare_start: { configurationId: 'cfg', sourcePath: 'C:/source', strategy: 'full', customPairs: [{ leftQualifiedName: 'Catalog.A', rightQualifiedName: 'Catalog.B' }] },
+  cdt_compare_list: { sessionId: 'cmp-1', query: 'Attr', metadataType: 'Catalog', status: 'rightOnly', mergeableOnly: true, limit: 50, offset: 0 },
+  cdt_compare_pair: { sessionId: 'cmp-1', action: 'add', leftQualifiedName: 'Catalog.A', rightQualifiedName: 'Catalog.B' },
+  cdt_compare_preview: { sessionId: 'cmp-1', nodeIds: ['metadataXml:node-1'] },
+  cdt_compare_execute: { sessionId: 'cmp-1', previewId: 'preview-1', destructiveConfirmed: true },
+  cdt_compare_close: { sessionId: 'cmp-1' },
   cdt_support_get_status: {
     configurationId: 'cfg',
     objectIds: ['11111111-1111-1111-1111-111111111111'],
@@ -319,6 +332,13 @@ interface InvalidRefinementCase {
 
 const INVALID_REFINEMENT_CASES: readonly InvalidRefinementCase[] = [
   { label: 'task status requires a nonblank id', tool: 'cdt_task_status', input: { taskId: '   ' } },
+  { label: 'compare start requires a source', tool: 'cdt_compare_start', input: { configurationId: 'cfg' } },
+  { label: 'compare start rejects both configurationId and targetPath', tool: 'cdt_compare_start', input: { configurationId: 'cfg', targetPath: 'C:/left', sourcePath: 'C:/right' } },
+  { label: 'compare start rejects both sourcePath and sourceConfigurationId', tool: 'cdt_compare_start', input: { sourcePath: 'C:/right', sourceConfigurationId: 'src' } },
+  { label: 'compare list rejects limit above 200', tool: 'cdt_compare_list', input: { sessionId: 'cmp-1', limit: 201 } },
+  { label: 'compare list rejects blank sessionId', tool: 'cdt_compare_list', input: { sessionId: '   ' } },
+  { label: 'compare pair add requires both qualified names', tool: 'cdt_compare_pair', input: { sessionId: 'cmp-1', action: 'add', leftQualifiedName: 'Catalog.A' } },
+  { label: 'compare preview requires non-empty nodeIds', tool: 'cdt_compare_preview', input: { sessionId: 'cmp-1', nodeIds: [] } },
   { label: 'repository connect rejects the legacy infobaseId field', tool: 'cdt_repository_connect', input: { configurationId: 'cfg', infobaseId: 'file-main', repositoryPath: 'C:/repo', repositoryUser: 'operator' } },
   { label: 'repository path must select a root object', tool: 'cdt_repository_lock', input: { configurationId: 'cfg', path: 'Catalog.Goods.Attribute.Code' } },
   { label: 'repository commit requires a nonblank comment', tool: 'cdt_repository_commit', input: { configurationId: 'cfg', path: 'Catalog.Goods', comment: '  \t ' } },
@@ -496,10 +516,10 @@ suite('MCP Agent catalog coverage', () => {
   setup(resetVscodeTestState);
   teardown(resetVscodeTestState);
 
-  test('operation registry has the exact 101 name-command-annotation contracts', () => {
-    assert.strictEqual(EXPECTED_TOOLS.length, 101, 'test oracle must enumerate all 101 operations');
-    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ name }) => name)).size, 101);
-    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ command }) => command)).size, 101);
+  test('operation registry has the exact 107 name-command-annotation contracts', () => {
+    assert.strictEqual(EXPECTED_TOOLS.length, 107, 'test oracle must enumerate all 107 operations');
+    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ name }) => name)).size, 107);
+    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ command }) => command)).size, 107);
 
     assert.deepStrictEqual(
       MCP_OPERATION_CATALOG.map(({ name, command, annotations }) => ({ name, command, annotations })),
@@ -555,8 +575,8 @@ suite('MCP Agent catalog coverage', () => {
     const registered = vscodeTestState.registeredCommandIds;
     const expectedCommands = EXPECTED_TOOLS.map(({ command }) => command);
 
-    assert.strictEqual(registered.length, 101);
-    assert.strictEqual(new Set(registered).size, 101);
+    assert.strictEqual(registered.length, 107);
+    assert.strictEqual(new Set(registered).size, 107);
     assert.deepStrictEqual([...registered].sort(), [...expectedCommands].sort());
     for (const uiCommand of [
       '1c-metadata-tree.borrowToExtension',
@@ -570,7 +590,7 @@ suite('MCP Agent catalog coverage', () => {
     }
   });
 
-  test('all 101 valid operation fixtures pass and every root schema rejects an extra property', () => {
+  test('all 107 valid operation fixtures pass and every root schema rejects an extra property', () => {
     assert.deepStrictEqual(Object.keys(VALID_INPUTS).sort(), EXPECTED_TOOLS.map(({ name }) => name).sort());
     for (const { name } of EXPECTED_TOOLS) {
       const input = VALID_INPUTS[name];

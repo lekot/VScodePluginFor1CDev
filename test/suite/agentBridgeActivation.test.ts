@@ -148,6 +148,8 @@ suite('activateAgentBridge', () => {
       const pattern = (bridge as unknown as { _commandPattern: RegExp })._commandPattern;
       assert.ok(pattern.test('1c-metadata-tree.agent.xdto.listPackages'));
       assert.ok(pattern.test('1c-metadata-tree.agent.xdto.exportXsd'));
+      assert.ok(pattern.test('1c-metadata-tree.agent.compare.start'));
+      assert.ok(pattern.test('1c-metadata-tree.agent.compare.execute'));
       assert.ok(pattern.test('1c-metadata-tree.agent.roles.setRights'));
       assert.ok(!pattern.test('1c-metadata-tree.agent.roles.deleteAll'));
       assert.ok(!pattern.test('1c-metadata-tree.agent.future.invoke'));

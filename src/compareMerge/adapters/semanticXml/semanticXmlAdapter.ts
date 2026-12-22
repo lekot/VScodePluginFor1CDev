@@ -352,10 +352,15 @@ function compareChildren(
   depth: number
 ): CompareTreeNode[] {
   const identityKeyOverride = context.allowCustomRootMatch
-    ? ({ element, parent }: { element: XmlElementNode; parent?: XmlElementNode }) =>
-      parent && localName(parent.name) === 'MetaDataObject'
-        ? `metadata-root=${expandedXmlName(element.dom)}`
-        : context.options.elementIdentityKey?.({ element, parent, depth })
+    ? ({ element, parent }: { element: XmlElementNode; parent?: XmlElementNode }) => {
+      if (parent && localName(parent.name) === 'MetaDataObject') {
+        return `metadata-root=${expandedXmlName(element.dom)}`;
+      }
+      if (parent?.parent && localName(parent.parent.name) === 'MetaDataObject' && localName(element.name) === 'Properties') {
+        return 'custom-root-properties';
+      }
+      return context.options.elementIdentityKey?.({ element, parent, depth });
+    }
     : context.options.elementIdentityKey;
   const leftIndex = indexChildren(leftParent.children, leftParent, context.kind, identityKeyOverride, depth);
   const rightIndex = indexChildren(rightParent.children, rightParent, context.kind, identityKeyOverride, depth);

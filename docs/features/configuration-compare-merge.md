@@ -224,3 +224,18 @@ CAS-проверки хэшей защищают целевые файлы и ф
 ### Запуск целевых регрессионных suites
 
 Команда `node scripts/run-compare-merge-tests.cjs` компилирует фиксированный набор из 23 suites: 22 Compare & Merge suites и отдельный metadataFileLocator suite в `test/suite`. Сборка принадлежит запуску и живёт внутри `suite-reports/.tmp-compare-merge-run-*`; тесты запускаются через Mocha с лимитом 10 секунд на каждый тест. TSC ограничен 180 секундами, Mocha — 300 секундами. Компилятор и тесты получают отдельный `TEMP/TMP/TMPDIR` внутри своего run root; родительская среда не меняется. Helper и все 23 suite компилируются в одном дереве; небольшой итоговый лог сохраняется в `suite-reports/compare-merge-targeted.log`, а временное дерево удаляется после успешного, ошибочного и истёкшего запуска. Lifecycle-тест проверяет эти ограничения и сохранение соседних файлов.
+
+## Agent API / MCP
+
+Для AI-агентов движок сравнения и объединения доступен через команды `1c-metadata-tree.agent.compare.*` (и соответствующие MCP-операции в каталоге `cdt_read` / `cdt_write` / `cdt_write_idempotent`):
+
+| MCP-операция | Команда Agent API | Назначение |
+| --- | --- | --- |
+| `cdt_compare_start` | `1c-metadata-tree.agent.compare.start` | Запуск сессии сравнения между целью (`configurationId` или `targetPath`) и источником (`sourcePath` или `sourceConfigurationId`); поддерживает `strategy`, `customPairs` и `background: true`. |
+| `cdt_compare_list` | `1c-metadata-tree.agent.compare.list` | Фильтрация и пагинация различий (`query`, `metadataType`, `kind`, `status`, `mergeableOnly`, `onlyDifferences`, `limit` 1..200, `offset`); длинные значения обрезаются до 500 символов. |
+| `cdt_compare_pair` | `1c-metadata-tree.agent.compare.pair` | Управление ручными парами объектов `CF↔CF` (`action`: `list`, `candidates`, `add`, `remove`, с опциональным `background: true`). |
+| `cdt_compare_preview` | `1c-metadata-tree.agent.compare.preview` | Построение dry-run preview по списку канонических `nodeIds`. |
+| `cdt_compare_execute` | `1c-metadata-tree.agent.compare.execute` | Одобрение и выполнение preview с CAS-проверками и backup; при `destructiveCount > 0` требует явного `destructiveConfirmed: true`. |
+| `cdt_compare_close` | `1c-metadata-tree.agent.compare.close` | Идемпотентное закрытие и освобождение сессии сравнения. |
+
+Одновременно хранится до 8 активных сессий (с LRU-вытеснением). Все изменения целевой конфигурации проходят исключительно через `ConfigurationCompareWorkspace.executeApprovedPreview`; при известном `targetConfigurationId` запись сериализуется через `ConfigurationSession`.
