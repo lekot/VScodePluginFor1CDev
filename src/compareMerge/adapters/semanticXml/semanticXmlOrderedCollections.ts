@@ -1,16 +1,15 @@
 import type { CompareTreeNode } from '../../compareTreeTypes';
-import type { MergeCandidate } from '../../merge/mergePreview';
-import { applyXmlPatch, hashXmlText, type XmlPatchPayload } from '../../xml/xmlPatch';
+import type { XmlPatchPayload } from '../../xml/xmlPatch';
 import { buildXmlAddress, elementChildren, getXmlElementIdentityKey, type XmlElement } from '../../xml/xmlDom';
 import type { XmlOrderScope } from '../../xml/xmlPatchTypes';
 import { supportsFormSectionOrderScope, supportsMetadataOrderScope } from '../../xml/xmlPatchOrderScope';
-import type { ExecutableCandidateFactory } from '../mergeAdapter';
 import { elementDisplayName } from './semanticXmlAdapterLabels';
 import type { CompareContext, IndexedChild, XmlElementNode } from './semanticXmlAdapter';
 import { expandedXmlName, namespaceUriForName, normalizeReferenceValue } from './semanticXmlIdentity';
 import { earliestSourceIncreasingSubsequence } from './semanticXmlEnumValueOrder';
 import { locationForElement } from './semanticXmlLocation';
 import { targetUri } from './semanticXmlAdapterUtils';
+import { createDetachedXmlCandidateFactory } from './semanticXmlCandidateFactory';
 
 const MDCLASSES_NAMESPACE = 'http://v8.1c.ru/8.3/MDClasses';
 const LOGFORM_NAMESPACE = 'http://v8.1c.ru/8.3/xcf/logform';
@@ -271,7 +270,19 @@ function orderMoveNode(input: {
     ? String(targetPosition + 1)
     : 'неизвестная позиция';
   const nodeId = input.context.options.nodeIdPrefix + ':scoped-order:' + encodeURIComponent(location.pointer);
-  input.context.candidateFactories.set(nodeId, candidateFactory(input.context, nodeId, () => makeMovePatch(input)));
+  const patch = makeMovePatch(input);
+  input.context.candidateFactories.set(nodeId, createDetachedXmlCandidateFactory({
+    candidateKind: 'xmlNodeMove',
+    previewEffect: 'replace',
+    sourceId: input.context.sourceId,
+    snapshotId: input.context.snapshotId,
+    nodeId,
+    targetFilePath: input.context.options.targetFilePath,
+    targetUri: targetUri(input.context.options.targetFilePath),
+    patch,
+    readTargetSnapshot: input.context.input.readTargetSnapshot,
+    leftSnapshot: input.context.input.snapshots.left,
+  }));
   return {
     id: nodeId,
     label: `Порядок: ${elementDisplayName(input.source)}`,
@@ -283,24 +294,6 @@ function orderMoveNode(input: {
     payloadRef: 'xmlPatch:' + location.pointer,
     mergeState: { state: 'ready', targetFilePath: input.context.options.targetFilePath },
     children: [],
-  };
-}
-
-function candidateFactory(context: CompareContext, nodeId: string, buildPatch: () => XmlPatchPayload): ExecutableCandidateFactory {
-  return async () => {
-    const xmlPatch = buildPatch();
-    const candidate: MergeCandidate = {
-      kind: 'xmlNodeMove',
-      sourceId: context.sourceId,
-      snapshotId: context.snapshotId,
-      nodeId,
-      targetUri: targetUri(context.options.targetFilePath),
-      previewEffect: 'replace',
-      expectedOldHash: xmlPatch.expectedOldHash,
-      newHash: xmlPatch.newHash,
-      xmlPatch,
-    };
-    return { ok: true, candidate };
   };
 }
 
@@ -316,7 +309,7 @@ function makeMovePatch(input: {
   const targetAddress = buildXmlAddress(filePath, input.target.dom);
   const destinationAddress = buildXmlAddress(filePath, input.target.parent!.dom);
   const anchorAddress = input.anchor ? buildXmlAddress(filePath, input.anchor.dom) : undefined;
-  const patch: XmlPatchPayload = {
+  return {
     kind: 'moveNode',
     target: targetAddress,
     destinationParent: destinationAddress,
@@ -330,7 +323,6 @@ function makeMovePatch(input: {
     sourceWitnesses: input.context.sourceWitnesses,
     semanticContext: input.context.semanticContext,
   };
-  return { ...patch, newHash: hashXmlText(applyXmlPatch(input.context.input.snapshots.left, patch)) };
 }
 
 function sameMetadataOwner(leftRoot: XmlElement, rightRoot: XmlElement, leftContainer: XmlElement, rightContainer: XmlElement): boolean {

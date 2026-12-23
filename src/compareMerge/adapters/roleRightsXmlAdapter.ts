@@ -27,6 +27,10 @@ export const roleRightsXmlAdapter: MergeAdapter = {
         ? [...(input.semanticContextWitnesses ?? []), rawSourceWitness]
         : input.semanticContextWitnesses,
       snapshots: { left: input.snapshots.left, right: projection.comparisonSourceXml },
+      parsedSnapshots: {
+        left: input.parsedSnapshots?.left,
+        right: projection.comparisonSourceXml === input.snapshots.right ? input.parsedSnapshots?.right : undefined,
+      },
     };
     const result = await buildXmlAdapterResult(compareInput, {
       adapterKind: 'roleRightsXml',

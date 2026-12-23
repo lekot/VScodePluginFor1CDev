@@ -1,13 +1,12 @@
 import type { CompareTreeNode } from '../../compareTreeTypes';
-import type { MergeCandidate } from '../../merge/mergePreview';
-import { applyXmlPatch, hashXmlText, type XmlPatchPayload } from '../../xml/xmlPatch';
+import type { XmlPatchPayload } from '../../xml/xmlPatch';
 import { elementChildren, type XmlElement } from '../../xml/xmlDom';
-import type { ExecutableCandidateFactory } from '../mergeAdapter';
 import { elementDisplayName } from './semanticXmlAdapterLabels';
 import type { CompareContext, IndexedChild, XmlElementNode } from './semanticXmlAdapter';
 import { locationForElement } from './semanticXmlLocation';
 import { expandedXmlName, namespaceUriForName } from './semanticXmlIdentity';
 import { targetUri } from './semanticXmlAdapterUtils';
+import { createDetachedXmlCandidateFactory } from './semanticXmlCandidateFactory';
 
 const MDCLASSES_NAMESPACE = 'http://v8.1c.ru/8.3/MDClasses';
 const UUID_PATTERN = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu;
@@ -117,7 +116,19 @@ export function enumValueOrderNodes(
   return entries.map((entry) => {
     const location = locationForElement(entry.target);
     const nodeId = context.options.nodeIdPrefix + ':metadata-order:' + encodeURIComponent(location.pointer);
-    context.candidateFactories.set(nodeId, candidateFactory(context, nodeId, () => makeMovePatch(entry, leftContainer, context)));
+    const patch = makeMovePatch(entry, leftContainer, context);
+    context.candidateFactories.set(nodeId, createDetachedXmlCandidateFactory({
+      candidateKind: 'xmlNodeMove',
+      previewEffect: 'replace',
+      sourceId: context.sourceId,
+      snapshotId: context.snapshotId,
+      nodeId,
+      targetFilePath: context.options.targetFilePath,
+      targetUri: targetUri(context.options.targetFilePath),
+      patch,
+      readTargetSnapshot: context.input.readTargetSnapshot,
+      leftSnapshot: context.input.snapshots.left,
+    }));
     return {
       id: nodeId,
       label: 'Порядок значения: ' + elementDisplayName(entry.source),
@@ -143,34 +154,12 @@ export function nonEnumOrderChanged(left: readonly IndexedChild[], right: readon
   return leftCommon.length > 1 && leftCommon.some((key, index) => key !== rightCommon[index]);
 }
 
-function candidateFactory(context: CompareContext, nodeId: string, buildPatch: () => XmlPatchPayload): ExecutableCandidateFactory {
-  return async () => {
-    const xmlPatch = buildPatch();
-    const candidate: PlannedXmlMergeCandidate = {
-      kind: 'xmlNodeMove',
-      sourceId: context.sourceId,
-      snapshotId: context.snapshotId,
-      nodeId,
-      targetUri: targetUri(context.options.targetFilePath),
-      previewEffect: 'replace',
-      expectedOldHash: xmlPatch.expectedOldHash,
-      newHash: xmlPatch.newHash,
-      xmlPatch,
-    };
-    return { ok: true, candidate };
-  };
-}
-
-interface PlannedXmlMergeCandidate extends MergeCandidate {
-  xmlPatch: XmlPatchPayload;
-}
-
 function makeMovePatch(entry: EnumValueOrderEntry, container: XmlElementNode, context: CompareContext): XmlPatchPayload {
   const filePath = targetUri(context.options.targetFilePath);
   const targetLocation = locationForElement(entry.target);
   const containerLocation = locationForElement(container);
   const anchorLocation = entry.anchor ? locationForElement(entry.anchor) : undefined;
-  const patch: XmlPatchPayload = {
+  return {
     kind: 'moveNode',
     target: { filePath, ...targetLocation },
     destinationParent: { filePath, ...containerLocation },
@@ -184,7 +173,6 @@ function makeMovePatch(entry: EnumValueOrderEntry, container: XmlElementNode, co
     sourceWitnesses: context.sourceWitnesses,
     semanticContext: context.semanticContext,
   };
-  return { ...patch, newHash: hashXmlText(applyXmlPatch(context.input.snapshots.left, patch)) };
 }
 
 function isDirectEnumContainer(root: XmlElementNode, container: XmlElementNode, namespace: string): boolean {

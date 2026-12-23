@@ -1,10 +1,9 @@
 import type { CompareTreeNode, CompareTreeStatus } from '../../compareTreeTypes';
-import type { ExecutableCandidateFactory, XmlPatchPayload } from '../mergeAdapter';
-import type { MergeCandidate } from '../../merge/mergePreview';
+import type { XmlPatchPayload } from '../mergeAdapter';
 import { compareCodeUnits } from '../../../utils/compareCodeUnits';
 import { encodeXmlAddressComponent } from '../../xml/xmlAddress';
-import { applyXmlPatch, hashXmlText } from '../../xml/xmlPatch';
 import { captureXmlSubtree } from '../../xml/xmlDom';
+import { createDetachedXmlCandidateFactory } from './semanticXmlCandidateFactory';
 import { isProtectedXmlAttribute, isSupportedAttributeNamespace } from './semanticXmlPolicy';
 import { elementDisplayName } from './semanticXmlAdapterLabels';
 import { isFormEventElement } from './semanticXmlSubtreeSafety';
@@ -63,10 +62,21 @@ export function propertyNode(input: {
   insertion?: XmlInsertionPosition;
 }): CompareTreeNode {
   const id = input.context.options.nodeIdPrefix + ':property:' + encodeURIComponent(input.location.pointer);
-  input.context.candidateFactories.set(id, candidateFactory(input.context, id, () => makePatch({
+  const patch = makePatch({
     element: input.element, rightValue: input.rightValue, status: input.status, location: input.location,
     context: input.context, insertion: input.insertion,
-  })));
+  });
+  input.context.candidateFactories.set(id, createDetachedXmlCandidateFactory({
+    candidateKind: patchKindToCandidateKind(patch.kind),
+    sourceId: input.context.sourceId,
+    snapshotId: input.context.snapshotId,
+    nodeId: id,
+    targetFilePath: input.context.options.targetFilePath,
+    targetUri: targetUri(input.context.options.targetFilePath),
+    patch,
+    readTargetSnapshot: input.context.input.readTargetSnapshot,
+    leftSnapshot: input.context.input.snapshots.left,
+  }));
   return {
     id,
     label: input.context.options.elementLabel?.({ element: input.element, parent: input.element.parent, depth: 0 }) ??
@@ -115,9 +125,20 @@ export function subtreeNode(
 ): CompareTreeNode {
   const id = context.options.nodeIdPrefix + ':element:' + encodeURIComponent(location.pointer);
   const linkedRegistration = Boolean(parent && isFileBackedMetadataRegistration(context.kind, element, parent));
-  context.candidateFactories.set(id, candidateFactory(context, id, () => makePatch({
+  const patch = makePatch({
     element, rightValue: status === 'rightOnly' ? element.text ?? '' : '', status, location, context, insertion,
-  })));
+  });
+  context.candidateFactories.set(id, createDetachedXmlCandidateFactory({
+    candidateKind: patchKindToCandidateKind(patch.kind),
+    sourceId: context.sourceId,
+    snapshotId: context.snapshotId,
+    nodeId: id,
+    targetFilePath: context.options.targetFilePath,
+    targetUri: targetUri(context.options.targetFilePath),
+    patch,
+    readTargetSnapshot: context.input.readTargetSnapshot,
+    leftSnapshot: context.input.snapshots.left,
+  }));
   return {
     id,
     label: context.options.elementLabel?.({ element, parent, depth }) ??
@@ -176,29 +197,11 @@ export function readOnlyOrderNode(location: Location, context: CompareContext): 
   };
 }
 
-function candidateFactory(context: CompareContext, nodeId: string, buildPatch: () => XmlPatchPayload): ExecutableCandidateFactory {
-  return async () => {
-    const xmlPatch = buildPatch();
-    const candidate: PlannedXmlMergeCandidate = {
-      kind: xmlPatch.kind === 'replaceNode' ? 'xmlNodeReplace'
-        : xmlPatch.kind === 'insertNode' ? 'xmlNodeInsert'
-        : xmlPatch.kind === 'moveNode' ? 'xmlNodeMove'
-        : 'xmlNodeDelete',
-      sourceId: context.sourceId,
-      snapshotId: context.snapshotId,
-      nodeId,
-      targetUri: targetUri(context.options.targetFilePath),
-      previewEffect: xmlPatch.kind === 'moveNode' ? 'replace' : undefined,
-      expectedOldHash: xmlPatch.expectedOldHash,
-      newHash: xmlPatch.newHash,
-      xmlPatch,
-    };
-    return { ok: true, candidate };
-  };
-}
-
-interface PlannedXmlMergeCandidate extends MergeCandidate {
-  xmlPatch: XmlPatchPayload;
+function patchKindToCandidateKind(kind: XmlPatchPayload['kind']): 'xmlNodeReplace' | 'xmlNodeInsert' | 'xmlNodeMove' | 'xmlNodeDelete' {
+  return kind === 'replaceNode' ? 'xmlNodeReplace'
+    : kind === 'insertNode' ? 'xmlNodeInsert'
+    : kind === 'moveNode' ? 'xmlNodeMove'
+    : 'xmlNodeDelete';
 }
 
 function makePatch(input: {
@@ -213,7 +216,7 @@ function makePatch(input: {
   const isAttribute = input.location.pointer.split('/').pop()?.startsWith('@') ?? false;
   const replacementXml = kind === 'deleteNode' ? undefined
     : isAttribute ? input.rightValue : captureXmlSubtree(input.element.dom);
-  const payload: XmlPatchPayload = {
+  return {
     kind,
     target: {
       filePath: targetUri(input.context.options.targetFilePath),
@@ -235,7 +238,6 @@ function makePatch(input: {
     sourceWitnesses: input.context.sourceWitnesses,
     semanticContext: input.context.semanticContext,
   };
-  return { ...payload, newHash: hashXmlText(applyXmlPatch(input.context.input.snapshots.left, payload)) };
 }
 
 function isFileBackedMetadataRegistration(kind: SemanticXmlKind, element: XmlElementNode, parent: XmlElementNode): boolean {
