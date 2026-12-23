@@ -3,7 +3,7 @@
   "threshold": 1000,
   "allowedHotspots": {
     "src/agent/agentCommands.ts": {
-      "maxLines": 1638,
+      "maxLines": 1637,
       "reason": "Agent command dispatcher and operations coordinator (#201)"
     },
     "src/agent/agentStaticForms.ts": {
@@ -15,11 +15,11 @@
       "reason": "Deploy service orchestration (#201)"
     },
     "src/compareMerge/configurationCompareService.ts": {
-      "maxLines": 1578,
+      "maxLines": 1493,
       "reason": "Configuration compare service orchestration (#201)"
     },
     "src/compareMerge/merge/mergeExecutor.ts": {
-      "maxLines": 1759,
+      "maxLines": 1569,
       "reason": "Compare and merge execution engine (#201)"
     },
     "src/debug/bslDebugSession.ts": {

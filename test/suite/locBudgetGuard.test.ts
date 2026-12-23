@@ -66,11 +66,11 @@ suite('LOC budget architecture guard (#201)', () => {
     assert.match(res.stderr, /exceeds LOC threshold of 50 lines/);
   });
 
-  test('passes when file is baselined within allowed limit', async () => {
+  test('passes when baselined file matches its exact approved cap', async () => {
     const largeContent = Array.from({ length: 60 }, (_, i) => `// line ${i + 1}`).join('\n');
     await fs.promises.writeFile(path.join(sourceRoot, 'large.ts'), largeContent, 'utf8');
 
-    // Add to baseline with maxLines: 65
+    // Add to baseline with exact cap maxLines: 60 (zero slack)
     await fs.promises.writeFile(
       baselinePath,
       JSON.stringify(
@@ -78,7 +78,7 @@ suite('LOC budget architecture guard (#201)', () => {
           version: 1,
           threshold: 50,
           allowedHotspots: {
-            'src/large.ts': { maxLines: 65, reason: 'Test hotspot' },
+            'src/large.ts': { maxLines: 60, reason: 'Test hotspot' },
           },
         },
         null,
@@ -90,6 +90,170 @@ suite('LOC budget architecture guard (#201)', () => {
     const res = runGuard();
     assert.strictEqual(res.status, 0, res.stderr || res.stdout);
     assert.match(res.stdout, /1 legacy hotspots within approved baseline limits/);
+  });
+
+  test('fails when a baselined file shrinks below its cap (no slack allowed)', async () => {
+    const shrunkContent = Array.from({ length: 60 }, (_, i) => `// line ${i + 1}`).join('\n');
+    await fs.promises.writeFile(path.join(sourceRoot, 'large.ts'), shrunkContent, 'utf8');
+
+    for (const cap of [65, 61]) {
+      await fs.promises.writeFile(
+        baselinePath,
+        JSON.stringify(
+          {
+            version: 1,
+            threshold: 50,
+            allowedHotspots: {
+              'src/large.ts': { maxLines: cap, reason: 'Test hotspot' },
+            },
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+
+      const res = runGuard();
+      assert.strictEqual(res.status, 1, `Guard must fail when baselined file shrinks below cap ${cap}`);
+      assert.match(res.stderr, /FAIL \[BASELINE_SLACK\]/);
+      assert.match(res.stderr, /Tighten maxLines to 60/);
+    }
+  });
+
+  test('fails when a baselined file drops to or below threshold (stale entry)', async () => {
+    for (const lines of [50, 40]) {
+      const content = Array.from({ length: lines }, (_, i) => `// line ${i + 1}`).join('\n');
+      await fs.promises.writeFile(path.join(sourceRoot, 'large.ts'), content, 'utf8');
+      await fs.promises.writeFile(
+        baselinePath,
+        JSON.stringify(
+          {
+            version: 1,
+            threshold: 50,
+            allowedHotspots: {
+              'src/large.ts': { maxLines: 65, reason: 'Test hotspot' },
+            },
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+
+      const res = runGuard();
+      assert.strictEqual(res.status, 1, `Guard must fail for stale entry at ${lines} lines (threshold 50)`);
+      assert.match(res.stderr, /FAIL \[STALE_BASELINE_ENTRY\]/);
+      assert.match(res.stderr, /Remove it from \.github\/loc-budget-baseline\.json/);
+    }
+  });
+
+  test('fails when a baseline entry points to a deleted or missing file', async () => {
+    await fs.promises.writeFile(
+      baselinePath,
+      JSON.stringify(
+        {
+          version: 1,
+          threshold: 50,
+          allowedHotspots: {
+            'src/deleted.ts': { maxLines: 80, reason: 'Removed hotspot' },
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const res = runGuard();
+    assert.strictEqual(res.status, 1, 'Guard must fail for missing baseline entry');
+    assert.match(res.stderr, /FAIL \[STALE_BASELINE_ENTRY\]/);
+    assert.match(res.stderr, /src\/deleted\.ts/);
+  });
+
+  test('reports multiple simultaneous violations (growth, slack, stale) in one run', async () => {
+    await fs.promises.writeFile(
+      path.join(sourceRoot, 'grown.ts'),
+      Array.from({ length: 70 }, (_, i) => `// line ${i + 1}`).join('\n'),
+      'utf8',
+    );
+    await fs.promises.writeFile(
+      path.join(sourceRoot, 'shrunk.ts'),
+      Array.from({ length: 58 }, (_, i) => `// line ${i + 1}`).join('\n'),
+      'utf8',
+    );
+    await fs.promises.writeFile(
+      path.join(sourceRoot, 'clean.ts'),
+      Array.from({ length: 45 }, (_, i) => `// line ${i + 1}`).join('\n'),
+      'utf8',
+    );
+    await fs.promises.writeFile(
+      baselinePath,
+      JSON.stringify(
+        {
+          version: 1,
+          threshold: 50,
+          allowedHotspots: {
+            'src/grown.ts': { maxLines: 65, reason: 'Grown' },
+            'src/shrunk.ts': { maxLines: 65, reason: 'Shrunk' },
+            'src/clean.ts': { maxLines: 65, reason: 'Clean now' },
+            'src/gone.ts': { maxLines: 65, reason: 'Deleted file' },
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const res = runGuard();
+    assert.strictEqual(res.status, 1);
+    assert.match(res.stderr, /FAIL \[BASELINE_GROWTH\].*src\/grown\.ts/);
+    assert.match(res.stderr, /FAIL \[BASELINE_SLACK\].*src\/shrunk\.ts/);
+    const staleMatches = res.stderr.match(/FAIL \[STALE_BASELINE_ENTRY\]/g) ?? [];
+    assert.strictEqual(staleMatches.length, 2, `Expected 2 stale entries, got stderr:\n${res.stderr}`);
+    assert.match(res.stderr, /src\/clean\.ts/);
+    assert.match(res.stderr, /src\/gone\.ts/);
+  });
+
+  test('--write-baseline tightens slack caps, removes stale/missing entries, and preserves reasons', async () => {
+    await fs.promises.writeFile(
+      path.join(sourceRoot, 'shrunk.ts'),
+      Array.from({ length: 58 }, (_, i) => `// line ${i + 1}`).join('\n'),
+      'utf8',
+    );
+    await fs.promises.writeFile(
+      path.join(sourceRoot, 'clean.ts'),
+      Array.from({ length: 50 }, (_, i) => `// line ${i + 1}`).join('\n'),
+      'utf8',
+    );
+    await fs.promises.writeFile(
+      baselinePath,
+      JSON.stringify(
+        {
+          version: 1,
+          threshold: 50,
+          allowedHotspots: {
+            'src/shrunk.ts': { maxLines: 90, reason: 'Keep my reason' },
+            'src/clean.ts': { maxLines: 75, reason: 'Now at threshold' },
+            'src/missing.ts': { maxLines: 80, reason: 'Gone' },
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const updateRes = runGuard('--write-baseline', '--threshold', '50');
+    assert.strictEqual(updateRes.status, 0, updateRes.stderr || updateRes.stdout);
+
+    const updated = JSON.parse(await fs.promises.readFile(baselinePath, 'utf8'));
+    assert.deepStrictEqual(updated.allowedHotspots, {
+      'src/shrunk.ts': { maxLines: 58, reason: 'Keep my reason' },
+    });
+
+    const checkRes = runGuard('--threshold', '50');
+    assert.strictEqual(checkRes.status, 0, checkRes.stderr || checkRes.stdout);
   });
 
   test('fails when a baselined file exceeds its approved limit', async () => {

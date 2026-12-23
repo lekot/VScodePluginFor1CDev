@@ -212,11 +212,13 @@ function runCheck(options) {
   }
 
   const improvements = [];
+  const seenFiles = new Set();
   let checkedCount = 0;
   let baselinedCount = 0;
 
   for (const file of files) {
     checkedCount += 1;
+    seenFiles.add(file.relPath);
     const lines = countLines(file.fullPath);
     const hotspot = allowedHotspots[file.relPath];
 
@@ -237,14 +239,36 @@ function runCheck(options) {
           limit: hotspot.maxLines,
           message: `${file.relPath} has grown to ${lines} lines, exceeding its baseline limit of ${hotspot.maxLines} lines (#201).`,
         });
+      } else if (lines < hotspot.maxLines) {
+        violations.push({
+          type: 'BASELINE_SLACK',
+          file: file.relPath,
+          lines,
+          limit: hotspot.maxLines,
+          message: `${file.relPath} has ${lines} lines, below its baseline cap of ${hotspot.maxLines} lines. Tighten maxLines to ${lines} in .github/loc-budget-baseline.json (no slack allowed).`,
+        });
       } else {
         baselinedCount += 1;
       }
     } else if (hotspot) {
-      improvements.push({
+      violations.push({
+        type: 'STALE_BASELINE_ENTRY',
         file: file.relPath,
         lines,
-        prevLimit: hotspot.maxLines,
+        limit: hotspot.maxLines,
+        message: `${file.relPath} has ${lines} lines (<= threshold ${threshold}) and no longer needs a baseline exception. Remove it from .github/loc-budget-baseline.json.`,
+      });
+    }
+  }
+
+  for (const relPath of Object.keys(allowedHotspots).sort()) {
+    if (!seenFiles.has(relPath)) {
+      violations.push({
+        type: 'STALE_BASELINE_ENTRY',
+        file: relPath,
+        lines: 0,
+        limit: allowedHotspots[relPath].maxLines,
+        message: `${relPath} is listed in allowedHotspots (maxLines: ${allowedHotspots[relPath].maxLines}) but does not exist under source root. Remove the stale entry from .github/loc-budget-baseline.json.`,
       });
     }
   }
@@ -284,7 +308,7 @@ function main() {
     for (const v of result.violations) {
       console.error(`  FAIL [${v.type}]: ${v.message}`);
     }
-    console.error(`\nAction required: Decompose module, reduce lines, or document architecture exception in .github/loc-budget-baseline.json.`);
+    console.error(`\nAction required: Decompose module, reduce lines, or tighten/update .github/loc-budget-baseline.json (run "node scripts/check-loc-budget.js --write-baseline" after shrinking or removing entries).`);
     process.exit(1);
   }
 
