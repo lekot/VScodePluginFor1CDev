@@ -92,6 +92,7 @@ suite-report-core.json
 /.vscode/configuration-repository-state.json
 /FormatSamples/uh/
 /FormatSamples/uh1/
+/FormatSamples/wms/
 scripts/va-features/va.epf
 scripts/rdbg-*.mjs
 /FormatSamples/empty_conf_reexport/
