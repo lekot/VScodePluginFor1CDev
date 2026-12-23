@@ -3,6 +3,7 @@ import { getMetadataTypeDescriptorByRootTag } from '../../constants/metadataType
 import { encodeXmlAddressComponent, type XmlAddress } from './xmlAddress';
 import { compareOrdinalStrings } from '../ordinalStringOrder';
 import { structuredXdtoXmlIdentity, XDTO_XML_NAMESPACE } from './xmlDomXdtoIdentity';
+import { validateNamespaceBindings } from './xmlNamespaceValidation';
 
 const MD_CLASSES_XML_NAMESPACE = 'http://v8.1c.ru/8.3/MDClasses';
 const FILE_BACKED_METADATA_REGISTRATION_KINDS = new Set(['Form', 'Template', 'Command']);
@@ -535,7 +536,8 @@ function lookupNamespace(element: XmlElement, prefix: string): string | undefine
 }
 
 function localName(name: string): string {
-  return name.includes(':') ? (name.split(':').pop() ?? name) : name;
+  const colon = name.lastIndexOf(':');
+  return colon < 0 ? name : name.slice(colon + 1);
 }
 
 function escapeText(value: string, lineEnding: '\r\n' | '\n' | '\r' = '\n'): string {
@@ -555,6 +557,9 @@ function escapeAttribute(value: string, quote: '"' | "'"): string {
 }
 
 function unescapeXml(value: string): string {
+  if (value.indexOf('&') < 0) {
+    return value;
+  }
   const invalidReference = /&(?!(?:#x[\da-fA-F]+|#\d+|quot|apos|lt|gt|amp);)/.exec(value);
   if (invalidReference) {
     throw new Error(`Invalid XML entity reference: ${invalidReference[0]}`);
@@ -586,85 +591,6 @@ function unescapeXml(value: string): string {
       }
     }
   );
-}
-
-function validateNamespaceBindings(element: XmlElement, inherited: Map<string, string>): void {
-  const namespaces = new Map(inherited);
-  for (const attribute of element.attributes) {
-    if (attribute.name === 'xmlns') {
-      validateNamespaceUri(attribute.value, '');
-      namespaces.set('', attribute.value);
-      continue;
-    }
-    if (!attribute.name.startsWith('xmlns:')) {
-      continue;
-    }
-
-    const prefix = attribute.name.slice('xmlns:'.length);
-    if (!prefix || prefix === 'xmlns') {
-      throw new Error(`Invalid XML namespace prefix declaration: ${attribute.name}`);
-    }
-    if (prefix === 'xml') {
-      if (attribute.value !== 'http://www.w3.org/XML/1998/namespace') {
-        throw new Error('Invalid XML namespace prefix binding for xml');
-      }
-    } else {
-      if (!attribute.value) {
-        throw new Error(`Invalid XML namespace prefix binding for ${prefix}`);
-      }
-      validateNamespaceUri(attribute.value, prefix);
-    }
-    namespaces.set(prefix, attribute.value);
-  }
-
-  const elementName = splitQualifiedName(element.name);
-  if (elementName.prefix && !namespaces.get(elementName.prefix)) {
-    throw new Error(`Unbound XML namespace prefix: ${elementName.prefix}`);
-  }
-
-  const expandedAttributes = new Set<string>();
-  for (const attribute of element.attributes) {
-    if (attribute.name === 'xmlns' || attribute.name.startsWith('xmlns:')) {
-      continue;
-    }
-    const attributeName = splitQualifiedName(attribute.name);
-    const namespaceUri = attributeName.prefix ? namespaces.get(attributeName.prefix) : '';
-    if (attributeName.prefix && !namespaceUri) {
-      throw new Error(`Unbound XML namespace prefix: ${attributeName.prefix}`);
-    }
-    const expandedName = `${namespaceUri ?? ''}\0${attributeName.localName}`;
-    if (expandedAttributes.has(expandedName)) {
-      throw new Error(`Duplicate XML attribute by namespace: ${attribute.name}`);
-    }
-    expandedAttributes.add(expandedName);
-  }
-
-  for (const child of element.children) {
-    if (child.kind === 'element') {
-      validateNamespaceBindings(child, namespaces);
-    }
-  }
-}
-
-function validateNamespaceUri(value: string, prefix: string): void {
-  const namespaceNamespace = 'http://www.w3.org/2000/xmlns/';
-  if (
-    value === namespaceNamespace ||
-    (prefix !== 'xml' && value === 'http://www.w3.org/XML/1998/namespace')
-  ) {
-    throw new Error(`Invalid XML namespace URI for prefix ${prefix || '(default)'}`);
-  }
-}
-
-function splitQualifiedName(name: string): { prefix?: string; localName: string } {
-  const firstColon = name.indexOf(':');
-  if (firstColon < 0) {
-    return { localName: name };
-  }
-  if (firstColon === 0 || firstColon !== name.lastIndexOf(':') || firstColon === name.length - 1) {
-    throw new Error(`Invalid XML qualified name: ${name}`);
-  }
-  return { prefix: name.slice(0, firstColon), localName: name.slice(firstColon + 1) };
 }
 
 function isValidXmlCodePoint(codePoint: number): boolean {

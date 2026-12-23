@@ -165,6 +165,13 @@ export interface AdapterCompareInput {
     }[];
   };
   snapshots: { left: string; right: string };
+  /** Optional pre-parsed DOM roots matching `snapshots` to avoid redundant parsing. */
+  parsedSnapshots?: {
+    left?: import('../xml/xmlDom').XmlElement;
+    right?: import('../xml/xmlDom').XmlElement;
+  };
+  /** Optional lazy target reader used by detached XML candidate factories. */
+  readTargetSnapshot?: () => Promise<string>;
 }
 
 export interface AdapterCompareResult {

@@ -5,6 +5,7 @@ import {
   parseXmlDocument as parseDomXmlDocument,
   type XmlElement,
 } from '../../xml/xmlDom';
+import { areXmlSubtreesEquivalent } from '../../xml/xmlSubtreeEquivalence';
 import { hashXmlText } from '../../xml/xmlPatch';
 import {
   expandedXmlName,
@@ -54,7 +55,7 @@ import {
   metadataRegistrationCandidateNode,
   missingMetadataRegistrationContainer,
 } from './semanticXmlMetadataRegistration';
-import { validateSemanticXmlMerge, type SemanticXmlKind } from './semanticXmlValidator';
+import { validateSemanticXmlDocumentPair, type SemanticXmlKind } from './semanticXmlValidator';
 import type {
   AdapterCompareInput,
   AdapterCompareResult,
@@ -191,8 +192,8 @@ export function buildXmlAdapterResult(
   let left: XmlElementNode;
   let right: XmlElementNode;
   try {
-    left = wrapXmlElement(parseDomXmlDocument(input.snapshots.left).root);
-    right = wrapXmlElement(parseDomXmlDocument(input.snapshots.right).root);
+    left = wrapXmlElement(input.parsedSnapshots?.left ?? parseDomXmlDocument(input.snapshots.left).root);
+    right = wrapXmlElement(input.parsedSnapshots?.right ?? parseDomXmlDocument(input.snapshots.right).root);
   } catch (error) {
     diagnostics.push({
       severity: 'error',
@@ -224,10 +225,14 @@ export function buildXmlAdapterResult(
   }
 
   const semanticContext = input.semanticValidationContext ?? {};
-  const semanticErrors = [
-    ...validateSemanticXmlMerge(input.snapshots.left, kind, semanticContext).diagnostics,
-    ...validateSemanticXmlMerge(input.snapshots.right, kind, { ...semanticContext, baselineSource: input.snapshots.left }).diagnostics,
-  ].filter((item) => HARD_DIAGNOSTIC_CODES.has(item.code));
+  const semanticErrors = validateSemanticXmlDocumentPair({
+    leftSource: input.snapshots.left,
+    leftRoot: left.dom,
+    rightSource: input.snapshots.right,
+    rightRoot: right.dom,
+    kind,
+    context: semanticContext,
+  }).filter((item) => HARD_DIAGNOSTIC_CODES.has(item.code));
   for (const item of semanticErrors) {
     diagnostics.push({
       severity: 'error',
@@ -530,7 +535,7 @@ function compareElement(input: {
   if (!element) {
     return undefined;
   }
-  if (input.left && input.right && captureXmlSubtree(input.left.dom) === captureXmlSubtree(input.right.dom)) {
+  if (input.left && input.right && areXmlSubtreesEquivalent(input.left.dom, input.right.dom)) {
     return undefined;
   }
   if (!isSupportedElementNamespace(element.dom)) {
@@ -644,7 +649,7 @@ function compareElement(input: {
       return readOnlyNode(element, input.left, input.status, input.location, input.context, input.depth, 'Идентификатор или имя объекта изменены; безопасное переименование не поддерживается.');
     }
     if (QUALIFIER_NAMES.has(localName(element.name))) {
-      if (captureXmlSubtree(input.left.dom) === captureXmlSubtree(input.right.dom)) {
+      if (areXmlSubtreesEquivalent(input.left.dom, input.right.dom)) {
         return undefined;
       }
       const unsafeQualifier = unsupportedSubtreeReason(
@@ -713,7 +718,7 @@ function compareElement(input: {
   if (
     input.left.children.length > 0 &&
     !knownComplex(input.parent, input.right, input.depth, input.context.options) &&
-    captureXmlSubtree(input.left.dom) !== captureXmlSubtree(input.right.dom)
+    !areXmlSubtreesEquivalent(input.left.dom, input.right.dom)
   ) {
     return readOnlyNode(input.right, input.left, input.status, input.location, input.context, input.depth, 'Структура XML не подтверждена; этот раздел доступен только для чтения.');
   }

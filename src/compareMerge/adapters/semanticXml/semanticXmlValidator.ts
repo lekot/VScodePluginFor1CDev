@@ -56,48 +56,96 @@ export function validateSemanticXmlMerge(
   kind: SemanticXmlKind,
   context?: SemanticXmlValidationContext
 ): SemanticXmlValidationResult {
-  const diagnostics = collectDiagnostics(source, kind, context);
+  const sourceRoot = tryParseXmlRoot(source);
+  const diagnostics = sourceRoot.ok
+    ? collectDiagnosticsFromRoot(sourceRoot.root, source, kind, context)
+    : [parseFailedDiagnostic(sourceRoot.error)];
   if (context?.baselineSource !== undefined) {
-    const previousCounts = countReferenceDiagnostics(collectDiagnostics(context.baselineSource, kind, context));
-    const newDiagnostics = diagnostics.filter((diagnostic) => {
-      if (!REFERENCE_DIAGNOSTIC_CODES.has(diagnostic.code)) {
-        return true;
-      }
-      const key = diagnosticKey(diagnostic);
-      const count = previousCounts.get(key) ?? 0;
-      if (count <= 0) {
-        return true;
-      }
-      previousCounts.set(key, count - 1);
-      return false;
-    });
-    const versionDiagnostics = formatVersionMismatchDiagnostics(source, context.baselineSource, kind);
-    const combined = [...newDiagnostics, ...versionDiagnostics];
+    const baselineRoot = tryParseXmlRoot(context.baselineSource);
+    const baselineDiagnostics = baselineRoot.ok
+      ? collectDiagnosticsFromRoot(baselineRoot.root, context.baselineSource, kind, context)
+      : [parseFailedDiagnostic(baselineRoot.error)];
+    const combined = combineRightDiagnostics(
+      diagnostics,
+      baselineDiagnostics,
+      sourceRoot.ok ? sourceRoot.root : undefined,
+      baselineRoot.ok ? baselineRoot.root : undefined,
+      kind
+    );
     return { valid: combined.length === 0, diagnostics: combined };
   }
   return { valid: diagnostics.length === 0, diagnostics };
 }
 
-function formatVersionMismatchDiagnostics(
-  source: string,
-  baselineSource: string,
+/** Validates both sides of an XML pair once, reusing parsed DOM roots. */
+export function validateSemanticXmlDocumentPair(input: {
+  readonly leftSource: string;
+  readonly leftRoot: XmlElement;
+  readonly rightSource: string;
+  readonly rightRoot: XmlElement;
+  readonly kind: SemanticXmlKind;
+  readonly context?: SemanticXmlValidationContext;
+}): SemanticXmlDiagnostic[] {
+  const leftDiagnostics = collectDiagnosticsFromRoot(input.leftRoot, input.leftSource, input.kind, input.context);
+  const rightDiagnostics = collectDiagnosticsFromRoot(input.rightRoot, input.rightSource, input.kind, input.context);
+  return [
+    ...leftDiagnostics,
+    ...combineRightDiagnostics(rightDiagnostics, leftDiagnostics, input.rightRoot, input.leftRoot, input.kind),
+  ];
+}
+
+function combineRightDiagnostics(
+  rightDiagnostics: readonly SemanticXmlDiagnostic[],
+  leftDiagnostics: readonly SemanticXmlDiagnostic[],
+  rightRoot: XmlElement | undefined,
+  leftRoot: XmlElement | undefined,
   kind: SemanticXmlKind
 ): SemanticXmlDiagnostic[] {
-  try {
-    const selectedRoot = parseXmlDocument(source).root;
-    const baselineRoot = parseXmlDocument(baselineSource).root;
-    const selectedVersion = attributeByLocalName(selectedRoot, 'version');
-    const baselineVersion = attributeByLocalName(baselineRoot, 'version');
-    if (
-      selectedRoot.localName === expectedRootName(kind) &&
-      baselineRoot.localName === expectedRootName(kind) &&
-      selectedVersion && baselineVersion && selectedVersion !== baselineVersion &&
-      isVerifiedNativeVersion(selectedVersion) && isVerifiedNativeVersion(baselineVersion)
-    ) {
-      return [diagnostic('XML_FORMAT_VERSION_MISMATCH', `Версия формата источника ${selectedVersion} отличается от целевой версии ${baselineVersion}; перенос свойств между форматами не поддерживается.`, selectedRoot)];
+  const previousCounts = countReferenceDiagnostics(leftDiagnostics);
+  const newDiagnostics = rightDiagnostics.filter((diagnosticItem) => {
+    if (!REFERENCE_DIAGNOSTIC_CODES.has(diagnosticItem.code)) {
+      return true;
     }
-  } catch {
-    return [];
+    const key = diagnosticKey(diagnosticItem);
+    const count = previousCounts.get(key) ?? 0;
+    if (count <= 0) {
+      return true;
+    }
+    previousCounts.set(key, count - 1);
+    return false;
+  });
+  const versionDiagnostics = rightRoot && leftRoot
+    ? formatVersionMismatchDiagnosticsFromRoots(rightRoot, leftRoot, kind)
+    : [];
+  return [...newDiagnostics, ...versionDiagnostics];
+}
+
+function tryParseXmlRoot(source: string): { ok: true; root: XmlElement } | { ok: false; error: unknown } {
+  try {
+    return { ok: true, root: parseXmlDocument(source).root };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+function parseFailedDiagnostic(error: unknown): SemanticXmlDiagnostic {
+  return diagnostic('XML_PARSE_FAILED', `Не удалось проверить XML: ${error instanceof Error ? error.message : String(error)}`);
+}
+
+function formatVersionMismatchDiagnosticsFromRoots(
+  selectedRoot: XmlElement,
+  baselineRoot: XmlElement,
+  kind: SemanticXmlKind
+): SemanticXmlDiagnostic[] {
+  const selectedVersion = attributeByLocalName(selectedRoot, 'version');
+  const baselineVersion = attributeByLocalName(baselineRoot, 'version');
+  if (
+    selectedRoot.localName === expectedRootName(kind) &&
+    baselineRoot.localName === expectedRootName(kind) &&
+    selectedVersion && baselineVersion && selectedVersion !== baselineVersion &&
+    isVerifiedNativeVersion(selectedVersion) && isVerifiedNativeVersion(baselineVersion)
+  ) {
+    return [diagnostic('XML_FORMAT_VERSION_MISMATCH', `Версия формата источника ${selectedVersion} отличается от целевой версии ${baselineVersion}; перенос свойств между форматами не поддерживается.`, selectedRoot)];
   }
   return [];
 }
@@ -110,18 +158,12 @@ function expectedRootName(kind: SemanticXmlKind): string {
   return kind === 'dcsXml' ? 'DataCompositionSchema' : 'package';
 }
 
-function collectDiagnostics(
+function collectDiagnosticsFromRoot(
+  root: XmlElement,
   source: string,
   kind: SemanticXmlKind,
   context?: SemanticXmlValidationContext
 ): SemanticXmlDiagnostic[] {
-  let root: XmlElement;
-  try {
-    root = parseXmlDocument(source).root;
-  } catch (error) {
-    return [diagnostic('XML_PARSE_FAILED', `Не удалось проверить XML: ${error instanceof Error ? error.message : String(error)}`)];
-  }
-
   const diagnostics: SemanticXmlDiagnostic[] = [];
   const expectedRoot = expectedRootName(kind);
   if (root.localName !== expectedRoot) {
@@ -583,8 +625,10 @@ function directText(element: XmlElement, name: string): string | undefined {
 
 function walk(element: XmlElement, visit: (element: XmlElement) => void): void {
   visit(element);
-  for (const child of elementChildren(element)) {
-    walk(child, visit);
+  for (const child of element.children) {
+    if (child.kind === 'element') {
+      walk(child, visit);
+    }
   }
 }
 

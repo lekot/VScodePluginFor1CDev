@@ -65,6 +65,8 @@ export async function compareLinkedDesignerXmlArtifact(
     readTextFile(artifactPair.right.filePath),
   ]);
   throwIfCompareCancelled(input.cancellation);
+  const leftRoot = tryParseXmlRoot(leftSnapshot);
+  const rightRoot = tryParseXmlRoot(rightSnapshot);
   const adapterInput: AdapterCompareInput = {
     strategy: input.strategy,
     leftInventory: input.leftInventory,
@@ -73,12 +75,16 @@ export async function compareLinkedDesignerXmlArtifact(
     session: input.session,
     artifactPaths: { left: artifactPair.left.filePath, right: artifactPair.right.filePath },
     snapshots: { left: leftSnapshot, right: rightSnapshot },
+    parsedSnapshots: { left: leftRoot, right: rightRoot },
+    readTargetSnapshot: () => readTextFile(artifactPair.left.filePath),
     linkedDesignerContext: buildLinkedDesignerAdapterContext({
       match,
       artifactKind,
       ...(pairedFormName ? { formQualifiedName: pairedFormName } : {}),
       leftSnapshot,
       rightSnapshot,
+      leftRoot,
+      rightRoot,
       leftInventory: input.leftInventory,
       packages: input.linkedDesignerPackages,
       modules: input.linkedModules,
@@ -193,6 +199,14 @@ function samePath(left: string, right: string): boolean {
   const normalizedRight = path.normalize(right);
   return (process.platform === 'win32' ? normalizedLeft.toLocaleLowerCase('en-US') : normalizedLeft) ===
     (process.platform === 'win32' ? normalizedRight.toLocaleLowerCase('en-US') : normalizedRight);
+}
+
+function tryParseXmlRoot(source: string): import('./xml/xmlDom').XmlElement | undefined {
+  try {
+    return parseXmlDocument(source).root;
+  } catch {
+    return undefined;
+  }
 }
 
 function readOwnerDescriptorVersion(source: string, expectedOwner: MetadataObjectUnit): string | undefined {

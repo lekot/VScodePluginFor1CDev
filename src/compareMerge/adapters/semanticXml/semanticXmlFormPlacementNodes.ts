@@ -2,8 +2,6 @@ import * as path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 
 import type { CompareTreeNode } from '../../compareTreeTypes';
-import type { MergeCandidate } from '../../merge/mergePreview';
-import { applyXmlPatch, hashXmlText } from '../../xml/xmlPatch';
 import type {
   AdapterCompareInput,
   ExecutableCandidateFactory,
@@ -13,6 +11,7 @@ import type { XmlElementNode } from './semanticXmlAdapter';
 import { locationForElement } from './semanticXmlLocation';
 import type { FormPlacementEntry } from './semanticXmlFormPlacement';
 import { localXmlName } from './semanticXmlIdentity';
+import { createDetachedXmlCandidateFactory } from './semanticXmlCandidateFactory';
 
 export interface FormPlacementNodeContext {
   input: AdapterCompareInput;
@@ -53,7 +52,19 @@ export function formPlacementNode(
     };
   }
 
-  context.candidateFactories.set(id, candidateFactory(context, id, () => makeMovePatch(placement, context)));
+  const patch = makeMovePatch(placement, context);
+  context.candidateFactories.set(id, createDetachedXmlCandidateFactory({
+    candidateKind: 'xmlNodeMove',
+    previewEffect: 'replace',
+    sourceId: context.sourceId,
+    snapshotId: context.snapshotId,
+    nodeId: id,
+    targetFilePath: context.options.targetFilePath,
+    targetUri: targetUri(context.options.targetFilePath),
+    patch,
+    readTargetSnapshot: context.input.readTargetSnapshot,
+    leftSnapshot: context.input.snapshots.left,
+  }));
   return {
     id,
     label: 'Размещение: ' + displayName(placement.source),
@@ -90,32 +101,6 @@ export function formPlacementContainerNode(
   };
 }
 
-function candidateFactory(
-  context: FormPlacementNodeContext,
-  nodeId: string,
-  buildPatch: () => XmlPatchPayload,
-): ExecutableCandidateFactory {
-  return async () => {
-    const xmlPatch = buildPatch();
-    const candidate: PlannedXmlMergeCandidate = {
-      kind: 'xmlNodeMove',
-      sourceId: context.sourceId,
-      snapshotId: context.snapshotId,
-      nodeId,
-      targetUri: targetUri(context.options.targetFilePath),
-      previewEffect: 'replace',
-      expectedOldHash: xmlPatch.expectedOldHash,
-      newHash: xmlPatch.newHash,
-      xmlPatch,
-    };
-    return { ok: true, candidate };
-  };
-}
-
-interface PlannedXmlMergeCandidate extends MergeCandidate {
-  xmlPatch: XmlPatchPayload;
-}
-
 function makeMovePatch(placement: FormPlacementEntry, context: FormPlacementNodeContext): XmlPatchPayload {
   if (!placement.destinationParent && !placement.destinationOwner) {
     throw new Error('Form placement destination is not available');
@@ -124,7 +109,7 @@ function makeMovePatch(placement: FormPlacementEntry, context: FormPlacementNode
   const destinationParent = placement.destinationParent
     ? xmlAddress(placement.destinationParent, filePath)
     : virtualChildItemsAddress(placement.destinationOwner!, filePath);
-  const patch: XmlPatchPayload = {
+  return {
     kind: 'moveNode',
     target: xmlAddress(placement.target, filePath),
     destinationParent,
@@ -138,7 +123,6 @@ function makeMovePatch(placement: FormPlacementEntry, context: FormPlacementNode
     sourceWitnesses: context.sourceWitnesses,
     semanticContext: context.semanticContext,
   };
-  return { ...patch, newHash: hashXmlText(applyXmlPatch(context.input.snapshots.left, patch)) };
 }
 
 function xmlAddress(element: XmlElementNode, filePath: string): NonNullable<XmlPatchPayload['target']> {

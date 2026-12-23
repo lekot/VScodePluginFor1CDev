@@ -402,6 +402,8 @@ export function buildLinkedDesignerAdapterContext(input: {
   readonly formQualifiedName?: string;
   readonly leftSnapshot: string;
   readonly rightSnapshot: string;
+  readonly leftRoot?: XmlElement;
+  readonly rightRoot?: XmlElement;
   readonly leftInventory: ConfigurationInventory;
   readonly packages: readonly (LinkedDesignerPackageRecipe | LinkedDesignerPackageReference)[];
   readonly modules: readonly LinkedFormModuleSnapshot[];
@@ -426,7 +428,7 @@ export function buildLinkedDesignerAdapterContext(input: {
     targetWitnesses?: readonly import('./merge/mergePreview').MergeFileWitness[];
   }> = [];
   if (input.artifactKind === 'metadataXml' && input.match.right) {
-    const rightRoot = tryParseXml(input.rightSnapshot);
+    const rightRoot = input.rightRoot ?? tryParseXml(input.rightSnapshot);
     const rightOwner = rightRoot ? metadataOwner(rightRoot, input.match.right) : undefined;
     const rightProperties = rightOwner ? directXmlChild(rightOwner, 'Properties') : undefined;
     if (rightProperties) {
@@ -435,7 +437,7 @@ export function buildLinkedDesignerAdapterContext(input: {
       const getLeftNestedFormNames = (): Set<string> => {
         if (!leftParsed) {
           leftParsed = true;
-          const leftRoot = input.match.left ? tryParseXml(input.leftSnapshot) : undefined;
+          const leftRoot = input.match.left ? (input.leftRoot ?? tryParseXml(input.leftSnapshot)) : undefined;
           const leftOwner = leftRoot && input.match.left ? metadataOwner(leftRoot, input.match.left) : undefined;
           const leftChildObjects = leftOwner ? directXmlChild(leftOwner, 'ChildObjects') : undefined;
           leftNestedFormNames = new Set(
@@ -493,7 +495,7 @@ export function buildLinkedDesignerAdapterContext(input: {
         targetCounts = countRoutinesByNormalizedName(target.routines);
         targetHasParseError = target.diagnostics.some((item) => item.severity === 'error');
       }
-      const names = [...new Set(xmlEventHandlers(input.rightSnapshot))];
+      const names = [...new Set(xmlEventHandlers(input.rightSnapshot, input.rightRoot))];
       formEventHandlers = names.map((name) => {
         const normalized = name.trim().toLocaleLowerCase('en-US');
         const sourceMatchCount = sourceCounts?.get(normalized) ?? 0;
@@ -660,8 +662,8 @@ function completeFormIdentity(
   };
 }
 
-function xmlEventHandlers(xml: string): string[] {
-  const root = tryParseXml(xml);
+function xmlEventHandlers(xml: string, parsedRoot?: XmlElement): string[] {
+  const root = parsedRoot ?? tryParseXml(xml);
   if (!root || root.localName !== 'Form' || namespaceUriForName(root) !== LOGFORM_NAMESPACE) {return [];}
   const handlers: string[] = [];
   const visit = (element: XmlElement): void => {
