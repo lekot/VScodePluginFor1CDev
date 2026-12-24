@@ -8,17 +8,17 @@ import type {
   BslRoutineLogicalOutline,
   BslRoutineLogicalScanResult,
   BslRoutineLogicalSection,
+  BslSourceLine,
 } from './bslRoutineMergePlanTypes';
 
 interface ScanInput {
   source: string;
   routine: BslRoutineInfo;
+  sourceLines?: readonly BslSourceLine[];
+  eol?: string;
 }
 
-interface SourceLine {
-  text: string;
-  eol: string;
-}
+type SourceLine = BslSourceLine;
 
 interface Frame {
   node: BslRoutineLogicalNode;
@@ -36,8 +36,8 @@ const ROOT_PATH = 'routine';
 const ROOT_SECTION_ID = 'routine/body';
 
 export function scanBslRoutineLogicalOutline(input: ScanInput): BslRoutineLogicalScanResult {
-  const sourceLines = splitSourceLines(input.source);
-  const eol = detectEol(input.source);
+  const sourceLines = input.sourceLines ?? splitSourceLines(input.source);
+  const eol = input.eol ?? detectEol(input.source);
   const outline: BslRoutineLogicalOutline = {
     rootSectionId: ROOT_SECTION_ID,
     routinePath: ROOT_PATH,
@@ -178,20 +178,38 @@ export function scanBslRoutineLogicalOutline(input: ScanInput): BslRoutineLogica
 }
 
 export function splitSourceLines(source: string): SourceLine[] {
-  if (source.length === 0) {
+  const len = source.length;
+  if (len === 0) {
     return [];
   }
 
   const lines: SourceLine[] = [];
-  const pattern = /([^\r\n]*)(\r\n|\n|\r|$)/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(source)) !== null) {
-    if (match[0] === '') {
+  let start = 0;
+  while (start < len) {
+    let pos = start;
+    while (pos < len) {
+      const ch = source.charCodeAt(pos);
+      if (ch === 10 || ch === 13) {
+        break;
+      }
+      pos += 1;
+    }
+    const text = source.slice(start, pos);
+    if (pos >= len) {
+      lines.push({ text, eol: '' });
       break;
     }
-    lines.push({ text: match[1], eol: match[2] });
-    if (match[2] === '') {
-      break;
+    if (source.charCodeAt(pos) === 13) {
+      if (pos + 1 < len && source.charCodeAt(pos + 1) === 10) {
+        lines.push({ text, eol: '\r\n' });
+        start = pos + 2;
+      } else {
+        lines.push({ text, eol: '\r' });
+        start = pos + 1;
+      }
+    } else {
+      lines.push({ text, eol: '\n' });
+      start = pos + 1;
     }
   }
   return lines;
@@ -202,8 +220,12 @@ export function detectEol(source: string): string {
   return match?.[0] ?? '\n';
 }
 
-export function extractRangeText(source: string, range: BslTextRange): string {
-  const lines = splitSourceLines(source);
+export function extractRangeText(
+  source: string,
+  range: BslTextRange,
+  preSplitLines?: readonly SourceLine[],
+): string {
+  const lines = preSplitLines ?? splitSourceLines(source);
   const selected = lines.slice(range.startLine - 1, range.endLine);
   return selected
     .map((line, index) => {
@@ -221,7 +243,8 @@ export function materialBetweenAnchors(
   source: string,
   routine: BslRoutineInfo,
   startLineInclusive: number,
-  endLineInclusive: number
+  endLineInclusive: number,
+  preSplitLines?: readonly SourceLine[],
 ): string {
   if (startLineInclusive > endLineInclusive) {
     return '';
@@ -231,12 +254,17 @@ export function materialBetweenAnchors(
   if (safeStart > safeEnd) {
     return '';
   }
-  return extractRangeText(source, {
-    startLine: safeStart,
-    startColumn: 1,
-    endLine: safeEnd,
-    endColumn: endColumnForLine(splitSourceLines(source), safeEnd),
-  });
+  const lines = preSplitLines ?? splitSourceLines(source);
+  return extractRangeText(
+    source,
+    {
+      startLine: safeStart,
+      startColumn: 1,
+      endLine: safeEnd,
+      endColumn: endColumnForLine(lines, safeEnd),
+    },
+    lines,
+  );
 }
 
 function appendNode(

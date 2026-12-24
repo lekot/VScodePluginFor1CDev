@@ -4,6 +4,7 @@ import { encodeXmlAddressComponent, type XmlAddress } from './xmlAddress';
 import { compareOrdinalStrings } from '../ordinalStringOrder';
 import { structuredXdtoXmlIdentity, XDTO_XML_NAMESPACE } from './xmlDomXdtoIdentity';
 import { validateNamespaceBindings } from './xmlNamespaceValidation';
+import { normalizeXmlNameFast } from './xmlFastNormalize';
 
 const MD_CLASSES_XML_NAMESPACE = 'http://v8.1c.ru/8.3/MDClasses';
 const FILE_BACKED_METADATA_REGISTRATION_KINDS = new Set(['Form', 'Template', 'Command']);
@@ -409,7 +410,7 @@ function directTextInNamespace(element: XmlElement, localName: string, namespace
 }
 
 function normalizeXmlIdentityValue(value: string): string {
-  return value.trim().normalize('NFC').toLocaleLowerCase('en-US');
+  return normalizeXmlNameFast(value);
 }
 
 export function elementChildren(element: XmlElement): XmlElement[] {

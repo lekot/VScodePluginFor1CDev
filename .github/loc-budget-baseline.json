@@ -14,12 +14,8 @@
       "maxLines": 1025,
       "reason": "Deploy service orchestration (#201)"
     },
-    "src/compareMerge/configurationCompareService.ts": {
-      "maxLines": 1493,
-      "reason": "Configuration compare service orchestration (#201)"
-    },
     "src/compareMerge/merge/mergeExecutor.ts": {
-      "maxLines": 1569,
+      "maxLines": 1507,
       "reason": "Compare and merge execution engine (#201)"
     },
     "src/debug/bslDebugSession.ts": {

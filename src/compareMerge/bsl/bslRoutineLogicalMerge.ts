@@ -33,7 +33,7 @@ export function createBslRoutineLogicalMergePlan(
 ): BslRoutineLogicalMergePlan {
   const routine = routineProvenance(input.current.routine);
   const baseScan = scan(input.base);
-  const currentScan = scan(input.current);
+  const currentScan = input.current === input.base ? baseScan : scan(input.current);
   const incomingScan = scan(input.incoming);
   const diagnostics: BslRoutineLogicalManualDiagnostic[] = [];
 
@@ -78,7 +78,7 @@ export function createBslRoutineLogicalMergePlan(
     status: diagnostics.length === 0 && operations.length > 0 ? 'auto' : 'manual',
     moduleId: input.moduleId,
     routine,
-    eol: detectEol(input.current.source),
+    eol: input.current.eol ?? detectEol(input.current.source),
     operations: diagnostics.length === 0 ? operations : [],
     diagnostics,
   };
@@ -98,6 +98,8 @@ function scan(snapshot: BslRoutineLogicalSnapshot): BslRoutineLogicalScanResult 
   return scanBslRoutineLogicalOutline({
     source: snapshot.source,
     routine: snapshot.routine,
+    sourceLines: snapshot.sourceLines,
+    eol: snapshot.eol,
   });
 }
 
@@ -281,7 +283,7 @@ function createOperation(
     endLine: lastNode.range.endLine,
     endColumn: lastNode.range.endColumn,
   };
-  const sourceText = extractRangeText(input.incoming.source, sourceRange);
+  const sourceText = extractRangeText(input.incoming.source, sourceRange, input.incoming.sourceLines);
 
   return {
     kind: 'insertBlock',
@@ -295,7 +297,7 @@ function createOperation(
     sourceText,
     sourceTextHash: hashText(sourceText),
     targetIntervalMaterialHash: hashText(baseInterval.material),
-    eol: detectEol(input.current.source),
+    eol: input.current.eol ?? detectEol(input.current.source),
   };
 }
 
@@ -402,7 +404,13 @@ function intervalMaterialFor(
     };
   }
   return {
-    material: materialBetweenAnchors(snapshot.source, snapshot.routine, startLine + 1, endLine - 1),
+    material: materialBetweenAnchors(
+      snapshot.source,
+      snapshot.routine,
+      startLine + 1,
+      endLine - 1,
+      snapshot.sourceLines,
+    ),
   };
 }
 

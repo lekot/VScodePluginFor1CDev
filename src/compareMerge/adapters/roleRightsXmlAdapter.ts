@@ -8,6 +8,7 @@ import { ROLE_RIGHTS_NAMESPACE } from './semanticXml/semanticXmlRights';
 import { localFilePath } from './semanticXml/semanticXmlAdapterUtils';
 import { projectRoleRightsPair, type RoleRightsProjectionIssue } from './roleRightsEffectiveProjection';
 import { parseXmlAddressPointer } from '../xml/xmlAddress';
+import { normalizeXmlNameFast } from '../xml/xmlFastNormalize';
 
 const RIGHTS_STRUCTURES = new Set(['Rights', 'object', 'right', 'restrictionByCondition', 'restrictionTemplate']);
 
@@ -84,29 +85,70 @@ function conflictingSourceWitness(
   return 'Снимок и физический SHA-256 Rights.xml противоречат друг другу; перенос доступен только для чтения.';
 }
 
+interface IndexedProjectionIssue {
+  readonly order: number;
+  readonly issue: RoleRightsProjectionIssue;
+}
+
+interface RoleRightsIssueIndex {
+  readonly fileIssues: readonly IndexedProjectionIssue[];
+  readonly policyByName: ReadonlyMap<string, readonly IndexedProjectionIssue[]>;
+  readonly rightByObjAndRight: ReadonlyMap<string, readonly IndexedProjectionIssue[]>;
+  readonly rightByObj: ReadonlyMap<string, readonly IndexedProjectionIssue[]>;
+}
+
+function indexRoleRightsIssues(issues: readonly RoleRightsProjectionIssue[]): RoleRightsIssueIndex {
+  const fileIssues: IndexedProjectionIssue[] = [];
+  const policyByName = new Map<string, IndexedProjectionIssue[]>();
+  const rightByObjAndRight = new Map<string, IndexedProjectionIssue[]>();
+  const rightByObj = new Map<string, IndexedProjectionIssue[]>();
+  for (let order = 0; order < issues.length; order += 1) {
+    const issue = issues[order]!;
+    const entry: IndexedProjectionIssue = { order, issue };
+    if (issue.scope === 'file') {
+      fileIssues.push(entry);
+    } else if (issue.scope === 'policy') {
+      if (issue.policyName) {
+        const list = policyByName.get(issue.policyName);
+        if (list) { list.push(entry); } else { policyByName.set(issue.policyName, [entry]); }
+      }
+    } else if (issue.objectQualifiedName && issue.rightName) {
+      const objKey = normalizeName(issue.objectQualifiedName);
+      const rightKey = normalizeName(issue.rightName);
+      const pairKey = `${objKey}\0${rightKey}`;
+      const byPair = rightByObjAndRight.get(pairKey);
+      if (byPair) { byPair.push(entry); } else { rightByObjAndRight.set(pairKey, [entry]); }
+      const byObj = rightByObj.get(objKey);
+      if (byObj) { byObj.push(entry); } else { rightByObj.set(objKey, [entry]); }
+    }
+  }
+  return { fileIssues, policyByName, rightByObjAndRight, rightByObj };
+}
+
 export function applyRoleRightsProjectionIssues(
   result: AdapterCompareResult,
   issues: readonly RoleRightsProjectionIssue[],
   targetFilePath: string,
 ): AdapterCompareResult {
   if (issues.length === 0) {return result;}
+  const issueIndex = indexRoleRightsIssues(issues);
   const candidateFactories = new Map(result.candidateFactories);
   const remaining = new Set(issues);
-  const nodes = result.nodes.map((node) => rewriteNode(node, issues, remaining, candidateFactories, targetFilePath));
+  const nodes = result.nodes.map((node) => rewriteNode(node, issueIndex, remaining, candidateFactories, targetFilePath));
   const unmatched = [...remaining].map((issue) => issueNode(issue, targetFilePath));
   return { ...result, nodes: [...nodes, ...unmatched], candidateFactories };
 }
 
 function rewriteNode(
   node: AdapterCompareResult['nodes'][number],
-  issues: readonly RoleRightsProjectionIssue[],
+  issueIndex: RoleRightsIssueIndex,
   remaining: Set<RoleRightsProjectionIssue>,
   candidateFactories: Map<string, AdapterCompareResult['candidateFactories'] extends ReadonlyMap<string, infer T> ? T : never>,
   targetFilePath: string,
 ): AdapterCompareResult['nodes'][number] {
-  const affected = issues.filter((issue) => matchesIssue(node, issue));
+  const affected = collectMatchingIssues(node, issueIndex);
   for (const issue of affected) {remaining.delete(issue);}
-  const children = node.children.map((child) => rewriteNode(child, issues, remaining, candidateFactories, targetFilePath));
+  const children = node.children.map((child) => rewriteNode(child, issueIndex, remaining, candidateFactories, targetFilePath));
   if (affected.length === 0) {return { ...node, children };}
   candidateFactories.delete(node.id);
   const reason = affected.map((issue) => issue.reason).join(' ');
@@ -119,30 +161,68 @@ function rewriteNode(
   };
 }
 
-function matchesIssue(node: AdapterCompareResult['nodes'][number], issue: RoleRightsProjectionIssue): boolean {
-  if (issue.scope === 'file') {return true;}
-  if (issue.scope === 'policy') {return node.kind === 'xmlProperty' && node.label === issue.policyName;}
-  if (!issue.objectQualifiedName || !issue.rightName) {return false;}
-  const pointer = node.payloadRef?.startsWith('xmlPatch:') ? node.payloadRef.slice('xmlPatch:'.length) : undefined;
-  if (!pointer) {return false;}
-  let segments: ReturnType<typeof parseXmlAddressPointer>;
-  try {segments = parseXmlAddressPointer(pointer);} catch {return false;}
-  const objectSegments = segments.filter((segment) => segment.localName === 'object'
-    && segment.selector.startsWith('rights-object='));
-  if (objectSegments.length !== 1
-    || normalizeName(objectSegments[0]!.selector.slice('rights-object='.length)) !== normalizeName(issue.objectQualifiedName)) {
-    return false;
+function collectMatchingIssues(
+  node: AdapterCompareResult['nodes'][number],
+  issueIndex: RoleRightsIssueIndex,
+): RoleRightsProjectionIssue[] {
+  const collected: IndexedProjectionIssue[] = [];
+  if (issueIndex.fileIssues.length > 0) {
+    collected.push(...issueIndex.fileIssues);
   }
-  const rightSegments = segments.filter((segment) => segment.localName === 'right'
-    && segment.selector.startsWith('rights-right='));
-  if (rightSegments.length > 0) {
-    return rightSegments.some((segment) =>
-      normalizeName(segment.selector.slice('rights-right='.length)) === normalizeName(issue.rightName!),
-    );
+  if (node.kind === 'xmlProperty' && issueIndex.policyByName.size > 0) {
+    const policyHits = issueIndex.policyByName.get(node.label);
+    if (policyHits) {collected.push(...policyHits);}
   }
-
-  // A selectable object-level patch inserts/deletes the entire subtree, including every right.
-  return node.id.length > 0 && node.kind === 'roleRightsObject';
+  if (issueIndex.rightByObj.size > 0) {
+    const pointer = node.payloadRef?.startsWith('xmlPatch:') ? node.payloadRef.slice('xmlPatch:'.length) : undefined;
+    if (pointer) {
+      let segments: ReturnType<typeof parseXmlAddressPointer> | undefined;
+      try {segments = parseXmlAddressPointer(pointer);} catch {segments = undefined;}
+      if (segments) {
+        let objectSegment: string | undefined;
+        let objectCount = 0;
+        const rightKeys: string[] = [];
+        for (const segment of segments) {
+          if (segment.localName === 'object' && segment.selector.startsWith('rights-object=')) {
+            objectCount += 1;
+            objectSegment = segment.selector.slice('rights-object='.length);
+          } else if (segment.localName === 'right' && segment.selector.startsWith('rights-right=')) {
+            rightKeys.push(normalizeName(segment.selector.slice('rights-right='.length)));
+          }
+        }
+        if (objectCount === 1 && objectSegment !== undefined) {
+          const objKey = normalizeName(objectSegment);
+          if (rightKeys.length > 0) {
+            const seen = new Set<number>();
+            for (const rightKey of rightKeys) {
+              const hits = issueIndex.rightByObjAndRight.get(`${objKey}\0${rightKey}`);
+              if (!hits) {continue;}
+              for (const hit of hits) {
+                if (!seen.has(hit.order)) {
+                  seen.add(hit.order);
+                  collected.push(hit);
+                }
+              }
+            }
+          } else if (node.id.length > 0 && node.kind === 'roleRightsObject') {
+            const hits = issueIndex.rightByObj.get(objKey);
+            if (hits) {collected.push(...hits);}
+          }
+        }
+      }
+    }
+  }
+  if (collected.length === 0) {return [];}
+  if (collected.length > 1) {collected.sort((left, right) => left.order - right.order);}
+  const unique: RoleRightsProjectionIssue[] = [];
+  let prevOrder = -1;
+  for (const entry of collected) {
+    if (entry.order !== prevOrder) {
+      prevOrder = entry.order;
+      unique.push(entry.issue);
+    }
+  }
+  return unique;
 }
 
 function issueNode(issue: RoleRightsProjectionIssue, targetFilePath: string): AdapterCompareResult['nodes'][number] {
@@ -163,7 +243,7 @@ function issueNode(issue: RoleRightsProjectionIssue, targetFilePath: string): Ad
 }
 
 function normalizeName(value: string): string {
-  return value.normalize('NFC').trim().toLocaleLowerCase('en-US');
+  return normalizeXmlNameFast(value);
 }
 
 function normalizePath(value: string): string {

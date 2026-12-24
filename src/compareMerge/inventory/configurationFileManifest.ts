@@ -67,6 +67,8 @@ interface OwnerIndex {
   readonly containerByPath: ReadonlyMap<string, ManifestObject>;
   readonly directSidecarDirByPath: ReadonlyMap<string, ManifestObject>;
   readonly rootPath: string;
+  readonly rootKey: string;
+  readonly rootKeyWithSep: string;
 }
 
 const DIRECTORY_READ_CONCURRENCY = 8;
@@ -409,39 +411,53 @@ function buildOwnerIndex(rootPath: string, objects: readonly ManifestObject[]): 
       directSidecarDirByPath.set(normalizeKey(object.descriptorDirectory), object);
     }
   }
-  return { exactDescriptorByPath, containerByPath, directSidecarDirByPath, rootPath: path.normalize(rootPath) };
+  const normalizedRoot = path.normalize(rootPath);
+  const rootKey = normalizeKey(normalizedRoot);
+  const rootKeyWithSep = rootKey.endsWith(path.sep) ? rootKey : rootKey + path.sep;
+  return { exactDescriptorByPath, containerByPath, directSidecarDirByPath, rootPath: normalizedRoot, rootKey, rootKeyWithSep };
+}
+
+function parentKeyOf(key: string): string | undefined {
+  const sep = key.lastIndexOf(path.sep);
+  if (sep < 0) {return undefined;}
+  if (sep === 0) {return path.sep;}
+  if (process.platform === 'win32' && sep === 2 && key.charCodeAt(1) === 58) {
+    return key.slice(0, 3);
+  }
+  return key.slice(0, sep);
 }
 
 function findOwner(filePath: string, index: OwnerIndex): ManifestObject | undefined {
-  const normalizedFilePath = path.normalize(filePath);
-  const exact = index.exactDescriptorByPath.get(normalizeKey(normalizedFilePath));
+  const fileKey = normalizeKey(filePath);
+  const exact = index.exactDescriptorByPath.get(fileKey);
   if (exact) {return exact;}
-  const sidecar = index.directSidecarDirByPath.get(normalizeKey(path.dirname(normalizedFilePath)));
+  let cursorKey = parentKeyOf(fileKey);
+  if (!cursorKey) {return undefined;}
+  const sidecar = index.directSidecarDirByPath.get(cursorKey);
   if (sidecar) {return sidecar;}
-  let cursor = path.dirname(normalizedFilePath);
-  while (isSameOrInside(cursor, index.rootPath)) {
-    const owner = index.containerByPath.get(normalizeKey(cursor));
+  while (cursorKey === index.rootKey || cursorKey.startsWith(index.rootKeyWithSep)) {
+    const owner = index.containerByPath.get(cursorKey);
     if (owner) {return owner;}
-    const parent = path.dirname(cursor);
-    if (samePath(parent, cursor)) {break;}
-    cursor = parent;
+    const parent = parentKeyOf(cursorKey);
+    if (!parent || parent === cursorKey) {break;}
+    cursorKey = parent;
   }
   return undefined;
 }
 
 function findDirectoryOwner(directoryPath: string, index: OwnerIndex): ManifestObject | undefined {
-  const normalizedPath = path.normalize(directoryPath);
-  const exactContainer = index.containerByPath.get(normalizeKey(normalizedPath));
+  const dirKey = normalizeKey(directoryPath);
+  const exactContainer = index.containerByPath.get(dirKey);
   if (exactContainer) {return exactContainer;}
-  const sidecar = index.directSidecarDirByPath.get(normalizeKey(normalizedPath));
+  const sidecar = index.directSidecarDirByPath.get(dirKey);
   if (sidecar) {return sidecar;}
-  let cursor = path.dirname(normalizedPath);
-  while (isSameOrInside(cursor, index.rootPath)) {
-    const owner = index.containerByPath.get(normalizeKey(cursor));
+  let cursorKey = parentKeyOf(dirKey);
+  while (cursorKey && (cursorKey === index.rootKey || cursorKey.startsWith(index.rootKeyWithSep))) {
+    const owner = index.containerByPath.get(cursorKey);
     if (owner) {return owner;}
-    const parent = path.dirname(cursor);
-    if (samePath(parent, cursor)) {break;}
-    cursor = parent;
+    const parent = parentKeyOf(cursorKey);
+    if (!parent || parent === cursorKey) {break;}
+    cursorKey = parent;
   }
   return undefined;
 }
@@ -463,15 +479,6 @@ function artifactKindHint(filePath: string, isDescriptor: boolean): Configuratio
   if (basename === 'predefined.xml') {return 'predefinedXml';}
   if (basename === 'rights.xml' || basename === 'template.xml' || basename === 'package.bin' || basename === 'package.xdto') {return 'rootProbeRequired';}
   return 'binaryOrOpaqueFile';
-}
-
-function isPathInside(filePath: string, folderPath: string): boolean {
-  const relativePath = path.relative(folderPath, filePath);
-  return Boolean(relativePath) && !relativePath.startsWith('..') && !path.isAbsolute(relativePath);
-}
-
-function isSameOrInside(filePath: string, folderPath: string): boolean {
-  return samePath(filePath, folderPath) || isPathInside(filePath, folderPath);
 }
 
 function samePath(left: string, right: string): boolean {
