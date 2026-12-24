@@ -20,6 +20,11 @@ import {
   hashText,
   splitSourceLines,
 } from './bslRoutineLogicalScanner';
+import {
+  getPreviewMaterializationCache,
+  normalizeScopePathKey,
+  type CachedBslTargetSnapshot,
+} from '../merge/previewMaterializationScope';
 import type { BslRoutineLogicalMergePlan, BslRoutineLogicalSnapshot } from './bslRoutineMergePlanTypes';
 
 const RIGHT_SOURCE_ID = 'right-source';
@@ -121,11 +126,13 @@ export function registerExecutableRoutineCandidates(input: {
     const leftIdentity = input.left.identity;
     const { rightSnapshotId } = input;
     input.candidateFactories.set(nodeId, async () => {
-      const currentTargetSource = await fs.readFile(leftIdentity.filePath, 'utf-8');
-      const current = currentSnapshotFor({
-        moduleId: diff.moduleId,
-        identity: leftIdentity,
+      const loaded = await loadBslTargetForPreview(leftIdentity);
+      const currentTargetSource = loaded.source;
+      const current = currentSnapshotFromIndexed({
         source: currentTargetSource,
+        indexed: loaded.indexed,
+        lines: loaded.lines,
+        eol: loaded.eol,
         routine,
       });
       if (!current) {
@@ -185,7 +192,7 @@ export function registerExecutableRoutineCandidates(input: {
           snapshotId: rightSnapshotId,
           nodeId,
           targetUri: pathToFileURL(leftIdentity.filePath).toString(),
-          expectedOldHash: hashText(currentTargetSource),
+          expectedOldHash: loaded.hash,
           newHash: hashText(plannedNextSource),
           logicalRoutine: {
             moduleId: diff.moduleId,
@@ -247,11 +254,9 @@ function registerAddedRoutineCandidate(input: {
   const { rightSnapshotId, nodeId, routine: addedRoutine } = input;
 
   input.candidateFactories.set(nodeId, async () => {
-    const currentTargetSource = await fs.readFile(leftIdentity.filePath, 'utf-8');
-    const current = indexBslModuleSource({
-      identity: leftIdentity,
-      source: currentTargetSource,
-    });
+    const loaded = await loadBslTargetForPreview(leftIdentity);
+    const currentTargetSource = loaded.source;
+    const current = loaded.indexed;
     if (current.diagnostics.some((diagnostic) => diagnostic.severity === 'error')) {
       return routineGuardDiagnostic(
         nodeId,
@@ -268,7 +273,7 @@ function registerAddedRoutineCandidate(input: {
     }
 
     const targetUri = pathToFileURL(leftIdentity.filePath).toString();
-    const expectedOldHash = hashText(currentTargetSource);
+    const expectedOldHash = loaded.hash;
     const plannedNextSource = applyRoutineInsertPreview(currentTargetSource, sourceText);
     const newHash = hashText(plannedNextSource);
     return {
@@ -306,11 +311,9 @@ function registerDeletedRoutineCandidate(input: {
   const leftIdentity = input.left.identity;
   const { rightSnapshotId, nodeId, routine: deletedRoutine } = input;
   input.candidateFactories.set(nodeId, async () => {
-    const currentTargetSource = await fs.readFile(leftIdentity.filePath, 'utf-8');
-    const current = indexBslModuleSource({
-      identity: leftIdentity,
-      source: currentTargetSource,
-    });
+    const loaded = await loadBslTargetForPreview(leftIdentity);
+    const currentTargetSource = loaded.source;
+    const current = loaded.indexed;
     if (current.diagnostics.some((diagnostic) => diagnostic.severity === 'error')) {
       return routineGuardDiagnostic(
         nodeId,
@@ -322,7 +325,12 @@ function registerDeletedRoutineCandidate(input: {
     const currentRoutine = current.routines.find((routine) =>
       sameRoutineIdentity(routine, deletedRoutine)
     );
-    const sourceSpan = currentRoutine ? captureBslRoutineSpan(currentTargetSource, currentRoutine) : undefined;
+    if (currentRoutine && !loaded.spanIndex) {
+      loaded.spanIndex = createBslRoutineSpanIndex(currentTargetSource);
+    }
+    const sourceSpan = currentRoutine
+      ? captureBslRoutineSpan(currentTargetSource, currentRoutine, loaded.spanIndex)
+      : undefined;
     const sourceText = sourceSpan?.sourceText;
     const plannedNextSource = currentRoutine
       ? applyRoutineDeletePreview(currentTargetSource, sourceSpan?.sourceTextRange ?? currentRoutine.range)
@@ -336,7 +344,7 @@ function registerDeletedRoutineCandidate(input: {
     }
 
     const targetUri = pathToFileURL(leftIdentity.filePath).toString();
-    const expectedOldHash = hashText(currentTargetSource);
+    const expectedOldHash = loaded.hash;
     const newHash = hashText(plannedNextSource);
     return {
       ok: true,
@@ -382,21 +390,47 @@ function routineGuardDiagnostic(
   });
 }
 
-function currentSnapshotFor(input: {
-  moduleId: string;
-  identity: BslModuleIndexEntry['identity'];
+async function loadBslTargetForPreview(
+  identity: BslModuleIndexEntry['identity']
+): Promise<CachedBslTargetSnapshot> {
+  const build = async (): Promise<CachedBslTargetSnapshot> => {
+    const source = await fs.readFile(identity.filePath, 'utf-8');
+    return {
+      source,
+      hash: hashText(source),
+      indexed: indexBslModuleSource({ identity, source }),
+      lines: splitSourceLines(source),
+      eol: detectScannerEol(source),
+    };
+  };
+  const scopeCache = getPreviewMaterializationCache();
+  if (!scopeCache) {
+    return build();
+  }
+  const cacheKey = normalizeScopePathKey(identity.filePath);
+  let pending = scopeCache.bslTargets.get(cacheKey);
+  if (!pending) {
+    pending = build().catch((error) => {
+      scopeCache.bslTargets.delete(cacheKey);
+      throw error;
+    });
+    scopeCache.bslTargets.set(cacheKey, pending);
+  }
+  return pending;
+}
+
+function currentSnapshotFromIndexed(input: {
   source: string;
+  indexed: BslModuleIndexEntry;
+  lines: ReturnType<typeof splitSourceLines>;
+  eol: string;
   routine: BslRoutineDiffItem;
 }): BslRoutineLogicalSnapshot | undefined {
-  const indexed = indexBslModuleSource({
-    identity: input.identity,
-    source: input.source,
-  });
-  if (indexed.diagnostics.some((diagnostic) => diagnostic.severity === 'error')) {
+  if (input.indexed.diagnostics.some((diagnostic) => diagnostic.severity === 'error')) {
     return undefined;
   }
 
-  const routine = indexed.routines.find(
+  const routine = input.indexed.routines.find(
     (candidate) =>
       candidate.normalizedName === input.routine.normalizedName &&
       candidate.kind === input.routine.left?.kind &&
@@ -406,6 +440,8 @@ function currentSnapshotFor(input: {
     ? {
         source: input.source,
         routine,
+        sourceLines: input.lines,
+        eol: input.eol,
       }
     : undefined;
 }

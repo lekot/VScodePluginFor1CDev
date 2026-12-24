@@ -3,10 +3,11 @@ import { fileURLToPath } from 'url';
 
 import { parseBslRoutines } from '../bsl/routineRangeProvider';
 import { trimTrailingBslLineBreaks } from './bsl/bslLineEndings';
-import type { BslTextRange } from '../bsl/bslRoutineTypes';
+import type { BslRoutineInfo, BslTextRange } from '../bsl/bslRoutineTypes';
 import { applyLogicalInsertBlocks, findLogicalRoutineSnapshot } from './bsl/bslRoutineLogicalApply';
 import { validateBslRoutineLogicalMergePlan } from './bsl/bslRoutineMergeExecutorGuard';
-import { hashText } from './bsl/bslRoutineLogicalScanner';
+import { detectEol as detectScannerEol, hashText, splitSourceLines } from './bsl/bslRoutineLogicalScanner';
+import { offsetRangeFor } from './bsl/bslRoutineTextEdit';
 import { captureMergePath } from './merge/mergeSnapshot';
 import type { CompareMessage } from './domain/compareContracts';
 import { MISSING_TARGET_HASH, type MergeCandidate } from './merge/mergePreview';
@@ -68,12 +69,28 @@ export async function composeBslCandidates(
       if (!expectedOldHash || hashText(content) !== expectedOldHash) {
         return { diagnostics: [blocked('Целевой BSL-модуль изменился после сравнения; составное слияние процедур не выполнено.', input.targetSourceId, group[0]!.nodeId)] };
       }
+      const baselineParse = parseBslRoutines(content);
+      if (baselineParse.diagnostics.some((diagnostic) => diagnostic.severity === 'error')) {
+        return { diagnostics: [blocked('Не удалось проверить план логического слияния на сохранённой версии целевого модуля.', input.targetSourceId, group[0]!.nodeId)] };
+      }
+      const baselineLines = splitSourceLines(content);
+      const baselineEol = detectScannerEol(content);
+      const baselineRoutinesByKey = new Map<string, BslRoutineInfo>();
+      for (const routine of baselineParse.routines) {
+        const key = routineIdentityKey(routine);
+        if (!baselineRoutinesByKey.has(key)) {
+          baselineRoutinesByKey.set(key, routine);
+        }
+      }
       for (const candidate of logicalCandidates) {
         const logical = candidate.logicalRoutine!;
-        if (hashText(logical.current.source) !== expectedOldHash) {
+        if (logical.current.source !== content && hashText(logical.current.source) !== expectedOldHash) {
           return { diagnostics: [blocked('План логического слияния и вставка процедуры рассчитаны по разным версиям целевого файла.', input.targetSourceId, candidate.nodeId)] };
         }
-        const baseline = findLogicalRoutineSnapshot(content, logical.plan.routine);
+        const baselineRoutine = baselineRoutinesByKey.get(routineIdentityKey(logical.plan.routine));
+        const baseline = baselineRoutine
+          ? { source: content, routine: baselineRoutine, sourceLines: baselineLines, eol: baselineEol }
+          : undefined;
         if (!baseline || !validateBslRoutineLogicalMergePlan(logical.plan, { moduleId: logical.moduleId, current: baseline }).ok) {
           return { diagnostics: [blocked('Не удалось проверить план логического слияния на сохранённой версии целевого модуля.', input.targetSourceId, candidate.nodeId)] };
         }
@@ -115,25 +132,36 @@ export async function composeBslCandidates(
       const start = item.offsets!.end === content.length ? removePrecedingLineBreak(content, item.offsets!.start) : item.offsets!.start;
       content = content.slice(0, start) + content.slice(item.offsets!.end);
     }
-    for (const payload of payloads.filter((item) => item.kind === 'insertRoutine')) {
-      const incoming = parseBslRoutines(payload.sourceText);
-      if (incoming.diagnostics.some((diagnostic) => diagnostic.severity === 'error') || incoming.routines.length !== 1 || !sameRoutineIdentity(incoming.routines[0]!, payload.routine)) {
-        return { diagnostics: [blocked('Входящая BSL-процедура не соответствует сохранённому routine candidate.', input.sourceId, group.find((candidate) => candidate.bslRoutine === payload)?.nodeId)] };
+    const insertPayloads = payloads.filter((item) => item.kind === 'insertRoutine');
+    if (insertPayloads.length > 0) {
+      const afterDelete = removals.length > 0 ? parseBslRoutines(content) : parse;
+      if (afterDelete.diagnostics.some((diagnostic) => diagnostic.severity === 'error')) {
+        return { diagnostics: [blocked('В целевом BSL module уже есть выбранный обработчик или процедура.', input.targetSourceId, group.find((candidate) => candidate.bslRoutine === insertPayloads[0])?.nodeId)] };
       }
-      const sourceRange = payload.sourceRange;
-      if (payload.sourceTextRange) {
-        if (!sourceRange || !sameRoutineRange(incoming.routines[0]!.range, shiftRangeToEnvelope(payload.sourceTextRange, sourceRange))) {
-          return { diagnostics: [blocked('Входящая BSL-процедура имеет повреждённый envelope capture.', input.sourceId, group.find((candidate) => candidate.bslRoutine === payload)?.nodeId)] };
-        }
-      }
-      const afterDelete = parseBslRoutines(content);
-      if (afterDelete.diagnostics.some((diagnostic) => diagnostic.severity === 'error') || afterDelete.routines.some((routine) => sameRoutineIdentity(routine, payload.routine))) {
-        return { diagnostics: [blocked('В целевом BSL module уже есть выбранный обработчик или процедура.', input.targetSourceId, group.find((candidate) => candidate.bslRoutine === payload)?.nodeId)] };
-      }
-      const eol = detectLineEnding(content) ?? detectLineEnding(payload.sourceText) ?? '\n';
-      const body = trimTrailingBslLineBreaks(payload.sourceText).replace(/\r\n|\r|\n/gu, eol);
+      const existingRoutineKeys = new Set(afterDelete.routines.map(routineIdentityKey));
+      let moduleEol = detectLineEnding(content);
       content = trimTrailingBslLineBreaks(content);
-      content = content.length === 0 ? body : `${content}${eol}${body}`;
+      for (const payload of insertPayloads) {
+        const incoming = parseBslRoutines(payload.sourceText);
+        if (incoming.diagnostics.some((diagnostic) => diagnostic.severity === 'error') || incoming.routines.length !== 1 || !sameRoutineIdentity(incoming.routines[0]!, payload.routine)) {
+          return { diagnostics: [blocked('Входящая BSL-процедура не соответствует сохранённому routine candidate.', input.sourceId, group.find((candidate) => candidate.bslRoutine === payload)?.nodeId)] };
+        }
+        const sourceRange = payload.sourceRange;
+        if (payload.sourceTextRange) {
+          if (!sourceRange || !sameRoutineRange(incoming.routines[0]!.range, shiftRangeToEnvelope(payload.sourceTextRange, sourceRange))) {
+            return { diagnostics: [blocked('Входящая BSL-процедура имеет повреждённый envelope capture.', input.sourceId, group.find((candidate) => candidate.bslRoutine === payload)?.nodeId)] };
+          }
+        }
+        const key = routineIdentityKey(payload.routine);
+        if (existingRoutineKeys.has(key)) {
+          return { diagnostics: [blocked('В целевом BSL module уже есть выбранный обработчик или процедура.', input.targetSourceId, group.find((candidate) => candidate.bslRoutine === payload)?.nodeId)] };
+        }
+        const eol = moduleEol ?? detectLineEnding(payload.sourceText) ?? '\n';
+        moduleEol ??= eol;
+        const body = trimTrailingBslLineBreaks(payload.sourceText).replace(/\r\n|\r|\n/gu, eol);
+        content = content.length === 0 ? body : `${content}${eol}${body}`;
+        existingRoutineKeys.add(key);
+      }
     }
     const finalParse = parseBslRoutines(content);
     if (finalParse.diagnostics.some((diagnostic) => diagnostic.severity === 'error')) {
@@ -242,6 +270,12 @@ function shiftRangeToEnvelope(
   };
 }
 
+function routineIdentityKey(
+  routine: { readonly normalizedName: string; readonly kind: string; readonly exported: boolean },
+): string {
+  return `${routine.normalizedName}\0${routine.kind}\0${routine.exported ? '1' : '0'}`;
+}
+
 function sameRoutineIdentity(
   routine: { readonly normalizedName: string; readonly kind: string; readonly exported: boolean },
   expected: NonNullable<MergeCandidate['bslRoutine']>['routine'],
@@ -254,27 +288,6 @@ function sameRoutineRange(
   right: { readonly startLine: number; readonly startColumn: number; readonly endLine: number; readonly endColumn: number },
 ): boolean {
   return left.startLine === right.startLine && left.startColumn === right.startColumn && left.endLine === right.endLine && left.endColumn === right.endColumn;
-}
-
-function offsetRangeFor(source: string, range: { readonly startLine: number; readonly startColumn: number; readonly endLine: number; readonly endColumn: number }): { start: number; end: number } | undefined {
-  const lines = source.split(/\r\n|\r|\n/u);
-  const lineStart = (lineNo: number): number | undefined => {
-    if (lineNo < 1 || lineNo > lines.length) {return undefined;}
-    let offset = 0;
-    for (let index = 0; index < lineNo - 1; index += 1) {
-      const line = lines[index]!;
-      offset += line.length;
-      const terminator = source.slice(offset, offset + 2) === '\r\n' ? 2 : source[offset] === '\n' || source[offset] === '\r' ? 1 : 0;
-      offset += terminator;
-    }
-    return offset;
-  };
-  const startLine = lineStart(range.startLine);
-  const endLine = lineStart(range.endLine);
-  if (startLine === undefined || endLine === undefined || range.startColumn < 1 || range.endColumn < 1) {return undefined;}
-  const start = startLine + range.startColumn - 1;
-  const end = endLine + range.endColumn - 1;
-  return end >= start && end <= source.length ? { start, end } : undefined;
 }
 
 function removePrecedingLineBreak(source: string, start: number): number {

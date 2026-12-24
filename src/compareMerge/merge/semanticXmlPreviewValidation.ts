@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import type { CompareMessage } from '../domain/compareContracts';
 import type { MergeCandidate } from './mergePreview';
 import { applySelectedXmlPatches } from './semanticXmlMerge';
+import { getPreviewMaterializationCache, normalizeScopePathKey } from './previewMaterializationScope';
 import { hashXmlText } from '../xml/xmlPatch';
 import { assertNoSymlinkSegments, assertPathWithinRoot } from '../../services/configurationSession/pathBoundary';
 
@@ -39,10 +40,18 @@ export async function validateSemanticXmlCandidates(
     }
 
     let source: string;
+    let sourceHash: string;
     try {
       const { canonicalRoot, canonicalTarget } = await assertPathWithinRoot(leftRootPath, group.targetPath);
       await assertNoSymlinkSegments(canonicalRoot, canonicalTarget);
-      source = await fs.readFile(canonicalTarget, 'utf8');
+      const cached = await getPreviewMaterializationCache()?.xmlSnapshots.get(normalizeScopePathKey(canonicalTarget));
+      if (cached) {
+        source = cached.text;
+        sourceHash = cached.hash;
+      } else {
+        source = await fs.readFile(canonicalTarget, 'utf8');
+        sourceHash = hashXmlText(source);
+      }
     } catch {
       return [diagnostic(
         'MERGE_XML_PREVIEW_READ_FAILED',
@@ -51,7 +60,6 @@ export async function validateSemanticXmlCandidates(
       )];
     }
 
-    const sourceHash = hashXmlText(source);
     if (group.candidates.some((candidate) => candidate.xmlPatch?.expectedOldHash !== sourceHash)) {
       return [diagnostic(
         'MERGE_STALE_TARGET_HASH',

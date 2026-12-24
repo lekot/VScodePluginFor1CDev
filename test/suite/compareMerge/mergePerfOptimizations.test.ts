@@ -1,0 +1,710 @@
+import * as assert from 'assert';
+import * as fs from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
+import { pathToFileURL } from 'url';
+
+import { metadataXmlAdapter } from '../../../src/compareMerge/adapters/xmlMetadataAdapter';
+import type { AdapterCompareInput, ConfigurationInventory } from '../../../src/compareMerge/adapters/mergeAdapter';
+import { buildConfigurationCompare } from '../../../src/compareMerge/configurationCompareService';
+import { ConfigurationCompareWorkspace } from '../../../src/compareMerge/configurationCompareWorkspace';
+import type { CompareTreeNode } from '../../../src/compareMerge/compareTreeTypes';
+import { CompareSession } from '../../../src/compareMerge/domain/compareSession';
+import { exportMergeBackupArtifacts } from '../../../src/compareMerge/merge/mergeBackupArtifacts';
+import { executeBslMergePreview } from '../../../src/compareMerge/merge/mergeExecutor';
+import {
+  createMergePreview,
+  validateMergePreflight,
+  type BackupPlan,
+  type MergeCandidate,
+} from '../../../src/compareMerge/merge/mergePlanner';
+import type { MergePathSnapshot } from '../../../src/compareMerge/merge/mergeSnapshot';
+import { findXmlPatchConflict } from '../../../src/compareMerge/merge/semanticXmlMerge';
+import type { XmlPatchPayload } from '../../../src/compareMerge/xml/xmlPatch';
+import { hashXmlText } from '../../../src/compareMerge/xml/xmlPatch';
+import { hashText } from '../../../src/compareMerge/bsl/bslRoutineLogicalScanner';
+
+function makePatch(overrides: Partial<XmlPatchPayload> & { filePath?: string; pointer: string }): XmlPatchPayload {
+  return {
+    kind: overrides.kind ?? 'replaceNode',
+    target: {
+      filePath: overrides.filePath ?? 'file:///left/Catalogs/Items.xml',
+      pointer: overrides.pointer,
+      displayPath: overrides.pointer,
+    },
+    expectedOldHash: overrides.expectedOldHash ?? 'a'.repeat(64),
+    newHash: overrides.newHash ?? 'b'.repeat(64),
+    replacementXml: overrides.replacementXml,
+    semanticKind: overrides.semanticKind,
+    destinationParent: overrides.destinationParent,
+    insertBefore: overrides.insertBefore,
+    insertPosition: overrides.insertPosition,
+    insertOrder: overrides.insertOrder,
+  };
+}
+
+function makeSession(leftRoot: string, rightRoot: string): CompareSession {
+  const session = CompareSession.create({
+    sessionId: 'merge-perf-test',
+    createdAt: '2026-12-24T00:00:00.000Z',
+    sources: [
+      {
+        sourceId: 'left-source',
+        side: 'left',
+        kind: 'workspace',
+        displayName: 'left',
+        rootUri: pathToFileURL(leftRoot).toString(),
+        targetWorkspaceRoot: leftRoot,
+        writable: true,
+      },
+      {
+        sourceId: 'right-source',
+        side: 'right',
+        kind: 'file',
+        displayName: 'right',
+        rootUri: pathToFileURL(rightRoot).toString(),
+        writable: false,
+      },
+    ],
+  });
+  session.registerSnapshot({
+    snapshotId: 'snap-left',
+    sourceId: 'left-source',
+    snapshotRoot: pathToFileURL(leftRoot).toString(),
+    origin: 'test',
+    createdAt: '2026-12-24T00:00:00.000Z',
+    retentionUntil: '2026-12-25T00:00:00.000Z',
+    sourceRevision: 'rev-1',
+    readOnly: false,
+    cleanupPolicy: 'manual',
+    contentHash: 'left-hash',
+  });
+  session.registerSnapshot({
+    snapshotId: 'snap-1',
+    sourceId: 'right-source',
+    snapshotRoot: pathToFileURL(rightRoot).toString(),
+    origin: 'test',
+    createdAt: '2026-12-24T00:00:00.000Z',
+    retentionUntil: '2026-12-25T00:00:00.000Z',
+    sourceRevision: 'rev-1',
+    readOnly: true,
+    cleanupPolicy: 'manual',
+    contentHash: 'right-hash',
+  });
+  return session;
+}
+
+function makeInventory(rootPath: string): ConfigurationInventory {
+  return { rootPath, objects: [], artifactsByObjectId: new Map() };
+}
+
+function collectNodes(node: CompareTreeNode, out: CompareTreeNode[] = []): CompareTreeNode[] {
+  out.push(node);
+  for (const child of node.children) {
+    collectNodes(child, out);
+  }
+  return out;
+}
+
+function buildCatalogXml(attrCount: number, tagSuffix: string, uuidPrefix: string): string {
+  const attrs: string[] = [];
+  for (let i = 0; i < attrCount; i += 1) {
+    const id = String(i).padStart(4, '0');
+    attrs.push([
+      `      <Attribute uuid="${uuidPrefix}-0000-0000-0000-00000000${id}">`,
+      '        <Properties>',
+      `          <Name>Attr${i}</Name>`,
+      '          <Synonym>',
+      '            <v8:item>',
+      '              <v8:lang>ru</v8:lang>',
+      `              <v8:content>Синоним ${i} ${tagSuffix}</v8:content>`,
+      '            </v8:item>',
+      '          </Synonym>',
+      '        </Properties>',
+      '      </Attribute>',
+    ].join('\n'));
+  }
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20">',
+    `  <Catalog uuid="${uuidPrefix}-1111-1111-1111-111111111111">`,
+    '    <Properties>',
+    '      <Name>Items</Name>',
+    '    </Properties>',
+    '    <ChildObjects>',
+    ...attrs,
+    '    </ChildObjects>',
+    '  </Catalog>',
+    '</MetaDataObject>',
+  ].join('\n');
+}
+
+function buildMiniConfigXml(): string {
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20">',
+    '  <Configuration uuid="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa">',
+    '    <Properties><Name>TestCfg</Name></Properties>',
+    '    <ChildObjects>',
+    '      <Catalog>Items</Catalog>',
+    '      <Catalog>Other</Catalog>',
+    '    </ChildObjects>',
+    '  </Configuration>',
+    '</MetaDataObject>',
+  ].join('\n');
+}
+
+suite('Merge preview and execute perf optimizations (#426)', () => {
+  const tempDirs: string[] = [];
+
+  teardown(async () => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  async function makeTempDir(prefix: string): Promise<string> {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  suite('findXmlPatchConflict', () => {
+    test('detects exact duplicate pointer', () => {
+      const conflict = findXmlPatchConflict([
+        makePatch({ pointer: '/MetaDataObject[0]/Catalog[0]/Properties[0]/Name[0]' }),
+        makePatch({ pointer: '/MetaDataObject[0]/Catalog[0]/Properties[0]/Name[0]' }),
+      ]);
+      assert.strictEqual(conflict?.code, 'MERGE_XML_DUPLICATE_PATCH_TARGET');
+    });
+
+    test('detects ancestor/descendant overlap', () => {
+      const conflict = findXmlPatchConflict([
+        makePatch({ pointer: '/MetaDataObject[0]/Catalog[0]/ChildObjects[0]' }),
+        makePatch({ pointer: '/MetaDataObject[0]/Catalog[0]/ChildObjects[0]/Attribute[0]/Properties[0]' }),
+      ]);
+      assert.strictEqual(conflict?.code, 'MERGE_XML_OVERLAPPING_PATCH_TARGETS');
+    });
+
+    test('detects overlap across sibling prefix trap where "-" and "." sort before "/"', () => {
+      const dashConflict = findXmlPatchConflict([
+        makePatch({ pointer: '/MetaDataObject[0]/Catalog[0]/Item' }),
+        makePatch({ pointer: '/MetaDataObject[0]/Catalog[0]/Item-2' }),
+        makePatch({ pointer: '/MetaDataObject[0]/Catalog[0]/Item/Child' }),
+      ]);
+      assert.strictEqual(dashConflict?.code, 'MERGE_XML_OVERLAPPING_PATCH_TARGETS');
+
+      const dotConflict = findXmlPatchConflict([
+        makePatch({ pointer: '/Root/Item' }),
+        makePatch({ pointer: '/Root/Item.Extra' }),
+        makePatch({ pointer: '/Root/Item/Child' }),
+      ]);
+      assert.strictEqual(dotConflict?.code, 'MERGE_XML_OVERLAPPING_PATCH_TARGETS');
+    });
+
+    test('allows moveNode with nested descendant replaceNode in either order', () => {
+      const move = makePatch({ kind: 'moveNode', pointer: '/Form[0]/ChildItems[0]/Group[0]' });
+      const replace = makePatch({ kind: 'replaceNode', pointer: '/Form[0]/ChildItems[0]/Group[0]/InputField[0]/Title[0]' });
+      assert.strictEqual(findXmlPatchConflict([move, replace]), undefined);
+      assert.strictEqual(findXmlPatchConflict([replace, move]), undefined);
+    });
+
+    test('rejects moveNode with nested descendant deleteNode', () => {
+      const move = makePatch({ kind: 'moveNode', pointer: '/Form[0]/ChildItems[0]/Group[0]' });
+      const del = makePatch({ kind: 'deleteNode', pointer: '/Form[0]/ChildItems[0]/Group[0]/InputField[0]' });
+      assert.strictEqual(findXmlPatchConflict([move, del])?.code, 'MERGE_XML_OVERLAPPING_PATCH_TARGETS');
+      assert.strictEqual(findXmlPatchConflict([del, move])?.code, 'MERGE_XML_OVERLAPPING_PATCH_TARGETS');
+    });
+
+    test('allows same pointer in two different files', () => {
+      const conflict = findXmlPatchConflict([
+        makePatch({ filePath: 'file:///left/Catalogs/A.xml', pointer: '/MetaDataObject[0]/Catalog[0]/Properties[0]/Name[0]' }),
+        makePatch({ filePath: 'file:///left/Catalogs/B.xml', pointer: '/MetaDataObject[0]/Catalog[0]/Properties[0]/Name[0]' }),
+      ]);
+      assert.strictEqual(conflict, undefined);
+    });
+
+    test('handles 1000 non-overlapping patches across files cleanly', () => {
+      const patches: XmlPatchPayload[] = [];
+      for (let i = 0; i < 1000; i += 1) {
+        const fileIdx = i % 5;
+        patches.push(makePatch({
+          filePath: `file:///left/Catalogs/Cat${fileIdx}.xml`,
+          pointer: `/MetaDataObject[0]/Catalog[0]/ChildObjects[0]/Attribute[${i}]/Properties[0]/Synonym[0]`,
+        }));
+      }
+      assert.strictEqual(findXmlPatchConflict(patches), undefined);
+    });
+  });
+
+  suite('exportMergeBackupArtifacts deduplication and security invariants', () => {
+    function fileSnapshot(content: string, relativePath = 'file.xml'): MergePathSnapshot {
+      const bytes = Buffer.from(content, 'utf8');
+      return {
+        state: 'file',
+        relativePath,
+        type: 'file',
+        hash: hashText(content),
+        contentBase64: bytes.toString('base64'),
+      };
+    }
+
+    test('rejects duplicate backupUri for different targetUris', async () => {
+      const leftRoot = await makeTempDir('bkp-sec-left-');
+      const rightRoot = await makeTempDir('bkp-sec-right-');
+      const backupRoot = await makeTempDir('bkp-sec-out-');
+      const sharedBackup = pathToFileURL(path.join(backupRoot, 'shared.bak')).toString();
+      const backupPlan: BackupPlan = {
+        previewId: 'p1',
+        strategy: 'copyBeforeWrite',
+        items: [
+          { operationId: 'op-1', targetUri: pathToFileURL(path.join(leftRoot, 'a.xml')).toString(), backupUri: sharedBackup, expectedOldHash: 'a'.repeat(64) },
+          { operationId: 'op-2', targetUri: pathToFileURL(path.join(leftRoot, 'b.xml')).toString(), backupUri: sharedBackup, expectedOldHash: 'a'.repeat(64) },
+        ],
+      };
+      const snapshots = new Map<string, MergePathSnapshot>([
+        ['op-1', fileSnapshot('<A/>')],
+        ['op-2', fileSnapshot('<B/>')],
+      ]);
+      await assert.rejects(
+        () => exportMergeBackupArtifacts({ backupPlan, leftRootPath: leftRoot, rightRootPath: rightRoot, snapshotsByOperationId: snapshots }),
+        /Backup artifact destinations must be unique/,
+      );
+    });
+
+    test('rejects duplicate backupUri for same targetUri with different expectedOldHash', async () => {
+      const leftRoot = await makeTempDir('bkp-hash-left-');
+      const rightRoot = await makeTempDir('bkp-hash-right-');
+      const backupRoot = await makeTempDir('bkp-hash-out-');
+      const sharedBackup = pathToFileURL(path.join(backupRoot, 'shared.bak')).toString();
+      const targetUri = pathToFileURL(path.join(leftRoot, 'a.xml')).toString();
+      const backupPlan: BackupPlan = {
+        previewId: 'p1',
+        strategy: 'copyBeforeWrite',
+        items: [
+          { operationId: 'op-1', targetUri, backupUri: sharedBackup, expectedOldHash: 'a'.repeat(64) },
+          { operationId: 'op-2', targetUri, backupUri: sharedBackup, expectedOldHash: 'b'.repeat(64) },
+        ],
+      };
+      const snapshots = new Map<string, MergePathSnapshot>([
+        ['op-1', fileSnapshot('<A/>')],
+        ['op-2', fileSnapshot('<A2/>')],
+      ]);
+      await assert.rejects(
+        () => exportMergeBackupArtifacts({ backupPlan, leftRootPath: leftRoot, rightRootPath: rightRoot, snapshotsByOperationId: snapshots }),
+        /Backup artifact destinations must be unique/,
+      );
+    });
+
+    test('rejects nested parent/child backup destinations', async () => {
+      const leftRoot = await makeTempDir('bkp-nest-left-');
+      const rightRoot = await makeTempDir('bkp-nest-right-');
+      const backupRoot = await makeTempDir('bkp-nest-out-');
+      const parentBackup = path.join(backupRoot, 'dir');
+      const childBackup = path.join(parentBackup, 'child.bak');
+      const backupPlan: BackupPlan = {
+        previewId: 'p1',
+        strategy: 'copyBeforeWrite',
+        items: [
+          { operationId: 'op-1', targetUri: pathToFileURL(path.join(leftRoot, 'dir')).toString(), backupUri: pathToFileURL(parentBackup).toString(), expectedOldHash: 'a'.repeat(64) },
+          { operationId: 'op-2', targetUri: pathToFileURL(path.join(leftRoot, 'file.xml')).toString(), backupUri: pathToFileURL(childBackup).toString(), expectedOldHash: 'b'.repeat(64) },
+        ],
+      };
+      const snapshots = new Map<string, MergePathSnapshot>([
+        ['op-1', fileSnapshot('<A/>')],
+        ['op-2', fileSnapshot('<B/>')],
+      ]);
+      await assert.rejects(
+        () => exportMergeBackupArtifacts({ backupPlan, leftRootPath: leftRoot, rightRootPath: rightRoot, snapshotsByOperationId: snapshots }),
+        /Backup artifact destinations must be unique/,
+      );
+    });
+
+    test('writes exactly 1 physical file when two operations share targetUri, expectedOldHash, and backupUri', async () => {
+      const leftRoot = await makeTempDir('bkp-dedup-left-');
+      const rightRoot = await makeTempDir('bkp-dedup-right-');
+      const backupRoot = await makeTempDir('bkp-dedup-out-');
+      const sharedBackup = path.join(backupRoot, 'p1', 'single.bak');
+      const sharedBackupUri = pathToFileURL(sharedBackup).toString();
+      const targetUri = pathToFileURL(path.join(leftRoot, 'a.xml')).toString();
+      const hash = 'c'.repeat(64);
+      const backupPlan: BackupPlan = {
+        previewId: 'p1',
+        strategy: 'copyBeforeWrite',
+        items: [
+          { operationId: 'op-1', targetUri, backupUri: sharedBackupUri, expectedOldHash: hash },
+          { operationId: 'op-2', targetUri, backupUri: sharedBackupUri, expectedOldHash: hash },
+        ],
+      };
+      const snapshots = new Map<string, MergePathSnapshot>([
+        ['op-1', fileSnapshot('<Original/>')],
+        ['op-2', fileSnapshot('<Original/>')],
+      ]);
+      const created = await exportMergeBackupArtifacts({
+        backupPlan,
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        snapshotsByOperationId: snapshots,
+      });
+      assert.strictEqual(created.length, 2);
+      assert.strictEqual(created[0]!.operationId, 'op-1');
+      assert.strictEqual(created[1]!.operationId, 'op-2');
+      assert.strictEqual(created[0]!.backupPath, created[1]!.backupPath);
+      const files = await fs.readdir(path.join(backupRoot, 'p1'));
+      assert.deepStrictEqual(files, ['single.bak']);
+      assert.strictEqual(await fs.readFile(sharedBackup, 'utf8'), '<Original/>');
+    });
+  });
+
+  suite('preview caching, CAS freshness, and workspace backup deduplication', () => {
+    test('reads XML target snapshot once per preview call and invalidates cache on subsequent preview', async () => {
+      const leftRoot = await makeTempDir('xml-cache-left-');
+      const rightRoot = await makeTempDir('xml-cache-right-');
+      const backupRoot = await makeTempDir('xml-cache-bkp-');
+      const leftPath = path.join(leftRoot, 'Catalogs', 'Items.xml');
+      const rightPath = path.join(rightRoot, 'Catalogs', 'Items.xml');
+      const leftXml = buildCatalogXml(10, 'left', '11111111');
+      const rightXml = buildCatalogXml(10, 'right', '11111111');
+      await fs.mkdir(path.dirname(leftPath), { recursive: true });
+      await fs.mkdir(path.dirname(rightPath), { recursive: true });
+      await fs.writeFile(leftPath, leftXml, 'utf8');
+      await fs.writeFile(rightPath, rightXml, 'utf8');
+
+      let readCount = 0;
+      let diskXml = leftXml;
+      const input: AdapterCompareInput = {
+        strategy: 'right',
+        leftInventory: makeInventory(leftRoot),
+        rightInventory: makeInventory(rightRoot),
+        match: {
+          left: { objectId: 'l1', qualifiedName: 'Catalog.Items', metadataType: 'Catalog', uuid: '11111111-1111-1111-1111-111111111111', descriptorPath: leftPath, containerPath: path.join(leftRoot, 'Catalogs', 'Items') },
+          right: { objectId: 'r1', qualifiedName: 'Catalog.Items', metadataType: 'Catalog', uuid: '11111111-1111-1111-1111-111111111111', descriptorPath: rightPath, containerPath: path.join(rightRoot, 'Catalogs', 'Items') },
+        },
+        session: makeSession(leftRoot, rightRoot),
+        artifactPaths: { left: leftPath, right: rightPath },
+        snapshots: { left: leftXml, right: rightXml },
+        readTargetSnapshot: async () => {
+          readCount += 1;
+          return diskXml;
+        },
+      };
+      const adapted = await metadataXmlAdapter.compare(input);
+      const mergeableNodes = collectNodes({ id: 'root', label: 'root', kind: 'root', status: 'changed', mergeable: false, children: adapted.nodes })
+        .filter((node) => node.mergeable);
+      assert.strictEqual(mergeableNodes.length, 10);
+
+      const workspace = new ConfigurationCompareWorkspace({
+        session: input.session,
+        projection: {
+          root: { id: 'root', label: 'root', kind: 'root', status: 'changed', mergeable: false, children: adapted.nodes },
+          stats: { total: mergeableNodes.length + 1, different: mergeableNodes.length, mergeable: mergeableNodes.length },
+        },
+        candidateFactories: adapted.candidateFactories,
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: backupRoot,
+      });
+
+      const firstPreview = await workspace.createPreviewForNodeIds(mergeableNodes.map((node) => node.id));
+      assert.strictEqual(firstPreview.ok, true, JSON.stringify(firstPreview.ok ? [] : firstPreview.diagnostics));
+      assert.strictEqual(readCount, 1, `expected 1 snapshot read for 10 XML nodes, got ${readCount}`);
+
+      // Mutate file on disk and ensure a second preview rejects stale target (no cache leak)
+      diskXml = leftXml.replace('Синоним 0 left', 'Синоним 0 external');
+      const secondPreview = await workspace.createPreviewForNodeIds([mergeableNodes[0]!.id]);
+      assert.strictEqual(secondPreview.ok, false);
+      if (!secondPreview.ok) {
+        assert.strictEqual(secondPreview.diagnostics[0]?.code, 'MERGE_PLAN_CONFLICT');
+      }
+      assert.strictEqual(readCount, 2);
+    });
+
+    test('deduplicates physical backups for 10 XML edits in 1 file while keeping 2 backups for 2 files', async () => {
+      const leftRoot = await makeTempDir('bkp-e2e-left-');
+      const rightRoot = await makeTempDir('bkp-e2e-right-');
+      const backupRoot = await makeTempDir('bkp-e2e-bkp-');
+      const leftCatItems = path.join(leftRoot, 'Catalogs', 'Items.xml');
+      const rightCatItems = path.join(rightRoot, 'Catalogs', 'Items.xml');
+      const leftCatOther = path.join(leftRoot, 'Catalogs', 'Other.xml');
+      const rightCatOther = path.join(rightRoot, 'Catalogs', 'Other.xml');
+      const leftXmlItems = buildCatalogXml(10, 'left', '11111111');
+      const rightXmlItems = buildCatalogXml(10, 'right', '11111111');
+      const leftXmlOther = buildCatalogXml(2, 'left', '22222222').replace(/Items/g, 'Other');
+      const rightXmlOther = buildCatalogXml(2, 'right', '22222222').replace(/Items/g, 'Other');
+
+      for (const root of [leftRoot, rightRoot]) {
+        await fs.mkdir(path.join(root, 'Catalogs'), { recursive: true });
+        await fs.writeFile(path.join(root, 'Configuration.xml'), buildMiniConfigXml(), 'utf8');
+      }
+      await fs.writeFile(leftCatItems, leftXmlItems, 'utf8');
+      await fs.writeFile(rightCatItems, rightXmlItems, 'utf8');
+      await fs.writeFile(leftCatOther, leftXmlOther, 'utf8');
+      await fs.writeFile(rightCatOther, rightXmlOther, 'utf8');
+
+      const cmp = await buildConfigurationCompare({
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: backupRoot,
+      });
+      const allNodes = collectNodes(cmp.projection.root);
+      const itemsLeaves = allNodes.filter((n) => n.mergeable && n.children.length === 0 && decodeURIComponent(n.id).includes('Items.xml'));
+      const otherLeaves = allNodes.filter((n) => n.mergeable && n.children.length === 0 && decodeURIComponent(n.id).includes('Other.xml'));
+      assert.strictEqual(itemsLeaves.length, 10);
+      assert.strictEqual(otherLeaves.length, 2);
+
+      // Single file (10 edits) -> 1 physical backup
+      const p1 = await cmp.workspace.createPreviewForNodeIds(itemsLeaves.map((n) => n.id));
+      assert.strictEqual(p1.ok, true, JSON.stringify(p1.ok ? [] : p1.diagnostics));
+      if (!p1.ok) { return; }
+      assert.strictEqual(p1.preview.items.length, 10);
+      cmp.workspace.approvePreview(p1.preview.previewId);
+      const exec1 = await cmp.workspace.executeApprovedPreview(p1.preview.previewId, { destructiveConfirmed: true });
+      assert.strictEqual(exec1.ok, true, JSON.stringify(exec1.diagnostics));
+      if (!exec1.ok || !exec1.result) { return; }
+      assert.strictEqual(exec1.result.backupPaths.length, 1, `expected 1 backup path, got ${exec1.result.backupPaths.length}`);
+      const bkpDir1 = path.dirname(exec1.result.backupPaths[0]!);
+      assert.strictEqual((await fs.readdir(bkpDir1)).length, 1);
+      assert.strictEqual(await fs.readFile(exec1.result.backupPaths[0]!, 'utf8'), leftXmlItems);
+      const updatedItems = await fs.readFile(leftCatItems, 'utf8');
+      for (let i = 0; i < 10; i += 1) {
+        assert.ok(updatedItems.includes(`Синоним ${i} right`), `missing edit ${i}`);
+      }
+
+      // Restore Items.xml and test 2 files simultaneously -> 2 distinct physical backups
+      await fs.writeFile(leftCatItems, leftXmlItems, 'utf8');
+      const refreshed = await cmp.workspace.refresh();
+      assert.strictEqual(refreshed.ok, true);
+      const allAfter = collectNodes(refreshed.payload.root);
+      const itemLeaf = allAfter.find((n) => n.mergeable && n.children.length === 0 && decodeURIComponent(n.id).includes('Items.xml'))!;
+      const otherLeaf = allAfter.find((n) => n.mergeable && n.children.length === 0 && decodeURIComponent(n.id).includes('Other.xml'))!;
+      assert.ok(itemLeaf && otherLeaf);
+
+      const p2 = await cmp.workspace.createPreviewForNodeIds([itemLeaf.id, otherLeaf.id]);
+      assert.strictEqual(p2.ok, true, JSON.stringify(p2.ok ? [] : p2.diagnostics));
+      if (!p2.ok) { return; }
+      cmp.workspace.approvePreview(p2.preview.previewId);
+      const exec2 = await cmp.workspace.executeApprovedPreview(p2.preview.previewId, { destructiveConfirmed: true });
+      assert.strictEqual(exec2.ok, true, JSON.stringify(exec2.diagnostics));
+      if (!exec2.ok || !exec2.result) { return; }
+      assert.strictEqual(exec2.result.backupPaths.length, 2);
+      const bkpDir2 = path.dirname(exec2.result.backupPaths[0]!);
+      assert.strictEqual((await fs.readdir(bkpDir2)).length, 2);
+    });
+
+    test('multi-routine BSL preview and execute applies added, deleted, and logical inserts cleanly', async () => {
+      const leftRoot = await makeTempDir('bsl-batch-left-');
+      const rightRoot = await makeTempDir('bsl-batch-right-');
+      const backupRoot = await makeTempDir('bsl-batch-bkp-');
+
+      const configXml = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">',
+        '  <Configuration uuid="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa">',
+        '    <Properties><Name>TestCfg</Name></Properties>',
+        '    <ChildObjects><CommonModule>Utils</CommonModule></ChildObjects>',
+        '  </Configuration>',
+        '</MetaDataObject>',
+      ].join('\n');
+      const modXml = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">',
+        '  <CommonModule uuid="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb">',
+        '    <Properties><Name>Utils</Name><Server>true</Server></Properties>',
+        '  </CommonModule>',
+        '</MetaDataObject>',
+      ].join('\n');
+
+      const leftRoutines = [
+        'Процедура Лог1()\n\tЕсли А Тогда\n\t\tА = 1;\n\tКонецЕсли;\n\tЕсли Б Тогда\n\t\tБ = 2;\n\tКонецЕсли;\nКонецПроцедуры',
+        'Процедура Лог2()\n\tЕсли В Тогда\n\t\tВ = 1;\n\tКонецЕсли;\n\tЕсли Г Тогда\n\t\tГ = 2;\n\tКонецЕсли;\nКонецПроцедуры',
+        'Процедура Удал1()\n\tХ = 1;\nКонецПроцедуры',
+        'Процедура Удал2()\n\tХ = 2;\nКонецПроцедуры',
+        'Процедура Удал3()\n\tХ = 3;\nКонецПроцедуры',
+      ];
+      const addedRoutines = Array.from({ length: 10 }, (_, i) => `Процедура Новая${i}()\n\tР = ${i};\nКонецПроцедуры`);
+      const rightRoutines = [
+        'Процедура Лог1()\n\tЕсли А Тогда\n\t\tА = 1;\n\tКонецЕсли;\n\tПопытка\n\t\tАВставка = 10;\n\tИсключение\n\t\tАВставка = 0;\n\tКонецПопытки;\n\tЕсли Б Тогда\n\t\tБ = 2;\n\tКонецЕсли;\nКонецПроцедуры',
+        'Процедура Лог2()\n\tЕсли В Тогда\n\t\tВ = 1;\n\tКонецЕсли;\n\tПопытка\n\t\tВВставка = 20;\n\tИсключение\n\t\tВВставка = 0;\n\tКонецПопытки;\n\tЕсли Г Тогда\n\t\tГ = 2;\n\tКонецЕсли;\nКонецПроцедуры',
+        ...addedRoutines,
+      ];
+
+      for (const root of [leftRoot, rightRoot]) {
+        await fs.mkdir(path.join(root, 'CommonModules', 'Utils', 'Ext'), { recursive: true });
+        await fs.writeFile(path.join(root, 'Configuration.xml'), configXml, 'utf8');
+        await fs.writeFile(path.join(root, 'CommonModules', 'Utils.xml'), modXml, 'utf8');
+      }
+      const leftBslPath = path.join(leftRoot, 'CommonModules', 'Utils', 'Ext', 'Module.bsl');
+      await fs.writeFile(leftBslPath, leftRoutines.join('\n\n') + '\n', 'utf8');
+      await fs.writeFile(path.join(rightRoot, 'CommonModules', 'Utils', 'Ext', 'Module.bsl'), rightRoutines.join('\n\n') + '\n', 'utf8');
+
+      const cmp = await buildConfigurationCompare({
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: backupRoot,
+      });
+      const addedAndDeleted = collectNodes(cmp.projection.root)
+        .filter((n) => n.mergeable && n.kind === 'bslRoutine' && (n.status === 'rightOnly' || n.status === 'leftOnly'));
+      assert.strictEqual(addedAndDeleted.length, 13, `expected 10 added + 3 deleted, got ${addedAndDeleted.length}`);
+
+      const preview = await cmp.workspace.createPreviewForNodeIds(addedAndDeleted.map((n) => n.id));
+      assert.strictEqual(preview.ok, true, JSON.stringify(preview.ok ? [] : preview.diagnostics));
+      if (!preview.ok) { return; }
+      cmp.workspace.approvePreview(preview.preview.previewId);
+      const exec = await cmp.workspace.executeApprovedPreview(preview.preview.previewId, { destructiveConfirmed: true });
+      assert.strictEqual(exec.ok, true, JSON.stringify(exec.diagnostics));
+
+      const afterBsl = await fs.readFile(leftBslPath, 'utf8');
+      for (let i = 0; i < 10; i += 1) {
+        assert.ok(afterBsl.includes(`Процедура Новая${i}()`), `missing Новая${i}`);
+      }
+      for (let i = 1; i <= 3; i += 1) {
+        assert.ok(!afterBsl.includes(`Процедура Удал${i}()`), `Удал${i} should be deleted`);
+      }
+
+      // Now merge the 2 logical insert routines together
+      const logicalNodes = collectNodes(exec.ok ? exec.payload.root : cmp.projection.root)
+        .filter((n) => n.mergeable && n.kind === 'bslRoutine' && n.status === 'changed');
+      assert.strictEqual(logicalNodes.length, 2);
+      const logPreview = await cmp.workspace.createPreviewForNodeIds(logicalNodes.map((n) => n.id));
+      assert.strictEqual(logPreview.ok, true, JSON.stringify(logPreview.ok ? [] : logPreview.diagnostics));
+      if (!logPreview.ok) { return; }
+      cmp.workspace.approvePreview(logPreview.preview.previewId);
+      const logExec = await cmp.workspace.executeApprovedPreview(logPreview.preview.previewId, { destructiveConfirmed: true });
+      assert.strictEqual(logExec.ok, true, JSON.stringify(logExec.diagnostics));
+      const finalBsl = await fs.readFile(leftBslPath, 'utf8');
+      assert.ok(finalBsl.includes('АВставка = 10;'));
+      assert.ok(finalBsl.includes('ВВставка = 20;'));
+    });
+
+    test('mergeExecutor fails invalid XML patch cleanly without touching disk and detects overlapping targets', async () => {
+      const leftRoot = await makeTempDir('exec-xml-left-');
+      const rightRoot = await makeTempDir('exec-xml-right-');
+      const backupRoot = await makeTempDir('exec-xml-bkp-');
+      const xmlPath = path.join(leftRoot, 'Catalogs', 'Items.xml');
+      const originalXml = '<?xml version="1.0" encoding="UTF-8"?><Catalog><Name>Items</Name></Catalog>';
+      await fs.mkdir(path.dirname(xmlPath), { recursive: true });
+      await fs.writeFile(xmlPath, originalXml, 'utf8');
+
+      const session = makeSession(leftRoot, rightRoot);
+      const targetUri = pathToFileURL(xmlPath).toString();
+      const oldHash = hashXmlText(originalXml);
+      const backupUri = pathToFileURL(path.join(backupRoot, 'bad.bak')).toString();
+
+      const badCandidate: MergeCandidate = {
+        kind: 'xmlNodeReplace',
+        sourceId: 'right-source',
+        snapshotId: 'snap-1',
+        nodeId: 'bad-node',
+        targetUri,
+        expectedOldHash: oldHash,
+        newHash: 'f'.repeat(64),
+        xmlPatch: {
+          kind: 'replaceNode',
+          target: { filePath: targetUri, pointer: '/Catalog[0]/DoesNotExist[0]', displayPath: '/Catalog[0]/DoesNotExist[0]' },
+          expectedOldHash: oldHash,
+          newHash: 'f'.repeat(64),
+          replacementXml: '<Name>X</Name>',
+        },
+      };
+      const prev = createMergePreview({
+        session,
+        previewId: 'bad-prev',
+        targetSourceId: 'left-source',
+        snapshotIds: { left: 'snap-left', right: 'snap-1' },
+        createdAt: '2026-12-24T00:00:00.000Z',
+        candidates: [badCandidate],
+        currentTargetHashes: { [targetUri]: oldHash },
+      });
+      assert.strictEqual(prev.ok, true);
+      if (!prev.ok) { return; }
+      session.approvePreview('bad-prev');
+      const opId = prev.preview.operations[0]!.operationId;
+      const preflight = validateMergePreflight({
+        session,
+        previewId: 'bad-prev',
+        approvedPreviewId: 'bad-prev',
+        currentTargetHashes: { [targetUri]: oldHash },
+        backupPlan: { previewId: 'bad-prev', strategy: 'copyBeforeWrite', items: [{ operationId: opId, targetUri, backupUri, expectedOldHash: oldHash }] },
+        rollbackPlan: { previewId: 'bad-prev', strategy: 'restoreBackups', items: [{ operationId: opId, targetUri, backupUri, restoreHash: oldHash }] },
+      });
+      assert.strictEqual(preflight.ok, true);
+      const exec = await executeBslMergePreview({ session, preflight });
+      assert.strictEqual(exec.applied.length, 0);
+      assert.strictEqual(exec.failed[0]?.code, 'MERGE_XML_PATCH_FAILED');
+      assert.strictEqual(await fs.readFile(xmlPath, 'utf8'), originalXml);
+    });
+
+    test('redactPreview reflects refreshed node metadata via O(1) index', async () => {
+      const leftRoot = await makeTempDir('redact-left-');
+      const rightRoot = await makeTempDir('redact-right-');
+      const backupRoot = await makeTempDir('redact-bkp-');
+      const targetPath = path.join(leftRoot, 'Catalogs', 'Items.xml');
+      await fs.mkdir(path.dirname(targetPath), { recursive: true });
+      const xml = '<Catalog><Name>A</Name></Catalog>';
+      await fs.writeFile(targetPath, xml, 'utf8');
+      const targetUri = pathToFileURL(targetPath).toString();
+      const oldHash = hashXmlText(xml);
+
+      const makeState = (label: string, destructive: boolean) => {
+        const session = makeSession(leftRoot, rightRoot);
+        const nodeId = 'xml:node:1';
+        const root: CompareTreeNode = {
+          id: 'root',
+          label: 'Root',
+          kind: 'root',
+          status: 'changed',
+          mergeable: false,
+          children: [{ id: nodeId, label, kind: 'xmlProperty', status: destructive ? 'leftOnly' : 'changed', destructive, mergeable: true, children: [] }],
+        };
+        return {
+          session,
+          projection: { root, stats: { total: 2, different: 1, mergeable: 1 } },
+          candidateFactories: new Map([[nodeId, async () => ({
+            ok: true as const,
+            candidate: {
+              kind: 'xmlNodeReplace' as const,
+              sourceId: 'right-source',
+              snapshotId: 'snap-1',
+              nodeId,
+              targetUri,
+              expectedOldHash: oldHash,
+              newHash: hashXmlText('<Catalog><Name>B</Name></Catalog>'),
+              xmlPatch: {
+                kind: 'replaceNode' as const,
+                target: { filePath: targetUri, pointer: '/Catalog[0]/Name[0]', displayPath: '/Catalog[0]/Name[0]' },
+                expectedOldHash: oldHash,
+                newHash: hashXmlText('<Catalog><Name>B</Name></Catalog>'),
+                replacementXml: '<Name>B</Name>',
+              },
+            },
+          })]]),
+        };
+      };
+
+      const workspace = new ConfigurationCompareWorkspace({
+        ...makeState('BeforeRefresh', false),
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: backupRoot,
+        refreshWorkspace: async () => makeState('AfterRefresh', true),
+      });
+
+      const p1 = await workspace.createPreviewForNodeIds(['xml:node:1']);
+      assert.strictEqual(p1.ok, true);
+      if (p1.ok) {
+        assert.strictEqual(p1.preview.items[0]?.label, 'BeforeRefresh');
+        assert.strictEqual(p1.preview.destructiveCount, 0);
+      }
+
+      const refreshed = await workspace.refresh();
+      assert.strictEqual(refreshed.ok, true);
+      const p2 = await workspace.createPreviewForNodeIds(['xml:node:1']);
+      assert.strictEqual(p2.ok, true);
+      if (p2.ok) {
+        assert.strictEqual(p2.preview.items[0]?.label, 'AfterRefresh');
+        assert.strictEqual(p2.preview.destructiveCount, 1);
+      }
+    });
+  });
+});
