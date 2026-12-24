@@ -1300,7 +1300,14 @@
       backups.className = 'failure-list';
       backups.textContent = message.backupPaths.length ? `Резервные копии: ${message.backupPaths.join(', ')}` : 'Резервных копий нет';
       elements.result.classList.remove('hidden');
-      elements.result.replaceChildren(title, applied, backups);
+      const items = [title, applied, backups];
+      if (message.refreshRequired && !message.locked) {
+        const hint = document.createElement('div');
+        hint.className = 'muted';
+        hint.textContent = 'Дерево обновлено локально. Нажмите «Обновить» для полного пересчёта.';
+        items.push(hint);
+      }
+      elements.result.replaceChildren(...items);
     }
 
     function renderFailureBackups(backupPaths, mutationFailure) {

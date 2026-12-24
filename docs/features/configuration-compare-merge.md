@@ -235,7 +235,7 @@ CAS-проверки хэшей защищают целевые файлы и ф
 | `cdt_compare_list` | `1c-metadata-tree.agent.compare.list` | Фильтрация и пагинация различий (`query`, `metadataType`, `kind`, `status`, `mergeableOnly`, `onlyDifferences`, `limit` 1..200, `offset`); длинные значения обрезаются до 500 символов. |
 | `cdt_compare_pair` | `1c-metadata-tree.agent.compare.pair` | Управление ручными парами объектов `CF↔CF` (`action`: `list`, `candidates`, `add`, `remove`, с опциональным `background: true`). |
 | `cdt_compare_preview` | `1c-metadata-tree.agent.compare.preview` | Построение dry-run preview по списку канонических `nodeIds`. |
-| `cdt_compare_execute` | `1c-metadata-tree.agent.compare.execute` | Одобрение и выполнение preview с CAS-проверками и backup; при `destructiveCount > 0` требует явного `destructiveConfirmed: true`. |
+| `cdt_compare_execute` | `1c-metadata-tree.agent.compare.execute` | Одобрение и выполнение preview с CAS-проверками и backup; при `destructiveCount > 0` требует явного `destructiveConfirmed: true`. По умолчанию не запускает полный пересчёт сравнения (`refresh: true` включает его явно); дерево обновляется локально. |
 | `cdt_compare_close` | `1c-metadata-tree.agent.compare.close` | Идемпотентное закрытие и освобождение сессии сравнения. |
 
 Одновременно хранится до 8 активных сессий (с LRU-вытеснением). Все изменения целевой конфигурации проходят исключительно через `ConfigurationCompareWorkspace.executeApprovedPreview`; при известном `targetConfigurationId` запись сериализуется через `ConfigurationSession`.

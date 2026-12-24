@@ -2,7 +2,8 @@ import { randomUUID } from 'crypto';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 
-import type { CompareTreeNode } from './compareTreeTypes';
+import type { CompareTreeNode, CompareTreeStats } from './compareTreeTypes';
+import type { CompareTreeProjection } from './projection/compareTreeProjection';
 import type { CompareSession } from './domain/compareSession';
 import type { CompareSide } from './domain/compareContracts';
 import {
@@ -84,6 +85,87 @@ export function findNode(node: CompareTreeNode, id: string): CompareTreeNode | u
   }
 
   return undefined;
+}
+
+export function markAppliedNodesInProjection(
+  projection: CompareTreeProjection,
+  appliedNodeIds: ReadonlySet<string>,
+): { projection: CompareTreeProjection; clearedNodeIds: Set<string> } {
+  const clearedNodeIds = new Set<string>();
+  const appliedState = {
+    state: 'readOnly' as const,
+    reason: 'Изменение применено. Нажмите «Обновить» для пересчёта дерева.',
+  };
+
+  const markSubtreeApplied = (node: CompareTreeNode): CompareTreeNode => {
+    if (node.mergeable) {
+      clearedNodeIds.add(node.id);
+    }
+    const nextChildren = node.children.length > 0 ? node.children.map(markSubtreeApplied) : node.children;
+    if (node.status === 'equal' && !node.mergeable && !node.destructive && nextChildren === node.children) {
+      return node;
+    }
+    return {
+      ...node,
+      status: 'equal',
+      mergeable: false,
+      destructive: undefined,
+      mergeState: appliedState,
+      children: nextChildren,
+    };
+  };
+
+  const visitUpdate = (node: CompareTreeNode): CompareTreeNode => {
+    if (appliedNodeIds.has(node.id)) {
+      clearedNodeIds.add(node.id);
+      return markSubtreeApplied(node);
+    }
+    if (node.children.length === 0) {
+      return node;
+    }
+    let changed = false;
+    const nextChildren = node.children.map((child) => {
+      const updated = visitUpdate(child);
+      if (updated !== child) {
+        changed = true;
+      }
+      return updated;
+    });
+    return changed ? { ...node, children: nextChildren } : node;
+  };
+
+  const nextRoot = visitUpdate(projection.root);
+  if (nextRoot === projection.root && clearedNodeIds.size === 0) {
+    return { projection, clearedNodeIds };
+  }
+  return {
+    projection: {
+      root: nextRoot,
+      stats: recomputeTreeStats(nextRoot),
+    },
+    clearedNodeIds,
+  };
+}
+
+function recomputeTreeStats(root: CompareTreeNode): CompareTreeStats {
+  const stats: CompareTreeStats = { total: 0, different: 0, mergeable: 0 };
+  const stack: CompareTreeNode[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node.id !== root.id) {
+      stats.total += 1;
+    }
+    if (node.status !== 'equal' && (node.children.length === 0 || node.mergeable === false)) {
+      stats.different += 1;
+    }
+    if (node.mergeable) {
+      stats.mergeable += 1;
+    }
+    for (let i = node.children.length - 1; i >= 0; i -= 1) {
+      stack.push(node.children[i]!);
+    }
+  }
+  return stats;
 }
 
 export function buildNodeIndex(root: CompareTreeNode): Map<string, CompareTreeNode> {

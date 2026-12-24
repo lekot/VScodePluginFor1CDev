@@ -551,7 +551,10 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
       assert.strictEqual(preview.ok, true, JSON.stringify(preview.ok ? [] : preview.diagnostics));
       if (!preview.ok) { return; }
       cmp.workspace.approvePreview(preview.preview.previewId);
-      const exec = await cmp.workspace.executeApprovedPreview(preview.preview.previewId, { destructiveConfirmed: true });
+      const exec = await cmp.workspace.executeApprovedPreview(preview.preview.previewId, {
+        destructiveConfirmed: true,
+        refreshAfterExecute: true,
+      });
       assert.strictEqual(exec.ok, true, JSON.stringify(exec.diagnostics));
 
       const afterBsl = await fs.readFile(leftBslPath, 'utf8');
@@ -705,6 +708,232 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
         assert.strictEqual(p2.preview.items[0]?.label, 'AfterRefresh');
         assert.strictEqual(p2.preview.destructiveCount, 1);
       }
+    });
+  });
+
+  suite('deferred post-merge refresh (#426)', () => {
+    function makeTwoNodeWorkspace(opts: {
+      refreshCalls: { count: number };
+      collapseIntoSingleOp?: boolean;
+    }) {
+      const session = makeSession(path.join(os.tmpdir(), 'def-left'), path.join(os.tmpdir(), 'def-right'));
+      const nodeA = 'xml:node:a';
+      const nodeB = 'xml:node:b';
+      const targetUriA = pathToFileURL(path.join(os.tmpdir(), 'def-left', 'Catalogs', 'A.xml')).toString();
+      const targetUriB = pathToFileURL(path.join(os.tmpdir(), 'def-left', 'Catalogs', 'B.xml')).toString();
+      const oldHash = 'a'.repeat(64);
+      const newHash = 'b'.repeat(64);
+      const root: CompareTreeNode = {
+        id: 'root',
+        label: 'Root',
+        kind: 'configCompare',
+        status: 'equal',
+        mergeable: false,
+        children: [
+          { id: nodeA, label: 'NodeA', kind: 'xmlProperty', status: 'changed', mergeable: true, children: [] },
+          { id: nodeB, label: 'NodeB', kind: 'xmlProperty', status: 'changed', mergeable: true, children: [] },
+        ],
+      };
+      const makeCandidate = (nodeId: string, targetUri: string): MergeCandidate => ({
+        kind: 'xmlNodeReplace',
+        sourceId: 'right-source',
+        snapshotId: 'snap-1',
+        nodeId,
+        targetUri,
+        expectedOldHash: oldHash,
+        newHash,
+        xmlPatch: {
+          kind: 'replaceNode',
+          target: { filePath: targetUri, pointer: '/Catalog[0]/Name[0]', displayPath: '/Catalog[0]/Name[0]' },
+          expectedOldHash: oldHash,
+          newHash,
+          replacementXml: '<Name>X</Name>',
+        },
+      });
+      const candidateFactories = new Map([
+        [nodeA, async () => ({ ok: true as const, candidate: makeCandidate(nodeA, targetUriA) })],
+        [nodeB, async () => ({ ok: true as const, candidate: makeCandidate(nodeB, targetUriB) })],
+      ]);
+      const workspace = new ConfigurationCompareWorkspace({
+        session,
+        projection: { root, stats: { total: 2, different: 2, mergeable: 2 } },
+        candidateFactories,
+        ...(opts.collapseIntoSingleOp
+          ? {
+              mergeableNodeIds: [nodeA, nodeB],
+              materializeSelection: async () => ({
+                ok: true as const,
+                candidates: [makeCandidate(nodeA, targetUriA)],
+              }),
+            }
+          : {}),
+        leftRootPath: path.join(os.tmpdir(), 'def-left'),
+        rightRootPath: path.join(os.tmpdir(), 'def-right'),
+        backupRootPath: path.join(os.tmpdir(), 'def-bkp'),
+        executeMerge: async (input) => ({
+          previewId: input.preflight.previewId,
+          approvedPreviewId: input.preflight.approvedPreviewId,
+          applied: input.preflight.operations.map((op) => ({
+            operationId: op.operationId,
+            kind: op.kind,
+            targetUri: op.targetUri,
+          })),
+          skipped: [],
+          failed: [],
+          backupPaths: [],
+          diagnostics: [],
+        }),
+        refreshWorkspace: async () => {
+          opts.refreshCalls.count += 1;
+          return {
+            session: makeSession(path.join(os.tmpdir(), 'def-left'), path.join(os.tmpdir(), 'def-right')),
+            projection: {
+              root: {
+                id: 'root',
+                label: 'RefreshedRoot',
+                kind: 'configCompare',
+                status: 'equal',
+                mergeable: false,
+                children: [],
+              },
+              stats: { total: 0, different: 0, mergeable: 0 },
+            },
+            candidateFactories: new Map(),
+          };
+        },
+      });
+      return { workspace, nodeA, nodeB };
+    }
+
+    test('skips automatic refresh by default and marks applied node locally while keeping others mergeable', async () => {
+      const refreshCalls = { count: 0 };
+      const { workspace, nodeA, nodeB } = makeTwoNodeWorkspace({ refreshCalls });
+
+      const p1 = await workspace.createPreviewForNodeIds([nodeA]);
+      assert.strictEqual(p1.ok, true);
+      if (!p1.ok) { return; }
+      workspace.approvePreview(p1.preview.previewId);
+
+      const exec1 = await workspace.executeApprovedPreview(p1.preview.previewId);
+      assert.strictEqual(exec1.ok, true);
+      if (!exec1.ok) { return; }
+      assert.strictEqual(exec1.locked, false);
+      assert.strictEqual(exec1.refreshed, false);
+      assert.strictEqual(refreshCalls.count, 0);
+
+      const appliedNode = workspace.payload.root.children.find((n) => n.id === nodeA);
+      const remainingNode = workspace.payload.root.children.find((n) => n.id === nodeB);
+      assert.strictEqual(appliedNode?.status, 'equal');
+      assert.strictEqual(appliedNode?.mergeable, false);
+      assert.strictEqual(remainingNode?.status, 'changed');
+      assert.strictEqual(remainingNode?.mergeable, true);
+      assert.deepStrictEqual(workspace.listMergeableNodeIds(), [nodeB]);
+      assert.strictEqual(workspace.payload.stats.mergeable, 1);
+      assert.strictEqual(workspace.payload.stats.different, 1);
+
+      const repeatPreview = await workspace.createPreviewForNodeIds([nodeA]);
+      assert.strictEqual(repeatPreview.ok, false);
+      if (!repeatPreview.ok) {
+        assert.strictEqual(repeatPreview.diagnostics[0]?.code, 'CONFIG_COMPARE_UNKNOWN_SELECTION');
+      }
+
+      const p2 = await workspace.createPreviewForNodeIds([nodeB]);
+      assert.strictEqual(p2.ok, true);
+      if (!p2.ok) { return; }
+      workspace.approvePreview(p2.preview.previewId);
+      const exec2 = await workspace.executeApprovedPreview(p2.preview.previewId);
+      assert.strictEqual(exec2.ok, true);
+      assert.strictEqual(refreshCalls.count, 0);
+      assert.deepStrictEqual(workspace.listMergeableNodeIds(), []);
+      assert.strictEqual(workspace.payload.stats.mergeable, 0);
+      assert.strictEqual(workspace.payload.stats.different, 0);
+    });
+
+    test('marks all selectedNodeIds applied when preview collapses multiple nodes into one operation', async () => {
+      const refreshCalls = { count: 0 };
+      const { workspace, nodeA, nodeB } = makeTwoNodeWorkspace({ refreshCalls, collapseIntoSingleOp: true });
+
+      const preview = await workspace.createPreviewForNodeIds([nodeA, nodeB]);
+      assert.strictEqual(preview.ok, true);
+      if (!preview.ok) { return; }
+      assert.strictEqual(preview.preview.operationCount, 1);
+      workspace.approvePreview(preview.preview.previewId);
+
+      const exec = await workspace.executeApprovedPreview(preview.preview.previewId);
+      assert.strictEqual(exec.ok, true);
+      assert.strictEqual(refreshCalls.count, 0);
+      assert.deepStrictEqual(workspace.listMergeableNodeIds(), []);
+      assert.strictEqual(workspace.payload.stats.mergeable, 0);
+    });
+
+    test('calls refreshWorkspace when refreshAfterExecute is explicitly true', async () => {
+      const refreshCalls = { count: 0 };
+      const { workspace, nodeA } = makeTwoNodeWorkspace({ refreshCalls });
+
+      const preview = await workspace.createPreviewForNodeIds([nodeA]);
+      assert.strictEqual(preview.ok, true);
+      if (!preview.ok) { return; }
+      workspace.approvePreview(preview.preview.previewId);
+
+      const exec = await workspace.executeApprovedPreview(preview.preview.previewId, {
+        refreshAfterExecute: true,
+      });
+      assert.strictEqual(exec.ok, true);
+      if (!exec.ok) { return; }
+      assert.strictEqual(exec.refreshed, true);
+      assert.strictEqual(refreshCalls.count, 1);
+      assert.strictEqual(workspace.payload.root.label, 'RefreshedRoot');
+    });
+
+    test('CAS guards block editing the same modified XML file twice without refresh, then succeed after refresh', async () => {
+      const leftRoot = await makeTempDir('cas-defer-left-');
+      const rightRoot = await makeTempDir('cas-defer-right-');
+      const backupRoot = await makeTempDir('cas-defer-bkp-');
+      const leftXml = buildCatalogXml(2, 'left', '11111111');
+      const rightXml = buildCatalogXml(2, 'right', '11111111');
+      const configXml = buildMiniConfigXml().replace('      <Catalog>Other</Catalog>\n', '');
+      for (const root of [leftRoot, rightRoot]) {
+        await fs.mkdir(path.join(root, 'Catalogs'), { recursive: true });
+        await fs.writeFile(path.join(root, 'Configuration.xml'), configXml, 'utf8');
+      }
+      await fs.writeFile(path.join(leftRoot, 'Catalogs', 'Items.xml'), leftXml, 'utf8');
+      await fs.writeFile(path.join(rightRoot, 'Catalogs', 'Items.xml'), rightXml, 'utf8');
+
+      const cmp = await buildConfigurationCompare({ leftRootPath: leftRoot, rightRootPath: rightRoot, backupRootPath: backupRoot });
+      const leaves = collectNodes(cmp.projection.root).filter((n) => n.mergeable && n.children.length === 0);
+      assert.strictEqual(leaves.length, 2);
+
+      const p1 = await cmp.workspace.createPreviewForNodeIds([leaves[0]!.id]);
+      assert.strictEqual(p1.ok, true);
+      if (!p1.ok) { return; }
+      cmp.workspace.approvePreview(p1.preview.previewId);
+      const exec1 = await cmp.workspace.executeApprovedPreview(p1.preview.previewId);
+      assert.strictEqual(exec1.ok, true);
+      if (!exec1.ok) { return; }
+      assert.strictEqual(exec1.refreshed, false);
+
+      // Second preview on the same modified XML file before refresh must fail CAS guard
+      const stale = await cmp.workspace.createPreviewForNodeIds([leaves[1]!.id]);
+      assert.strictEqual(stale.ok, false);
+      if (!stale.ok) {
+        assert.ok(
+          stale.diagnostics[0]?.code === 'MERGE_PLAN_CONFLICT'
+            || stale.diagnostics[0]?.code === 'MERGE_STALE_TARGET_HASH',
+          `unexpected stale code: ${stale.diagnostics[0]?.code}`,
+        );
+      }
+
+      // Explicit refresh allows merging the second edit cleanly
+      const refreshed = await cmp.workspace.refresh();
+      assert.strictEqual(refreshed.ok, true);
+      const remaining = collectNodes(refreshed.payload.root).filter((n) => n.mergeable && n.children.length === 0);
+      assert.strictEqual(remaining.length, 1);
+      const p2 = await cmp.workspace.createPreviewForNodeIds([remaining[0]!.id]);
+      assert.strictEqual(p2.ok, true);
+      if (!p2.ok) { return; }
+      cmp.workspace.approvePreview(p2.preview.previewId);
+      const exec2 = await cmp.workspace.executeApprovedPreview(p2.preview.previewId);
+      assert.strictEqual(exec2.ok, true);
     });
   });
 });

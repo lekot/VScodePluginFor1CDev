@@ -425,6 +425,7 @@ export class AgentCompareOperations {
           failedCount: 0,
           backupPaths: [],
           locked: stored.workspace.payload.locked,
+          refreshed: false,
           stats: stored.workspace.payload.stats,
           diagnostics: [],
         },
@@ -442,6 +443,7 @@ export class AgentCompareOperations {
       }
       const execution = await stored.workspace.executeApprovedPreview(params.previewId, {
         destructiveConfirmed: params.destructiveConfirmed === true,
+        refreshAfterExecute: params.refresh === true,
       });
       stored.previews.clear();
       if (!execution.ok) {
@@ -461,6 +463,7 @@ export class AgentCompareOperations {
           failedCount: execution.result.failed.length,
           backupPaths: [...execution.result.backupPaths],
           locked: execution.locked,
+          refreshed: execution.refreshed === true,
           stats: stored.workspace.payload.stats,
           diagnostics: execution.diagnostics,
         },

@@ -90,10 +90,12 @@ suite('ConfigCompareWebview runtime', () => {
         backupPaths: ['…/ObjectModule.bsl.bak'],
         payload: dto,
         locked: false,
+        refreshRequired: true,
         diagnostics: [],
       });
       assert.match(dom.window.document.getElementById('result')?.textContent ?? '', /Объединение выполнено/u);
       assert.match(dom.window.document.getElementById('result')?.textContent ?? '', /Применено операций: 1/u);
+      assert.match(dom.window.document.getElementById('result')?.textContent ?? '', /Нажмите «Обновить»/u);
 
       dispatch(dom, stateMessage(dto, true));
       dispatch(dom, {

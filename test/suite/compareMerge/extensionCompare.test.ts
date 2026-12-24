@@ -2059,8 +2059,16 @@ suite('Extension-aware configuration compare', () => {
           assert.match(await readUtf8(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form/Module.bsl'), /Procedure Added\(\)/u);
           assert.deepStrictEqual(await fs.readFile(path.join(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form.xml')), targetFormBeforeModule);
           assert.deepStrictEqual(await fs.readFile(path.join(paths.source, 'Catalogs/Products/Forms/Main/Ext/Form.xml')), sourceFormBeforeModule);
+          const refreshed = await compare.result.workspace.refresh();
+          assert.strictEqual(refreshed.ok, true);
         }
-        const preview = await createPreview(compare.result, [form.id]);
+        const refreshedOwner = collectNodes(compare.result.workspace.payload.root).find((node) =>
+          node.kind === 'extensionMetadataObject' && node.label === 'Catalog.Products');
+        const refreshedForm = refreshedOwner && collectNodes(refreshedOwner).find((node) => node.mergeable
+          && (node.mergeState?.targetFilePath ?? '').replace(/\\/gu, '/').endsWith('/Catalogs/Products/Forms/Main/Ext/Form.xml')
+          && node.rightValue?.includes('Source form'));
+        assert.ok(refreshedForm, 'the proven source Form body remains available after refresh');
+        const preview = await createPreview(compare.result, [refreshedForm!.id]);
         const targetBefore = await fs.readFile(path.join(paths.target, 'Catalogs/Products/Forms/Main/Ext/Form.xml'));
         await writeCompareBytes(paths.sourceBase, 'Catalogs/Products/Forms/Main/Ext/Form.xml', formBody('Changed after preview'));
 
