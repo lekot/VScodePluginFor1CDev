@@ -4,6 +4,7 @@ import {
   textContent,
   type XmlElement,
 } from '../../xml/xmlDom';
+import { normalizeXmlNameFast } from '../../xml/xmlFastNormalize';
 
 export function localXmlName(name: string): string {
   return name.includes(':') ? name.slice(name.lastIndexOf(':') + 1) : name;
@@ -42,7 +43,7 @@ export function unboundQNamePrefix(value: string, context: XmlElement): string |
 }
 
 export function normalizeReferenceValue(value: string): string {
-  return value.trim().normalize('NFC').toLocaleLowerCase('en-US');
+  return normalizeXmlNameFast(value);
 }
 
 export function namespaceUriForName(element: XmlElement, qualifiedName = element.name, attribute = false): string | undefined {

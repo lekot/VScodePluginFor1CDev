@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 
 import type { AdapterCompareInput, ArtifactUnit, ConfigurationInventory, MetadataObjectUnit, XmlPatchPayload } from '../mergeAdapter';
 import type { SemanticXmlKind } from './semanticXmlValidator';
+import { normalizeXmlNameFast } from '../../xml/xmlFastNormalize';
 
 const registeredKeysCache = new WeakMap<readonly string[], { length: number; keys: ReadonlySet<string> }>();
 const inventoryObjectsByKeyCache = new WeakMap<ConfigurationInventory, { length: number; map: ReadonlyMap<string, readonly MetadataObjectUnit[]> }>();
@@ -41,7 +42,7 @@ function getInventoryObjectsByKey(inventory: ConfigurationInventory): ReadonlyMa
 }
 
 function normalizeRefKey(value: string): string {
-  return value.trim().normalize('NFC').toLocaleLowerCase('en-US');
+  return normalizeXmlNameFast(value);
 }
 
 export function buildXmlSourceWitnesses(

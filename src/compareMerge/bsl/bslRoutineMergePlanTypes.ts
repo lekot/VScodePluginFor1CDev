@@ -78,9 +78,16 @@ export interface BslRoutineLogicalScanResult {
   eol: string;
 }
 
+export interface BslSourceLine {
+  readonly text: string;
+  readonly eol: string;
+}
+
 export interface BslRoutineLogicalSnapshot {
   source: string;
   routine: BslRoutineInfo;
+  readonly sourceLines?: readonly BslSourceLine[];
+  readonly eol?: string;
 }
 
 export interface BslRoutineLogicalRoutineProvenance {
