@@ -550,7 +550,9 @@ suite('ConfigurationCompareWorkspace', () => {
     assert.strictEqual(preview.ok, true);
     workspace.approvePreview(preview.preview.previewId);
 
-    const execution = await workspace.executeApprovedPreview(preview.preview.previewId);
+    const execution = await workspace.executeApprovedPreview(preview.preview.previewId, {
+      refreshAfterExecute: true,
+    });
     const afterRecovery = await workspace.createPreviewForNodeIds(['bsl:routine:Catalog.Products.Object:run']);
     const strategyAfterRecovery = await workspace.setStrategy('full');
 
@@ -836,7 +838,9 @@ suite('ConfigurationCompareWorkspace', () => {
     ]);
     assert.strictEqual(preview.ok, true);
     workspace.approvePreview(preview.preview.previewId);
-    const execution = await workspace.executeApprovedPreview(preview.preview.previewId);
+    const execution = await workspace.executeApprovedPreview(preview.preview.previewId, {
+      refreshAfterExecute: true,
+    });
     assert.strictEqual(execution.ok, false);
     assert.strictEqual(execution.locked, true);
 
@@ -950,7 +954,9 @@ suite('ConfigurationCompareWorkspace', () => {
     assert.strictEqual(preview.ok, true);
     workspace.approvePreview(preview.preview.previewId);
 
-    const execution = await workspace.executeApprovedPreview(preview.preview.previewId);
+    const execution = await workspace.executeApprovedPreview(preview.preview.previewId, {
+      refreshAfterExecute: true,
+    });
     const afterFailure = await workspace.createPreviewForNodeIds(['bsl:routine:Catalog.Products.Object:run']);
 
     assert.strictEqual(execution.ok, true);

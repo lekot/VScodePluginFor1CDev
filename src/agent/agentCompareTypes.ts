@@ -50,6 +50,7 @@ export interface AgentCompareExecuteParams {
   readonly sessionId: string;
   readonly previewId: string;
   readonly destructiveConfirmed?: boolean;
+  readonly refresh?: boolean;
 }
 
 export interface AgentCompareCloseParams {
@@ -128,6 +129,7 @@ export interface AgentCompareExecuteData {
   readonly failedCount: number;
   readonly backupPaths: string[];
   readonly locked: boolean;
+  readonly refreshed?: boolean;
   readonly stats: CompareTreeStats;
   readonly diagnostics: CompareMessage[];
 }

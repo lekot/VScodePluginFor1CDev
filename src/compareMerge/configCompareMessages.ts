@@ -89,6 +89,7 @@ export type ConfigCompareHostToWebviewMessage =
       backupPaths: string[];
       payload: ConfigCompareWebviewPayloadDto;
       locked: boolean;
+      refreshRequired?: boolean;
       diagnostics: CompareMessage[];
     }
   | {

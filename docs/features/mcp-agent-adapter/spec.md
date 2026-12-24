@@ -281,7 +281,7 @@ Retryable selection учитывает только текущую master genera
 - `compare.pair`: `action` — `add | remove | list | candidates`; для `add` и `remove` обязательны непустые `leftQualifiedName` и `rightQualifiedName`; поддерживается optional `background`.
 - `compare.list`: `limit` — целое в диапазоне `1..200`, `offset` — целое `>= 0`; `status` — `equal | changed | leftOnly | rightOnly`; длинные значения обрезаются до 500 символов.
 - `compare.preview`: `nodeIds` — непустой массив непустых строк.
-- `compare.execute`: при `destructiveCount > 0` и `destructiveConfirmed !== true` возвращает `DESTRUCTIVE_CONFIRMATION_REQUIRED`; все записи идут исключительно через `ConfigurationCompareWorkspace.executeApprovedPreview` с CAS-проверками и backup (при известном `targetConfigurationId` — через очередь `ConfigurationSession`).
+- `compare.execute`: при `destructiveCount > 0` и `destructiveConfirmed !== true` возвращает `DESTRUCTIVE_CONFIRMATION_REQUIRED`; все записи идут исключительно через `ConfigurationCompareWorkspace.executeApprovedPreview` с CAS-проверками и backup (при известном `targetConfigurationId` — через очередь `ConfigurationSession`). По умолчанию полный пересчёт сравнения после записи не выполняется (`refresh: true` включает его принудительно); в ответе возвращается `refreshed`.
 - Реестр `AgentCompareSessionRegistry` удерживает до 8 активных сессий с LRU-вытеснением; `compare.close` идемпотентен.
 
 ## Input schemas

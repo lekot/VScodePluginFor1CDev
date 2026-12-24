@@ -39,6 +39,7 @@ import {
   currentSnapshotIds,
   currentTargetHashes,
   isDefined,
+  markAppliedNodesInProjection,
   previewHasDestructiveOperations,
   previewOperationIsDestructive,
   safeRelativePreviewPath,
@@ -127,6 +128,7 @@ export type WorkspaceExecutionResult =
       result: MergeExecutionResult;
       payload: ConfigCompareWebviewPayload;
       locked: boolean;
+      refreshed?: boolean;
       diagnostics: CompareMessage[];
     }
   | {
@@ -138,6 +140,8 @@ export type WorkspaceExecutionResult =
 
 export interface WorkspaceExecutionOptions {
   destructiveConfirmed?: boolean;
+  /** Re-run full compare refresh immediately after merge commit (default: false). */
+  refreshAfterExecute?: boolean;
 }
 
 export type WorkspaceRefreshResult =
@@ -220,6 +224,7 @@ export interface ConfigurationCompareWorkspaceInput extends ConfigurationCompare
 interface PreviewRecord {
   preview: MergePreview;
   redacted: WorkspacePreviewDto;
+  selectedNodeIds: readonly string[];
   approved: boolean;
 }
 
@@ -520,6 +525,7 @@ export class ConfigurationCompareWorkspace {
     this.previewRecords.set(previewId, {
       preview: validation.preview,
       redacted,
+      selectedNodeIds: [...nodeIds],
       approved: false,
     });
 
@@ -648,25 +654,48 @@ export class ConfigurationCompareWorkspace {
       };
     }
 
-    const refreshResult = await this.refresh();
-    if (!refreshResult.ok) {
+    if (options.refreshAfterExecute === true) {
+      const refreshResult = await this.refresh();
+      if (!refreshResult.ok) {
+        return {
+          ok: true,
+          result,
+          payload: this.payload,
+          locked: true,
+          refreshed: false,
+          diagnostics: [...executionDiagnostics, ...refreshResult.diagnostics],
+        };
+      }
       return {
         ok: true,
         result,
         payload: this.payload,
-        locked: true,
-        diagnostics: [
-          ...executionDiagnostics,
-          ...refreshResult.diagnostics,
-        ],
+        locked: this.locked,
+        refreshed: true,
+        diagnostics: executionDiagnostics,
       };
     }
+
+    this.previewRecords.clear();
+    this.selectionRevision += 1;
+    const appliedNodeIds = new Set([
+      ...record.selectedNodeIds,
+      ...record.preview.operations.map((operation) => operation.nodeId),
+    ]);
+    const { projection, clearedNodeIds } = markAppliedNodesInProjection(this.projection, appliedNodeIds);
+    this.projection = projection;
+    for (const id of clearedNodeIds) {
+      this.candidateFactories.delete(id);
+    }
+    this.mergeableNodeIds = this.mergeableNodeIds.filter((id) => !clearedNodeIds.has(id));
+    this.nodesById = buildNodeIndex(this.projection.root);
 
     return {
       ok: true,
       result,
       payload: this.payload,
       locked: this.locked,
+      refreshed: false,
       diagnostics: executionDiagnostics,
     };
   }

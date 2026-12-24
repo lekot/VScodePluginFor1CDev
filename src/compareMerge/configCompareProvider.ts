@@ -661,6 +661,7 @@ async function executeMerge(
       result.locked
     ),
     locked: result.locked,
+    refreshRequired: result.refreshed === false,
     diagnostics: result.diagnostics,
   });
   await postState(webview, workspace, title, state);

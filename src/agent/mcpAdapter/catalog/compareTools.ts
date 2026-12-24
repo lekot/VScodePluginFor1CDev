@@ -68,6 +68,7 @@ const executeInput = z.strictObject({
   sessionId: trimmedNonEmptyString,
   previewId: trimmedNonEmptyString,
   destructiveConfirmed: z.boolean().optional(),
+  refresh: z.boolean().optional(),
 });
 
 const closeInput = z.strictObject({
@@ -105,7 +106,7 @@ export const COMPARE_TOOLS: readonly McpToolDefinition[] = [
   },
   {
     name: 'cdt_compare_execute',
-    description: 'Approve and execute a previously created compare preview with CAS checks and backups. Requires destructiveConfirmed=true when destructiveCount > 0.',
+    description: 'Approve and execute a previously created compare preview with CAS checks and backups. Requires destructiveConfirmed=true when destructiveCount > 0. Skips full re-compare by default; pass refresh=true to force immediate re-compare.',
     command: '1c-metadata-tree.agent.compare.execute',
     inputSchema: executeInput,
     annotations: WRITE_CLOSED,

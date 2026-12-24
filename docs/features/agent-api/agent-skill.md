@@ -1554,11 +1554,12 @@ Inline-вариант: `{ "packageName": "Demo", "source": "<xs:schema .../>" }`
 {
   "sessionId": "<sessionId>",
   "previewId": "<previewId>",
-  "destructiveConfirmed": false
+  "destructiveConfirmed": false,
+  "refresh": false
 }
 ```
 
-Возвращает: `{ sessionId, previewId, appliedCount, skippedCount, failedCount, backupPaths, locked, stats, diagnostics }`.
+Возвращает: `{ sessionId, previewId, appliedCount, skippedCount, failedCount, backupPaths, locked, refreshed, stats, diagnostics }`. По умолчанию полный пересчёт сравнения после выполнения не запускается; передайте `"refresh": true`, если нужно пересравнить всю конфигурацию сразу.
 
 #### `1c-metadata-tree.agent.compare.close` (`cdt_compare_close`, profile: `write_idempotent`)
 

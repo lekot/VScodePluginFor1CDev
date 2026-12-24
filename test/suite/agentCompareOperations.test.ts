@@ -122,13 +122,14 @@ suite('Agent Compare & Merge operations (MCP)', () => {
       assert.strictEqual(denied.success, false);
       assert.strictEqual(denied.code, 'DESTRUCTIVE_CONFIRMATION_REQUIRED');
 
-      // Executes cleanly with confirmation
+      // Executes cleanly with confirmation (skips automatic full refresh by default)
       const executed = await ops.execute({
         sessionId,
         previewId: preview.data!.previewId,
         destructiveConfirmed: true,
       });
       assert.strictEqual(executed.success, true, executed.error);
+      assert.strictEqual(executed.data!.refreshed, false);
       assert.ok(executed.data!.appliedCount >= 2);
       assert.ok(executed.data!.backupPaths.length > 0);
 
