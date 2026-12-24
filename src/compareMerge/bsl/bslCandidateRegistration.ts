@@ -2,6 +2,12 @@ import * as fs from 'fs/promises';
 import { pathToFileURL } from 'url';
 
 import type { BslRoutineInfo, BslTextRange } from '../../bsl/bslRoutineTypes';
+import {
+  detectOptionalEol,
+  offsetRangeFor,
+  removePrecedingEolStart,
+  trimTrailingLineBreaks,
+} from './bslRoutineTextEdit';
 import type { ExecutableCandidateFactory } from '../adapters/mergeAdapter';
 import type { CompareMessage } from '../domain/compareContracts';
 import { captureBslRoutineSpan, createBslRoutineSpanIndex, type BslRoutineSpanIndex } from '../linkedDesignerRoutineSpan';
@@ -409,7 +415,7 @@ function normalizeEol(text: string, eol: string): string {
 }
 
 function applyRoutineInsertPreview(source: string, routineSourceText: string): string {
-  const eol = detectEol(source) ?? detectEol(routineSourceText) ?? '\n';
+  const eol = detectOptionalEol(source) ?? detectOptionalEol(routineSourceText) ?? '\n';
   const currentText = trimTrailingLineBreaks(source);
   const routineText = normalizeEol(trimTrailingLineBreaks(routineSourceText), eol);
   return currentText.length === 0 ? routineText : `${currentText}${eol}${routineText}`;
@@ -448,74 +454,6 @@ function sameRoutineIdentity(left: BslRoutineInfo, right: BslRoutineInfo): boole
     left.kind === right.kind &&
     left.exported === right.exported
   );
-}
-
-function offsetRangeFor(
-  source: string,
-  range: BslTextRange
-): { start: number; end: number } | undefined {
-  const start = offsetForPosition(source, range.startLine, range.startColumn);
-  const end = offsetForPosition(source, range.endLine, range.endColumn);
-  return start === undefined || end === undefined || end < start ? undefined : { start, end };
-}
-
-function offsetForPosition(
-  source: string,
-  lineNumber: number,
-  columnNumber: number
-): number | undefined {
-  if (lineNumber < 1 || columnNumber < 1) {
-    return undefined;
-  }
-
-  const lines = splitSourceLines(source);
-  const line = lines[lineNumber - 1];
-  if (!line || columnNumber > line.text.length + 1) {
-    return undefined;
-  }
-
-  let lineStart = 0;
-  for (let i = 0; i < lineNumber - 1; i += 1) {
-    lineStart += lines[i]!.text.length + lines[i]!.eol.length;
-  }
-  return lineStart + columnNumber - 1;
-}
-
-function removePrecedingEolStart(source: string, start: number): number {
-  if (start >= 2 && source.slice(start - 2, start) === '\r\n') {
-    return start - 2;
-  }
-  if (start >= 1 && (source[start - 1] === '\n' || source[start - 1] === '\r')) {
-    return start - 1;
-  }
-
-  return start;
-}
-
-function detectEol(source: string): string | undefined {
-  const crlf = source.indexOf('\r\n');
-  if (crlf >= 0) {
-    return '\r\n';
-  }
-  const lf = source.indexOf('\n');
-  if (lf >= 0) {
-    return '\n';
-  }
-  const cr = source.indexOf('\r');
-  return cr >= 0 ? '\r' : undefined;
-}
-
-function trimTrailingLineBreaks(source: string): string {
-  let end = source.length;
-  while (end > 0) {
-    const char = source.charCodeAt(end - 1);
-    if (char !== 10 && char !== 13) {
-      break;
-    }
-    end -= 1;
-  }
-
-  return end === source.length ? source : source.slice(0, end);
 }
 
 function isExecutableRoutineDiff(
