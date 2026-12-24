@@ -33,9 +33,14 @@ import {
   type MutationFailureProjection,
   type NonCommittedMutationReceipt,
 } from '../../services/configurationSession/mutationReceiptError';
-import { isPathInside, isSamePath } from '../../services/configurationSession/pathBoundary';
+import { isSamePath } from '../../services/configurationSession/pathBoundary';
 import { exportMergeBackupArtifacts, MergeBackupArtifactExportError } from './mergeBackupArtifacts';
-import { buildMergeMutationPlan, type PreparedMergeAction } from './mergeMutationPlan';
+import {
+  buildMergeMutationPlan,
+  findOverlappingMergeActionOperations,
+  normalizeMergeComparePath,
+  type PreparedMergeAction,
+} from './mergeMutationPlan';
 import { captureMergePath, mergeSnapshotHash, type MergePathSnapshot, type MergeSnapshotDirectory } from './mergeSnapshot';
 import {
   ensureSourceInsideRoot,
@@ -45,13 +50,13 @@ import {
   resolveMergePathBoundary,
   verifyCapturedFileWriteWitnesses,
 } from './capturedFileWrite';
-import { applyXmlPatch as applyDomXmlPatch } from '../xml/xmlPatch';
 import { applySelectedXmlPatches } from './semanticXmlMerge';
 import {
   materializeTrustedPreflight,
   materializeExecutableMergePreview,
   MISSING_TARGET_HASH,
   type BackupPlan,
+  type BackupPlanItem,
   type MergeOperation,
   type MergePreview,
   type PreflightResult,
@@ -280,6 +285,10 @@ export async function executeBslMergePreview(
     return result;
   }
 
+  const backupItemsByOperationId = new Map(
+    trustedPreflight.backupPlan.items.map((item) => [item.operationId, item])
+  );
+  const xmlTargetCache = new Map<string, CachedXmlTarget>();
   for (const operation of trustedOperations) {
     const sourceRootUri = sourceRootUriFor(input.session, operation.sourceId, operation.snapshotId);
     const resolved = await resolveOperation(
@@ -287,7 +296,9 @@ export async function executeBslMergePreview(
       trustedPreflight.backupPlan,
       canonicalRootUri,
       capturedCanonicalRoot,
-      sourceRootUri
+      sourceRootUri,
+      backupItemsByOperationId,
+      xmlTargetCache,
     );
     if ('failure' in resolved) {
       result.failed.push(resolved.failure);
@@ -312,7 +323,9 @@ export async function executeBslMergePreview(
     actions.push(action.action);
   }
 
-  const overlapFailures = validateTargetOverlaps(actions);
+  const overlapFailures = findOverlappingMergeActionOperations(actions).map((operation) =>
+    failure(operation, 'MERGE_OVERLAPPING_TARGETS', 'Merge preview contains overlapping target paths.')
+  );
   if (overlapFailures.length > 0) {
     result.failed.push(...overlapFailures);
     return result;
@@ -392,9 +405,11 @@ export async function executeBslMergePreview(
       );
       const actionsWithBackups = actions.map((action) => ({
         ...action,
-        backupPaths: action.operations
-          .map((operation) => backupPathsByOperationId.get(operation.operationId))
-          .filter((backupPath): backupPath is string => backupPath !== undefined),
+        backupPaths: [...new Set(
+          action.operations
+            .map((operation) => backupPathsByOperationId.get(operation.operationId))
+            .filter((backupPath): backupPath is string => backupPath !== undefined)
+        )],
       }));
       return buildMergeMutationPlan(capturedCanonicalRoot, actionsWithBackups, witnessCheck.targetAssertions);
     },
@@ -409,7 +424,7 @@ export async function executeBslMergePreview(
   );
 
   result.receipt = receipt;
-  result.backupPaths = exportedBackups.map((artifact) => artifact.backupPath);
+  result.backupPaths = [...new Set(exportedBackups.map((artifact) => artifact.backupPath))];
   if (receipt.status !== 'committed') {
     const projectedFailure = projectMutationFailure(
       new MutationReceiptError(receipt as NonCommittedMutationReceipt)
@@ -439,7 +454,7 @@ export async function executeBslMergePreview(
   }
 
   result.applied = [...(receipt.result?.applied ?? [])];
-  result.backupPaths = [...(receipt.result?.backupPaths ?? result.backupPaths)];
+  result.backupPaths = [...new Set(receipt.result?.backupPaths ?? result.backupPaths)];
   try {
     input.session.markPreviewExecuted(input.preflight.approvedPreviewId);
   } catch (error) {
@@ -559,28 +574,10 @@ async function prepareMutationAction(
   };
 }
 
-function validateTargetOverlaps(actions: readonly PreparedMergeAction[]): MergeExecutionOperationResult[] {
-  const failures: MergeExecutionOperationResult[] = [];
-  for (let leftIndex = 0; leftIndex < actions.length; leftIndex += 1) {
-    const left = actions[leftIndex]!;
-    for (let rightIndex = leftIndex + 1; rightIndex < actions.length; rightIndex += 1) {
-      const right = actions[rightIndex]!;
-      if (
-        isSamePath(left.targetPath, right.targetPath) ||
-        isPathInside(left.targetPath, right.targetPath) ||
-        isPathInside(right.targetPath, left.targetPath)
-      ) {
-        for (const operation of [...left.operations, ...right.operations]) {
-          failures.push(failure(
-            operation,
-            'MERGE_OVERLAPPING_TARGETS',
-            'Merge preview contains overlapping target paths.'
-          ));
-        }
-      }
-    }
-  }
-  return failures;
+interface CachedXmlTarget {
+  readonly before: MergePathSnapshot;
+  readonly currentSource: string;
+  readonly currentHash: string;
 }
 
 async function resolveOperation(
@@ -588,7 +585,9 @@ async function resolveOperation(
   backupPlan: BackupPlan,
   rootUri: string,
   canonicalRootPath: string,
-  sourceRootUri: string | undefined
+  sourceRootUri: string | undefined,
+  backupItemsByOperationId: ReadonlyMap<string, BackupPlanItem>,
+  xmlTargetCache: Map<string, CachedXmlTarget>,
 ): Promise<{ resolved: ResolvedOperation } | { failure: MergeExecutionOperationResult }> {
   let canonicalTargetPath: string | undefined;
   if (operation.targetUri) {
@@ -603,13 +602,13 @@ async function resolveOperation(
     canonicalTargetPath = targetBoundary.canonicalTarget;
   }
   if (operation.kind === 'bslLogicalRoutineMerge') {
-    return resolveLogicalOperation(operation, backupPlan, rootUri, canonicalTargetPath);
+    return resolveLogicalOperation(operation, backupPlan, rootUri, canonicalTargetPath, backupItemsByOperationId);
   }
   if (operation.kind === 'bslRoutineInsert' || operation.kind === 'bslRoutineDelete') {
-    return resolveBslRoutineOperation(operation, backupPlan, rootUri, canonicalTargetPath);
+    return resolveBslRoutineOperation(operation, backupPlan, rootUri, canonicalTargetPath, backupItemsByOperationId);
   }
   if (operation.kind === 'xmlNodeReplace' || operation.kind === 'xmlNodeInsert' || operation.kind === 'xmlNodeDelete' || operation.kind === 'xmlNodeMove') {
-    return resolveXmlOperation(operation, backupPlan, rootUri, canonicalTargetPath);
+    return resolveXmlOperation(operation, backupPlan, rootUri, canonicalTargetPath, backupItemsByOperationId, xmlTargetCache);
   }
   if (operation.kind === 'fileCopy') {
     return resolveFileCopyOperation(operation, backupPlan, rootUri, sourceRootUri, canonicalTargetPath);
@@ -641,6 +640,7 @@ async function resolveLogicalOperation(
   backupPlan: BackupPlan,
   rootUri: string,
   canonicalTargetPath?: string,
+  backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
 ): Promise<{ resolved: ResolvedTextWriteOperation } | { failure: MergeExecutionOperationResult }> {
   if (!operation.targetUri || !operation.expectedOldHash || !operation.logicalRoutine) {
     return {
@@ -652,13 +652,8 @@ async function resolveLogicalOperation(
     };
   }
 
-  const backup = backupPlan.items.find((item) => item.operationId === operation.operationId);
-  const backupPath = backup ? uriToPath(backup.backupUri) : undefined;
-  if (
-    !backupPath ||
-    backup?.targetUri !== operation.targetUri ||
-    backup.expectedOldHash !== operation.expectedOldHash
-  ) {
+  const backup = backupItemFor(operation, backupPlan, backupItemsByOperationId);
+  if (!backup) {
     return {
       failure: failure(
         operation,
@@ -667,6 +662,7 @@ async function resolveLogicalOperation(
       ),
     };
   }
+  const backupPath = backup.backupPath;
 
   const targetPath = canonicalTargetPath ?? uriToPath(operation.targetUri);
   if (!targetPath) {
@@ -756,6 +752,8 @@ async function resolveXmlOperation(
   backupPlan: BackupPlan,
   rootUri: string,
   canonicalTargetPath?: string,
+  backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
+  xmlTargetCache?: Map<string, CachedXmlTarget>,
 ): Promise<{ resolved: ResolvedTextWriteOperation } | { failure: MergeExecutionOperationResult }> {
   if (!operation.targetUri || !operation.expectedOldHash || !operation.newHash || !operation.xmlPatch) {
     return {
@@ -763,7 +761,7 @@ async function resolveXmlOperation(
     };
   }
 
-  const backup = backupItemFor(operation, backupPlan);
+  const backup = backupItemFor(operation, backupPlan, backupItemsByOperationId);
   if (!backup) {
     return {
       failure: failure(operation, 'MERGE_BACKUP_PLAN_INCOMPLETE', 'Backup plan is missing for operation.'),
@@ -777,34 +775,27 @@ async function resolveXmlOperation(
     };
   }
 
-  let before: MergePathSnapshot;
-  try {
-    before = await captureMergePath(targetPath);
-  } catch (error) {
-    return {
-      failure: failure(operation, 'MERGE_TARGET_READ_FAILED', `Failed to read target file: ${errorMessage(error)}`),
-    };
+  const cacheKey = normalizeMergeComparePath(targetPath);
+  let cached = xmlTargetCache?.get(cacheKey);
+  if (!cached) {
+    let before: MergePathSnapshot;
+    try {
+      before = await captureMergePath(targetPath);
+    } catch (error) {
+      return {
+        failure: failure(operation, 'MERGE_TARGET_READ_FAILED', `Failed to read target file: ${errorMessage(error)}`),
+      };
+    }
+    if (before.state === 'missing' || before.type !== 'file' || before.contentBase64 === undefined) {
+      return { failure: failure(operation, 'MERGE_TARGET_READ_FAILED', 'Target XML file is unavailable for merge materialization.') };
+    }
+    const currentSource = Buffer.from(before.contentBase64, 'base64').toString('utf8');
+    cached = { before, currentSource, currentHash: hashText(currentSource) };
+    xmlTargetCache?.set(cacheKey, cached);
   }
-  if (before.state === 'missing' || before.type !== 'file' || before.contentBase64 === undefined) {
-    return { failure: failure(operation, 'MERGE_TARGET_READ_FAILED', 'Target XML file is unavailable for merge materialization.') };
-  }
-  const currentSource = Buffer.from(before.contentBase64, 'base64').toString('utf8');
-  if (hashText(currentSource) !== operation.expectedOldHash) {
+  if (cached.currentHash !== operation.expectedOldHash) {
     return {
       failure: failure(operation, 'MERGE_STALE_TARGET_HASH', 'Target XML file hash changed before execution.'),
-    };
-  }
-
-  let nextSource: string;
-  try {
-    nextSource = applyDomXmlPatch(currentSource, operation.xmlPatch);
-  } catch (error) {
-    return {
-      failure: failure(
-        operation,
-        'MERGE_XML_PATCH_FAILED',
-        `XML patch target cannot be resolved: ${errorMessage(error)}`
-      ),
     };
   }
 
@@ -815,9 +806,9 @@ async function resolveXmlOperation(
       targetPath,
       backupPath: backup.backupPath,
       rootUri,
-      currentSource,
-      nextSource,
-      before,
+      currentSource: cached.currentSource,
+      nextSource: cached.currentSource,
+      before: cached.before,
     },
   };
 }
@@ -827,6 +818,7 @@ async function resolveBslRoutineOperation(
   backupPlan: BackupPlan,
   rootUri: string,
   canonicalTargetPath?: string,
+  backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
 ): Promise<{ resolved: ResolvedTextWriteOperation } | { failure: MergeExecutionOperationResult }> {
   const payload = operation.bslRoutine;
   if (!operation.targetUri || !operation.expectedOldHash || !operation.newHash || !payload) {
@@ -849,7 +841,7 @@ async function resolveBslRoutineOperation(
     };
   }
 
-  const backup = backupItemFor(operation, backupPlan);
+  const backup = backupItemFor(operation, backupPlan, backupItemsByOperationId);
   if (!backup) {
     return {
       failure: failure(operation, 'MERGE_BACKUP_PLAN_INCOMPLETE', 'Backup plan is missing for operation.'),
@@ -1077,33 +1069,23 @@ async function resolveFolderOperation(
 function buildExecutionUnits(
   resolvedOperations: readonly ResolvedOperation[]
 ): ResolvedExecutionUnit[] {
-  const units: ResolvedExecutionUnit[] = [];
-  const groupedIndexes = new Set<number>();
-
-  for (let index = 0; index < resolvedOperations.length; index += 1) {
-    if (groupedIndexes.has(index)) {
-      continue;
-    }
-
-    const resolved = resolvedOperations[index]!;
+  const units: Array<ResolvedExecutionUnit | ResolvedTextWriteOperation[]> = [];
+  const xmlGroupsByPath = new Map<string, ResolvedTextWriteOperation[]>();
+  for (const resolved of resolvedOperations) {
     if (!isXmlTextWrite(resolved)) {
       units.push(resolved);
       continue;
     }
-
-    const group = [resolved];
-    for (let nextIndex = index + 1; nextIndex < resolvedOperations.length; nextIndex += 1) {
-      const next = resolvedOperations[nextIndex]!;
-      if (isXmlTextWrite(next) && isSamePath(next.targetPath, resolved.targetPath)) {
-        group.push(next);
-        groupedIndexes.add(nextIndex);
-      }
+    const key = normalizeMergeComparePath(resolved.targetPath);
+    let group = xmlGroupsByPath.get(key);
+    if (!group) {
+      group = [];
+      xmlGroupsByPath.set(key, group);
+      units.push(group);
     }
-
-    units.push(buildXmlTextWriteGroup(group));
+    group.push(resolved);
   }
-
-  return units;
+  return units.map((unit) => (Array.isArray(unit) ? buildXmlTextWriteGroup(unit) : unit));
 }
 
 function buildXmlTextWriteGroup(
@@ -1190,17 +1172,18 @@ function validateExecutableOperations(
       )
     );
   }
-  const bslTextWriteGroups: MergeOperation[][] = [];
+  const bslTextWriteGroups = new Map<string, MergeOperation[]>();
   for (const operation of operations.filter(isBslTextWriteOperation)) {
     const targetPath = operation.targetUri ? uriToPath(operation.targetUri) ?? operation.targetUri : undefined;
-    const group = bslTextWriteGroups.find((existing) => {
-      const existingPath = existing[0]?.targetUri;
-      return targetPath !== undefined && existingPath !== undefined
-        && isSamePath(uriToPath(existingPath) ?? existingPath, targetPath);
-    });
-    (group ?? bslTextWriteGroups[bslTextWriteGroups.push([]) - 1]!).push(operation);
+    const key = targetPath !== undefined ? normalizeMergeComparePath(targetPath) : operation.operationId;
+    let group = bslTextWriteGroups.get(key);
+    if (!group) {
+      group = [];
+      bslTextWriteGroups.set(key, group);
+    }
+    group.push(operation);
   }
-  for (const targetOperations of bslTextWriteGroups) {
+  for (const targetOperations of bslTextWriteGroups.values()) {
     if (
       targetOperations.length > 1 &&
       targetOperations.some((operation) => operation.kind !== 'bslLogicalRoutineMerge')
@@ -1221,12 +1204,15 @@ function validateExecutableOperations(
 }
 
 function uniqueOperationTargets(operations: readonly MergeOperation[]): string[] {
+  const seen = new Set<string>();
   const targets: string[] = [];
   for (const operation of operations) {
     const target = operation.targetUri
       ? uriToPath(operation.targetUri) ?? operation.targetUri
       : operation.operationId;
-    if (!targets.some((existing) => isSamePath(existing, target))) {
+    const key = normalizeMergeComparePath(target);
+    if (!seen.has(key)) {
+      seen.add(key);
       targets.push(target);
     }
   }
@@ -1260,9 +1246,12 @@ function isBslTextWriteOperation(operation: MergeOperation): boolean {
 
 function backupItemFor(
   operation: MergeOperation,
-  backupPlan: BackupPlan
+  backupPlan: BackupPlan,
+  backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
 ): { backupPath: string } | undefined {
-  const backup = backupPlan.items.find((item) => item.operationId === operation.operationId);
+  const backup = backupItemsByOperationId
+    ? backupItemsByOperationId.get(operation.operationId)
+    : backupPlan.items.find((item) => item.operationId === operation.operationId);
   const backupPath = backup ? uriToPath(backup.backupUri) : undefined;
   if (
     !backup ||

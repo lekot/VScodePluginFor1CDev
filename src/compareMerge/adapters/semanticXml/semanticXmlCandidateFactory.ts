@@ -1,5 +1,10 @@
 import type { ExecutableCandidateFactory, XmlPatchPayload } from '../mergeAdapter';
 import type { MergeCandidate } from '../../merge/mergePreview';
+import {
+  getPreviewMaterializationCache,
+  hashXmlPatchDescriptor,
+  normalizeScopePathKey,
+} from '../../merge/previewMaterializationScope';
 import { applyXmlPatch, hashXmlText } from '../../xml/xmlPatch';
 
 export interface DetachedXmlCandidateFactoryInput {
@@ -36,10 +41,31 @@ export function createDetachedXmlCandidateFactory(
   const retainedSnapshot = readTargetSnapshot ? undefined : input.leftSnapshot;
 
   return async () => {
+    const scopeCache = getPreviewMaterializationCache();
     let leftXml: string;
     if (readTargetSnapshot) {
+      let actualHash: string;
       try {
-        leftXml = await readTargetSnapshot();
+        if (scopeCache) {
+          const cacheKey = normalizeScopePathKey(targetFilePath);
+          let pending = scopeCache.xmlSnapshots.get(cacheKey);
+          if (!pending) {
+            pending = readTargetSnapshot().then(
+              (text) => ({ text, hash: hashXmlText(text) }),
+              (error) => {
+                scopeCache.xmlSnapshots.delete(cacheKey);
+                throw error;
+              },
+            );
+            scopeCache.xmlSnapshots.set(cacheKey, pending);
+          }
+          const loaded = await pending;
+          leftXml = loaded.text;
+          actualHash = loaded.hash;
+        } else {
+          leftXml = await readTargetSnapshot();
+          actualHash = hashXmlText(leftXml);
+        }
       } catch (error) {
         return {
           ok: false,
@@ -55,7 +81,7 @@ export function createDetachedXmlCandidateFactory(
           }],
         };
       }
-      if (hashXmlText(leftXml) !== patch.expectedOldHash) {
+      if (actualHash !== patch.expectedOldHash) {
         return {
           ok: false,
           diagnostics: [{
@@ -74,9 +100,12 @@ export function createDetachedXmlCandidateFactory(
       leftXml = retainedSnapshot ?? '';
     }
 
+    const newHash = scopeCache && patch.semanticKind !== undefined
+      ? hashXmlPatchDescriptor(patch)
+      : hashXmlText(applyXmlPatch(leftXml, patch));
     const xmlPatch: XmlPatchPayload = {
       ...patch,
-      newHash: hashXmlText(applyXmlPatch(leftXml, patch)),
+      newHash,
     };
     const candidate: MergeCandidate & { xmlPatch: XmlPatchPayload } = {
       kind: candidateKind,

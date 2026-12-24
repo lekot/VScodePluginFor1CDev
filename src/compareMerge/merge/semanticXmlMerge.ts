@@ -97,35 +97,58 @@ export function applySelectedXmlPatches(
 export function findXmlPatchConflict(
   patches: readonly XmlPatchPayload[],
 ): { ok: false; code: string; message: string } | undefined {
-  for (let index = 0; index < patches.length; index += 1) {
-    const current = patches[index]!;
-    for (let otherIndex = index + 1; otherIndex < patches.length; otherIndex += 1) {
-      const other = patches[otherIndex]!;
-      if (current.target.filePath !== other.target.filePath) {
-        continue;
-      }
-      if (current.target.pointer === other.target.pointer) {
+  const byFile = new Map<string, XmlPatchPayload[]>();
+  for (const patch of patches) {
+    const group = byFile.get(patch.target.filePath);
+    if (group) {
+      group.push(patch);
+    } else {
+      byFile.set(patch.target.filePath, [patch]);
+    }
+  }
+
+  for (const group of byFile.values()) {
+    if (group.length < 2) {
+      continue;
+    }
+    const sorted = group
+      .map((patch) => ({ patch, sortKey: pointerSortKey(patch.target.pointer) }))
+      .sort((left, right) => (left.sortKey < right.sortKey ? -1 : left.sortKey > right.sortKey ? 1 : 0));
+
+    const ancestors: XmlPatchPayload[] = [];
+    for (let index = 0; index < sorted.length; index += 1) {
+      const current = sorted[index]!.patch;
+      if (index > 0 && sorted[index - 1]!.patch.target.pointer === current.target.pointer) {
         return {
           ok: false,
           code: 'MERGE_XML_DUPLICATE_PATCH_TARGET',
           message: 'Для одного XML-узла выбрано несколько изменений. Оставьте одно действие для этого узла.',
         };
       }
-      if (isXmlPointerAncestor(current.target.pointer, other.target.pointer) ||
-          isXmlPointerAncestor(other.target.pointer, current.target.pointer)) {
-        if (isMoveWithDescendantScalarEdit(current, other) || isMoveWithDescendantScalarEdit(other, current)) {
-          continue;
-        }
-        return {
-          ok: false,
-          code: 'MERGE_XML_OVERLAPPING_PATCH_TARGETS',
-          message: 'Выбраны одновременно родительский XML-узел и вложенное изменение. Выберите только одно из них.',
-        };
+      while (
+        ancestors.length > 0 &&
+        !isXmlPointerAncestor(ancestors[ancestors.length - 1]!.target.pointer, current.target.pointer)
+      ) {
+        ancestors.pop();
       }
+      for (const ancestor of ancestors) {
+        if (!isMoveWithDescendantScalarEdit(ancestor, current)) {
+          return {
+            ok: false,
+            code: 'MERGE_XML_OVERLAPPING_PATCH_TARGETS',
+            message: 'Выбраны одновременно родительский XML-узел и вложенное изменение. Выберите только одно из них.',
+          };
+        }
+      }
+      ancestors.push(current);
     }
   }
 
   return undefined;
+}
+
+function pointerSortKey(pointer: string): string {
+  return pointer.replace(/\//gu, '\0');
 }
 
 function isMoveWithDescendantScalarEdit(

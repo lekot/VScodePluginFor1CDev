@@ -1,5 +1,3 @@
-import * as path from 'path';
-import { pathToFileURL } from 'url';
 import type { ConfigurationMutationEngine } from '../services/configurationSession/ConfigurationMutationEngine';
 import type { ConfigurationId } from '../services/configurationSession/types';
 
@@ -23,11 +21,9 @@ import {
 import {
   createMergePreview,
   validateMergePreflight,
-  type BackupPlan,
   type MergeCandidate,
   type MergePreview,
   type PreflightResult,
-  type RollbackPlan,
 } from './merge/mergePlanner';
 import {
   executeBslMergePreview,
@@ -35,15 +31,16 @@ import {
   type MergeExecutorInput,
 } from './merge/mergeExecutor';
 import { validateSemanticXmlCandidates } from './merge/semanticXmlPreviewValidation';
+import { runWithPreviewMaterializationCache } from './merge/previewMaterializationScope';
 import { isConfigurationCompareCancelled } from './compareCancellation';
 import {
+  buildBackupAndRollbackPlans,
+  buildNodeIndex,
   currentSnapshotIds,
   currentTargetHashes,
-  findNode,
   isDefined,
   previewHasDestructiveOperations,
   previewOperationIsDestructive,
-  randomBackupBasename,
   safeRelativePreviewPath,
 } from './configurationCompareWorkspaceHelpers';
 import {
@@ -247,6 +244,7 @@ export class ConfigurationCompareWorkspace {
   private candidateFactories: Map<string, ExecutableCandidateFactory>;
   private materializeSelection?: WorkspaceSelectionMaterializer;
   private mergeableNodeIds: string[] = [];
+  private nodesById = new Map<string, CompareTreeNode>();
   private comparisonInfo?: ConfigurationCompareInfo;
   private bslModuleComparisons: ReadonlyMap<string, BslModuleComparisonReference> = new Map();
   private customPairs: CustomMetadataPair[] = [];
@@ -359,7 +357,7 @@ export class ConfigurationCompareWorkspace {
       leftRootPath: this.leftRootPath,
       rightRootPath: this.rightRootPath,
       isCurrent: () => {
-        const currentModule = findNode(this.projection.root, nodeId);
+        const currentModule = this.nodesById.get(nodeId);
         return !this.unavailableDiagnostic() &&
           this.session === session &&
           this.projection === projection &&
@@ -453,48 +451,55 @@ export class ConfigurationCompareWorkspace {
 
     const session = this.session;
     const materializationRevision = ++this.selectionRevision;
-    let candidates: MergeCandidate[];
-    if (this.materializeSelection) {
-      const result = await this.materializeSelection(nodeIds);
-      const stale = this.materializationContextDiagnostic(session, materializationRevision);
-      if (stale) {
-        return { ok: false, diagnostics: [stale] };
+    const prepared = await runWithPreviewMaterializationCache(async () => {
+      let candidates: MergeCandidate[];
+      if (this.materializeSelection) {
+        const result = await this.materializeSelection(nodeIds);
+        const stale = this.materializationContextDiagnostic(session, materializationRevision);
+        if (stale) {
+          return { ok: false as const, diagnostics: [stale] };
+        }
+        if (!result.ok) {
+          return { ok: false as const, diagnostics: result.diagnostics.map(redactConfigurationCompareDiagnostic) };
+        }
+        candidates = [...result.candidates];
+        if (candidates.length === 0) {
+          return {
+            ok: false as const,
+            diagnostics: [
+              diagnostic(
+                'CONFIG_COMPARE_EMPTY_SELECTION',
+                'Для выбранных объектов не создано операций preview.'
+              ),
+            ],
+          };
+        }
+      } else {
+        const materialized = await this.materializeLegacyCandidates(nodeIds);
+        const stale = this.materializationContextDiagnostic(session, materializationRevision);
+        if (stale) {
+          return { ok: false as const, diagnostics: [stale] };
+        }
+        if (!materialized.ok) {
+          return { ok: false as const, diagnostics: materialized.diagnostics };
+        }
+        candidates = materialized.candidates;
       }
-      if (!result.ok) {
-        return { ok: false, diagnostics: result.diagnostics.map(redactConfigurationCompareDiagnostic) };
-      }
-      candidates = [...result.candidates];
-      if (candidates.length === 0) {
-        return {
-          ok: false,
-          diagnostics: [
-            diagnostic(
-              'CONFIG_COMPARE_EMPTY_SELECTION',
-              'Для выбранных объектов не создано операций preview.'
-            ),
-          ],
-        };
-      }
-    } else {
-      const materialized = await this.materializeLegacyCandidates(nodeIds);
-      const stale = this.materializationContextDiagnostic(session, materializationRevision);
-      if (stale) {
-        return { ok: false, diagnostics: [stale] };
-      }
-      if (!materialized.ok) {
-        return { ok: false, diagnostics: materialized.diagnostics };
-      }
-      candidates = materialized.candidates;
-    }
 
-    const semanticDiagnostics = await validateSemanticXmlCandidates(candidates, this.leftRootPath);
-    const stale = this.materializationContextDiagnostic(session, materializationRevision);
-    if (stale) {
-      return { ok: false, diagnostics: [stale] };
+      const semanticDiagnostics = await validateSemanticXmlCandidates(candidates, this.leftRootPath);
+      const stale = this.materializationContextDiagnostic(session, materializationRevision);
+      if (stale) {
+        return { ok: false as const, diagnostics: [stale] };
+      }
+      if (semanticDiagnostics.length > 0) {
+        return { ok: false as const, diagnostics: semanticDiagnostics.map(redactConfigurationCompareDiagnostic) };
+      }
+      return { ok: true as const, candidates };
+    });
+    if (!prepared.ok) {
+      return prepared;
     }
-    if (semanticDiagnostics.length > 0) {
-      return { ok: false, diagnostics: semanticDiagnostics.map(redactConfigurationCompareDiagnostic) };
-    }
+    const candidates = prepared.candidates;
 
     const previewId = this.nextPreviewId();
     const validation = this.createPreview({
@@ -805,50 +810,20 @@ export class ConfigurationCompareWorkspace {
   }
 
   private buildPreflight(preview: MergePreview): PreflightResult {
-    const backupPlan = this.createBackupPlan(preview);
+    const { backupPlan, rollbackPlan } = buildBackupAndRollbackPlans(preview, this.backupRootPath);
     return this.validatePreflight({
       session: this.session,
       previewId: preview.previewId,
       approvedPreviewId: preview.previewId,
       currentTargetHashes: currentTargetHashes(preview.operations),
       backupPlan,
-      rollbackPlan: this.createRollbackPlan(preview, backupPlan),
+      rollbackPlan,
     });
-  }
-
-  private createBackupPlan(preview: MergePreview): BackupPlan {
-    return {
-      previewId: preview.previewId,
-      strategy: 'copyBeforeWrite',
-      items: preview.operations
-        .filter((operation) => operation.targetUri && operation.expectedOldHash)
-        .map((operation) => ({
-          operationId: operation.operationId,
-          targetUri: operation.targetUri!,
-          backupUri: pathToFileURL(
-            path.join(this.backupRootPath, preview.previewId, randomBackupBasename())
-          ).toString(),
-          expectedOldHash: operation.expectedOldHash!,
-        })),
-    };
-  }
-
-  private createRollbackPlan(preview: MergePreview, backupPlan: BackupPlan): RollbackPlan {
-    return {
-      previewId: preview.previewId,
-      strategy: 'restoreBackups',
-      items: backupPlan.items.map((item) => ({
-        operationId: item.operationId,
-        targetUri: item.targetUri,
-        backupUri: item.backupUri,
-        restoreHash: item.expectedOldHash,
-      })),
-    };
   }
 
   private redactPreview(preview: MergePreview): WorkspacePreviewDto {
     const items = preview.operations.map((operation) => {
-      const node = findNode(this.projection.root, operation.nodeId);
+      const node = this.nodesById.get(operation.nodeId);
       const previewPath = safeRelativePreviewPath(operation.previewPath);
       return {
         nodeId: operation.nodeId,
@@ -887,6 +862,7 @@ export class ConfigurationCompareWorkspace {
     this.candidateFactories.clear();
     this.materializeSelection = undefined;
     this.mergeableNodeIds = [];
+    this.nodesById.clear();
     this.bslModuleComparisons = new Map();
   }
 
@@ -905,6 +881,7 @@ export class ConfigurationCompareWorkspace {
     this.mergeableNodeIds = state.materializeSelection
       ? [...new Set(state.mergeableNodeIds ?? [])]
       : [...this.candidateFactories.keys()];
+    this.nodesById = buildNodeIndex(state.projection.root);
     this.comparisonInfo = state.comparisonInfo;
     this.bslModuleComparisons = new Map(state.bslModuleComparisons ?? []);
     if (state.customPairs !== undefined) {

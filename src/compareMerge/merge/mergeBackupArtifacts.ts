@@ -32,35 +32,73 @@ export async function exportMergeBackupArtifacts(input: {
 }): Promise<readonly MergeBackupArtifact[]> {
   const leftRoot = await fs.realpath(input.leftRootPath);
   const rightRoot = await fs.realpath(input.rightRootPath);
-  const destinations: Array<{ operationId: string; backupPath: string; snapshot?: MergePathSnapshot }> = [];
+  const validatedUriCache = new Map<string, string>();
+  const uniqueDestinations = new Map<string, {
+    targetUri: string;
+    expectedOldHash: string;
+    backupPath: string;
+    snapshot?: MergePathSnapshot;
+    operationIds: string[];
+  }>();
 
   for (const item of input.backupPlan.items) {
     const backupPath = filePathFromUri(item.backupUri);
-    const canonicalDestination = await validateBackupDestination(
-      backupPath,
-      [leftRoot, rightRoot],
-    );
-    const previous = destinations.find((entry) =>
-      isSamePath(entry.backupPath, canonicalDestination)
-      || isPathInside(entry.backupPath, canonicalDestination)
-      || isPathInside(canonicalDestination, entry.backupPath)
-    );
-    if (previous) {
-      throw new Error(`Backup artifact destinations must be unique: ${backupPath}`);
+    let canonicalDestination = validatedUriCache.get(item.backupUri);
+    if (canonicalDestination === undefined) {
+      canonicalDestination = await validateBackupDestination(backupPath, [leftRoot, rightRoot]);
+      validatedUriCache.set(item.backupUri, canonicalDestination);
     }
-    const snapshot = input.snapshotsByOperationId.get(item.operationId);
-    destinations.push({ operationId: item.operationId, backupPath: canonicalDestination, snapshot });
+    const destinationKey = normalizeBackupComparePath(canonicalDestination);
+    const existing = uniqueDestinations.get(destinationKey);
+    if (existing) {
+      if (existing.targetUri !== item.targetUri || existing.expectedOldHash !== item.expectedOldHash) {
+        throw new Error(`Backup artifact destinations must be unique: ${backupPath}`);
+      }
+      existing.operationIds.push(item.operationId);
+      if (!existing.snapshot) {
+        existing.snapshot = input.snapshotsByOperationId.get(item.operationId);
+      }
+      continue;
+    }
+    uniqueDestinations.set(destinationKey, {
+      targetUri: item.targetUri,
+      expectedOldHash: item.expectedOldHash,
+      backupPath: canonicalDestination,
+      snapshot: input.snapshotsByOperationId.get(item.operationId),
+      operationIds: [item.operationId],
+    });
+  }
+
+  const sortedDestinations = [...uniqueDestinations.values()]
+    .map((entry) => ({ entry, sortKey: normalizeBackupSortKey(entry.backupPath) }))
+    .sort((left, right) => (left.sortKey < right.sortKey ? -1 : left.sortKey > right.sortKey ? 1 : 0));
+  const ancestorStack: string[] = [];
+  for (const { entry } of sortedDestinations) {
+    while (ancestorStack.length > 0 && !isPathInside(ancestorStack[ancestorStack.length - 1]!, entry.backupPath)) {
+      ancestorStack.pop();
+    }
+    if (ancestorStack.length > 0) {
+      throw new Error(`Backup artifact destinations must be unique: ${entry.backupPath}`);
+    }
+    ancestorStack.push(entry.backupPath);
   }
 
   const createdArtifacts: MergeBackupArtifact[] = [];
-  for (const destination of destinations) {
+  const ensuredParents = new Set<string>();
+  for (const destination of uniqueDestinations.values()) {
     if (!destination.snapshot || destination.snapshot.state === 'missing') {
       continue;
     }
     try {
-      await createSafeParentDirectories(destination.backupPath, [leftRoot, rightRoot]);
+      const parentKey = normalizeBackupComparePath(path.dirname(destination.backupPath));
+      if (!ensuredParents.has(parentKey)) {
+        await createSafeParentDirectories(destination.backupPath, [leftRoot, rightRoot]);
+        ensuredParents.add(parentKey);
+      }
       await exportSnapshot(destination.snapshot, destination.backupPath, [leftRoot, rightRoot]);
-      createdArtifacts.push({ operationId: destination.operationId, backupPath: destination.backupPath });
+      for (const operationId of destination.operationIds) {
+        createdArtifacts.push({ operationId, backupPath: destination.backupPath });
+      }
     } catch (error) {
       throw new MergeBackupArtifactExportError(
         error instanceof Error ? error.message : String(error),
@@ -71,6 +109,15 @@ export async function exportMergeBackupArtifacts(input: {
   }
 
   return createdArtifacts;
+}
+
+function normalizeBackupComparePath(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function normalizeBackupSortKey(targetPath: string): string {
+  return normalizeBackupComparePath(targetPath).split(path.sep).join('\0');
 }
 
 async function validateBackupDestination(

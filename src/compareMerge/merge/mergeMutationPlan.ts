@@ -27,6 +27,38 @@ export interface MergeMutationPlanResult {
   readonly backupPaths: readonly string[];
 }
 
+export function normalizeMergeComparePath(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function findOverlappingMergeActionOperations(
+  actions: readonly PreparedMergeAction[],
+): MergeOperation[] {
+  if (actions.length < 2) {
+    return [];
+  }
+  const sorted = actions
+    .map((action) => ({ action, sortKey: normalizeMergeComparePath(action.targetPath).split(path.sep).join('\0') }))
+    .sort((left, right) => (left.sortKey < right.sortKey ? -1 : left.sortKey > right.sortKey ? 1 : 0));
+  const overlapping: MergeOperation[] = [];
+  const stack: PreparedMergeAction[] = [];
+  for (const { action: current } of sorted) {
+    while (
+      stack.length > 0 &&
+      !isSamePath(stack[stack.length - 1]!.targetPath, current.targetPath) &&
+      !isPathInside(stack[stack.length - 1]!.targetPath, current.targetPath)
+    ) {
+      stack.pop();
+    }
+    for (const previous of stack) {
+      overlapping.push(...previous.operations, ...current.operations);
+    }
+    stack.push(current);
+  }
+  return overlapping;
+}
+
 /** Converts already captured merge state into the one journaled mutation plan. */
 export function buildMergeMutationPlan(
   rootPath: string,

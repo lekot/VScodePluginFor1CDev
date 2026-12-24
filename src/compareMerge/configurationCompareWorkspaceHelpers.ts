@@ -1,9 +1,17 @@
 import { randomUUID } from 'crypto';
+import * as path from 'path';
+import { pathToFileURL } from 'url';
 
 import type { CompareTreeNode } from './compareTreeTypes';
 import type { CompareSession } from './domain/compareSession';
 import type { CompareSide } from './domain/compareContracts';
-import { MISSING_TARGET_HASH, type MergeCandidate, type MergePreview } from './merge/mergePlanner';
+import {
+  MISSING_TARGET_HASH,
+  type BackupPlan,
+  type MergeCandidate,
+  type MergePreview,
+  type RollbackPlan,
+} from './merge/mergePlanner';
 import { isCanonicalWitnessRelativePath } from './merge/capturedFileWrite';
 
 export function currentSnapshotIds(session: CompareSession): Readonly<Partial<Record<CompareSide, string>>> {
@@ -76,6 +84,64 @@ export function findNode(node: CompareTreeNode, id: string): CompareTreeNode | u
   }
 
   return undefined;
+}
+
+export function buildNodeIndex(root: CompareTreeNode): Map<string, CompareTreeNode> {
+  const index = new Map<string, CompareTreeNode>();
+  const stack: CompareTreeNode[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (!index.has(node.id)) {
+      index.set(node.id, node);
+    }
+    for (let i = node.children.length - 1; i >= 0; i -= 1) {
+      stack.push(node.children[i]!);
+    }
+  }
+  return index;
+}
+
+export function normalizeTargetBackupKey(targetUri: string, expectedOldHash: string): string {
+  const normalizedUri = process.platform === 'win32' ? targetUri.toLowerCase() : targetUri;
+  return `${normalizedUri}\0${expectedOldHash}`;
+}
+
+export function buildBackupAndRollbackPlans(
+  preview: MergePreview,
+  backupRootPath: string
+): { backupPlan: BackupPlan; rollbackPlan: RollbackPlan } {
+  const backupUriByTargetKey = new Map<string, string>();
+  const backupItems = preview.operations
+    .filter((operation) => operation.targetUri && operation.expectedOldHash)
+    .map((operation) => {
+      const targetKey = normalizeTargetBackupKey(operation.targetUri!, operation.expectedOldHash!);
+      let backupUri = backupUriByTargetKey.get(targetKey);
+      if (!backupUri) {
+        backupUri = pathToFileURL(
+          path.join(backupRootPath, preview.previewId, randomBackupBasename())
+        ).toString();
+        backupUriByTargetKey.set(targetKey, backupUri);
+      }
+      return {
+        operationId: operation.operationId,
+        targetUri: operation.targetUri!,
+        backupUri,
+        expectedOldHash: operation.expectedOldHash!,
+      };
+    });
+  return {
+    backupPlan: { previewId: preview.previewId, strategy: 'copyBeforeWrite', items: backupItems },
+    rollbackPlan: {
+      previewId: preview.previewId,
+      strategy: 'restoreBackups',
+      items: backupItems.map((item) => ({
+        operationId: item.operationId,
+        targetUri: item.targetUri,
+        backupUri: item.backupUri,
+        restoreHash: item.expectedOldHash,
+      })),
+    },
+  };
 }
 
 export function randomBackupBasename(): string {
