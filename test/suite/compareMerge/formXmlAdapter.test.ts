@@ -319,6 +319,38 @@ suite('Form XML merge adapter', () => {
     assert.deepStrictEqual(elementIds(findChild(findById(merged, '11'), 'ChildItems')), ['13', '12']);
     assert.match(applied.source, /Keep local title/u);
   });
+
+  test('marks rightOnly Button referencing a missing or non-executable Form.Command as readOnly', async () => {
+    const left = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20">' +
+      '<Attributes/><Commands><Command name="ExistingCmd" id="10"><Title><v8:item xmlns:v8="http://v8.1c.ru/8.1/data/core"><v8:lang>ru</v8:lang><v8:content>OK</v8:content></v8:item></Title></Command></Commands>' +
+      '<AutoCommandBar name="FormCommandBar" id="-1"><ChildItems/></AutoCommandBar><ChildItems/></Form>';
+    const right = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20">' +
+      '<Attributes/><Commands>' +
+      '<Command name="ExistingCmd" id="10"><Title><v8:item xmlns:v8="http://v8.1c.ru/8.1/data/core"><v8:lang>ru</v8:lang><v8:content>OK</v8:content></v8:item></Title></Command>' +
+      '<Command name="MissingCmd" id="11"><Action>MissingHandler</Action><UnsupportedSection><Nested/></UnsupportedSection></Command>' +
+      '</Commands>' +
+      '<AutoCommandBar name="FormCommandBar" id="-1"><ChildItems>' +
+      '<Button name="OrphanButton" id="4"><CommandName>Form.Command.MissingCmd</CommandName></Button>' +
+      '<Button name="AbsentButton" id="7"><CommandName>Form.Command.DoesNotExist</CommandName></Button>' +
+      '<Button name="ValidButton" id="5"><CommandName>Form.Command.ExistingCmd</CommandName></Button>' +
+      '<Button name="StdButton" id="6"><CommandName>Form.StandardCommand.Close</CommandName></Button>' +
+      '</ChildItems></AutoCommandBar><ChildItems/></Form>';
+    const result = await formXmlAdapter.compare(makeInput({ left, right }));
+    const all = collectNodes(result.nodes, () => true);
+    const orphan = all.find((n) => n.label === 'OrphanButton');
+    const absent = all.find((n) => n.label === 'AbsentButton');
+    const valid = all.find((n) => n.label === 'ValidButton');
+    const std = all.find((n) => n.label === 'StdButton');
+    assert.ok(orphan);
+    assert.strictEqual(orphan!.mergeable, false, 'OrphanButton referencing non-executable command must be readOnly');
+    assert.strictEqual(orphan!.mergeState?.state, 'readOnly');
+    assert.strictEqual(result.candidateFactories.has(orphan!.id), false);
+    assert.ok(absent);
+    assert.strictEqual(absent!.mergeable, false, 'AbsentButton referencing missing command must be readOnly');
+    assert.strictEqual(result.candidateFactories.has(absent!.id), false);
+    assert.strictEqual(valid?.mergeable, true, 'ValidButton referencing existing command must stay mergeable');
+    assert.strictEqual(std?.mergeable, true, 'StdButton referencing Form.StandardCommand must stay mergeable');
+  });
 });
 
 function formWithGroups(sourceItems: string, destinationGroup: string): string {

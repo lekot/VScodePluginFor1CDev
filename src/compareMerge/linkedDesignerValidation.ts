@@ -137,6 +137,8 @@ function addCopiedFinalForms(
       moduleId,
       xml: formXml.content.toString('utf8'),
       isNew: true,
+      intactSourcePackage: true,
+      registrationNodeId: recipe.registrationNodeId ?? recipe.packageId,
     });
     const module = recipe.members.find((member) => /\/Ext\/Form\/Module\.bsl$/iu.test(normalizePath(member.targetRelativePath)));
     if (module?.content) {modules.set(moduleId, module.content.toString('utf8'));}
@@ -172,7 +174,7 @@ function validateFormHandlers(
   finalBslOutputs: ReadonlyMap<string, string>,
   copiedFormModules: ReadonlyMap<string, string>,
 ): CompareMessage[] {
-  if (form.xml === undefined) {return [];}
+  if (form.xml === undefined || (form.isNew && form.intactSourcePackage)) {return [];}
   const handlers = readEventHandlers(form.xml);
   if (!handlers) {return [blocked(`Итоговый Form.xml ${form.qualifiedName} не удалось разобрать для проверки обработчиков.`, input.targetSourceId, changedBslNodeIds[0])];}
   const module = findModule(input, form.moduleId);
@@ -203,7 +205,7 @@ function validateSingleHandler(
   return wasAlreadyUnresolved ? [] : [blocked(
     `Итоговый Form ${form.qualifiedName} ссылается на обработчик ${handler}, которого нет в целевом BSL module.`,
     input.targetSourceId,
-    changedBslNodeIds[0] ?? findEventCandidateId(input, handler),
+    form.registrationNodeId ?? findEventCandidateId(input, handler) ?? changedBslNodeIds[0],
   )];
 }
 
@@ -447,4 +449,6 @@ interface FinalFormSnapshot {
   readonly xml?: string;
   readonly baselineXml?: string;
   readonly isNew: boolean;
+  readonly intactSourcePackage?: boolean;
+  readonly registrationNodeId?: string;
 }

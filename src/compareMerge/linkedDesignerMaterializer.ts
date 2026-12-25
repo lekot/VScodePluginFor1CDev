@@ -327,6 +327,39 @@ export async function materializeLinkedDesignerSelection(
       };
     }
   }
+  const addedMetadataReferences = rootMutations
+    .filter((mutation) => mutation.type === 'add')
+    .map((mutation) => `${mutation.rootTag}.${mutation.objectName}`);
+  if (addedMetadataReferences.length > 0) {
+    const augmentedRefsCache = new Map<readonly string[], readonly string[]>();
+    const rootTargetWitness: MergeFileWitness | undefined = input.rootConfiguration
+      ? { sourceId: input.targetSourceId, relativePath: 'Configuration.xml', expectedHash: input.rootConfiguration.targetHash, kind: 'file' }
+      : undefined;
+    for (let index = 0; index < selectedCandidates.length; index += 1) {
+      const candidate = selectedCandidates[index]!;
+      const baseRefs = candidate.xmlPatch?.semanticContext?.availableMetadataReferences;
+      if (!candidate.xmlPatch || !candidate.xmlPatch.semanticContext || baseRefs === undefined) {continue;}
+      let augmented = augmentedRefsCache.get(baseRefs);
+      if (!augmented) {
+        augmented = Object.freeze([...new Set([...baseRefs, ...addedMetadataReferences])]);
+        augmentedRefsCache.set(baseRefs, augmented);
+      }
+      const nextWitnesses = rootTargetWitness
+        ? uniqueWitnesses([...(candidate.sourceWitnesses ?? []), rootTargetWitness])
+        : candidate.sourceWitnesses;
+      selectedCandidates[index] = {
+        ...candidate,
+        ...(nextWitnesses ? { sourceWitnesses: nextWitnesses } : {}),
+        xmlPatch: {
+          ...candidate.xmlPatch,
+          semanticContext: {
+            ...candidate.xmlPatch.semanticContext,
+            availableMetadataReferences: augmented,
+          },
+        },
+      };
+    }
+  }
   const xmlResult = await composeXmlCandidates(input, selectedCandidates, deletionWitnessesByOwner);
   if ('diagnostics' in xmlResult) {return { ok: false, diagnostics: xmlResult.diagnostics};}
   const bslResult = await composeBslCandidates(input, selectedCandidates);

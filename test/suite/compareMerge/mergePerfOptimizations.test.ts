@@ -20,7 +20,7 @@ import {
   type MergeCandidate,
 } from '../../../src/compareMerge/merge/mergePlanner';
 import type { MergePathSnapshot } from '../../../src/compareMerge/merge/mergeSnapshot';
-import { findXmlPatchConflict } from '../../../src/compareMerge/merge/semanticXmlMerge';
+import { applySelectedXmlPatches, findXmlPatchConflict } from '../../../src/compareMerge/merge/semanticXmlMerge';
 import type { XmlPatchPayload } from '../../../src/compareMerge/xml/xmlPatch';
 import { hashXmlText } from '../../../src/compareMerge/xml/xmlPatch';
 import { hashText } from '../../../src/compareMerge/bsl/bslRoutineLogicalScanner';
@@ -228,6 +228,40 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
       const del = makePatch({ kind: 'deleteNode', pointer: '/Form[0]/ChildItems[0]/Group[0]/InputField[0]' });
       assert.strictEqual(findXmlPatchConflict([move, del])?.code, 'MERGE_XML_OVERLAPPING_PATCH_TARGETS');
       assert.strictEqual(findXmlPatchConflict([del, move])?.code, 'MERGE_XML_OVERLAPPING_PATCH_TARGETS');
+    });
+
+    test('allows moveNode with nested descendant insertNode in either order and applies both cleanly', () => {
+      const move = makePatch({ kind: 'moveNode', pointer: '/Form[0]/ChildItems[0]/PictureDecoration[id%3D13]' });
+      const ins = makePatch({ kind: 'insertNode', pointer: '/Form[0]/ChildItems[0]/PictureDecoration[id%3D13]/Title[0]' });
+      assert.strictEqual(findXmlPatchConflict([move, ins]), undefined);
+      assert.strictEqual(findXmlPatchConflict([ins, move]), undefined);
+
+      const source = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><ChildItems>' +
+        '<PictureDecoration name="Pic" id="13"/><Button name="Btn" id="14"/></ChildItems></Form>';
+      const expectedHash = hashXmlText(source);
+      const res = applySelectedXmlPatches(source, [
+        {
+          kind: 'moveNode',
+          target: { filePath: 'file:///left/Form.xml', pointer: '/Form[0]/ChildItems[0]/PictureDecoration[id%3D13]', displayPath: 'Pic' },
+          destinationParent: { filePath: 'file:///left/Form.xml', pointer: '/Form[0]/ChildItems[0]', displayPath: 'ChildItems' },
+          insertPosition: 'append',
+          expectedOldHash: expectedHash,
+          newHash: expectedHash,
+          semanticKind: 'formXml',
+        },
+        {
+          kind: 'insertNode',
+          target: { filePath: 'file:///left/Form.xml', pointer: '/Form[0]/ChildItems[0]/PictureDecoration[id%3D13]/Title[0]', displayPath: 'Title' },
+          replacementXml: '<Title>NewTitle</Title>',
+          expectedOldHash: expectedHash,
+          newHash: expectedHash,
+          semanticKind: 'formXml',
+        },
+      ]);
+      assert.strictEqual(res.ok, true, res.ok ? undefined : res.message);
+      if (res.ok) {
+        assert.match(res.source, /<Button[^>]*\/>.*<PictureDecoration[^>]*>.*<Title>NewTitle<\/Title>.*<\/PictureDecoration>/s);
+      }
     });
 
     test('allows same pointer in two different files', () => {

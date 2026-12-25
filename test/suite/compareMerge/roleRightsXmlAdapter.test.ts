@@ -209,6 +209,36 @@ suite('Role Rights XML adapter', () => {
     assert.strictEqual(foreignNode!.mergeable, false);
     assert.strictEqual(compared.candidateFactories.has(foreignNode!.id), false);
   });
+
+  test('marks rightOnly foreign Configuration.<SourceName> object read-only while keeping target Configuration.<TargetName> mergeable', async () => {
+    const left = '<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20">' +
+      '<setForNewObjects>false</setForNewObjects><setForAttributesByDefault>false</setForAttributesByDefault>' +
+      '<independentRightsOfChildObjects>false</independentRightsOfChildObjects>' +
+      '<object><name>Configuration.TargetConfig</name><right><name>Administration</name><value>false</value></right></object></Rights>';
+    const right = '<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20">' +
+      '<setForNewObjects>false</setForNewObjects><setForAttributesByDefault>false</setForAttributesByDefault>' +
+      '<independentRightsOfChildObjects>false</independentRightsOfChildObjects>' +
+      '<object><name>Configuration.TargetConfig</name><right><name>Administration</name><value>true</value></right></object>' +
+      '<object><name>Configuration.SourceConfig</name><right><name>Administration</name><value>true</value></right></object>' +
+      '<object><name>Catalog.Products</name><right><name>Read</name><value>true</value></right></object></Rights>';
+    const input = makeInput(left, right);
+    input.semanticValidationContext = {
+      configurationName: 'TargetConfig',
+      availableMetadataReferences: ['Catalog.Products'],
+    };
+    const compared = await roleRightsXmlAdapter.compare(input);
+    const all = collectNodes(compared.nodes);
+    const foreignConfig = all.find((n) => n.kind === 'roleRightsObject' && n.payloadRef?.toLowerCase().includes('configuration.sourceconfig'));
+    assert.ok(foreignConfig, 'foreign Configuration object must remain visible');
+    assert.strictEqual(foreignConfig!.mergeable, false);
+    assert.strictEqual(foreignConfig!.mergeState?.state, 'readOnly');
+    assert.strictEqual(compared.candidateFactories.has(foreignConfig!.id), false);
+
+    const targetRight = all.find((n) => n.kind === 'xmlProperty' && n.leftValue === 'false' && n.rightValue === 'true');
+    assert.ok(targetRight?.mergeable, 'target Configuration right must remain mergeable');
+    const catalogObj = all.find((n) => n.kind === 'roleRightsObject' && n.status === 'rightOnly' && n.payloadRef?.toLowerCase().includes('catalog.products'));
+    assert.ok(catalogObj?.mergeable, 'regular Catalog.Products rightOnly object must remain mergeable');
+  });
 });
 
 function rightsXml(values: { read: string; update: string; foreign: string; otherRead: string }, includeTargetOnly: boolean): string {

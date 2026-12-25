@@ -83,6 +83,59 @@ suite('Predefined XML merge adapter', () => {
     const applied = applyXmlPatch(left, candidateResult.candidate.xmlPatch!);
     assert.doesNotMatch(applied, /<Item id="old">/);
   });
+
+  test('marks rightOnly Item colliding by Name with existing target Item under different UUID as readOnly', async () => {
+    const left = [
+      '<PredefinedData xmlns="http://v8.1c.ru/8.3/xcf/predef" version="2.20">',
+      '  <Item id="11111111-1111-1111-1111-111111111111">',
+      '    <Name>SharedName</Name>',
+      '    <Code>001</Code>',
+      '  </Item>',
+      '  <Item id="66666666-6666-6666-6666-666666666666">',
+      '    <Name>SharedChild</Name>',
+      '    <Code>003</Code>',
+      '  </Item>',
+      '</PredefinedData>',
+    ].join('\n');
+    const right = [
+      '<PredefinedData xmlns="http://v8.1c.ru/8.3/xcf/predef" version="2.20">',
+      '  <Item id="22222222-2222-2222-2222-222222222222">',
+      '    <Name>SharedName</Name>',
+      '    <Code>002</Code>',
+      '  </Item>',
+      '  <Item id="33333333-3333-3333-3333-333333333333">',
+      '    <Name>FolderWithDupChild</Name>',
+      '    <ChildItems>',
+      '      <Item id="44444444-4444-4444-4444-444444444444">',
+      '        <Name>sharedchild</Name>',
+      '      </Item>',
+      '    </ChildItems>',
+      '  </Item>',
+      '  <Item id="55555555-5555-5555-5555-555555555555">',
+      '    <Name>UniqueItem</Name>',
+      '  </Item>',
+      '</PredefinedData>',
+    ].join('\n');
+    const result = await predefinedXmlAdapter.compare(makeInput({ left, right }));
+    const all = collectNodes(result.nodes, () => true);
+    const dup = all.find((n) => n.label === 'SharedName' && n.status === 'rightOnly')!;
+    const folderDup = all.find((n) => n.label === 'FolderWithDupChild' && n.status === 'rightOnly')!;
+    const unique = all.find((n) => n.label === 'UniqueItem' && n.status === 'rightOnly')!;
+    assert.ok(dup, 'expected rightOnly SharedName node');
+    assert.ok(folderDup, 'expected rightOnly FolderWithDupChild node');
+    assert.ok(unique, 'expected rightOnly UniqueItem node');
+
+    assert.strictEqual(dup.mergeable, false);
+    assert.strictEqual(dup.mergeState?.state, 'readOnly');
+    assert.strictEqual(result.candidateFactories.has(dup.id), false);
+
+    assert.strictEqual(folderDup.mergeable, false);
+    assert.strictEqual(folderDup.mergeState?.state, 'readOnly');
+    assert.strictEqual(result.candidateFactories.has(folderDup.id), false);
+
+    assert.strictEqual(unique.mergeable, true);
+    assert.ok(result.candidateFactories.has(unique.id));
+  });
 });
 
 function makeInput(snapshots: { left: string; right: string }): AdapterCompareInput {

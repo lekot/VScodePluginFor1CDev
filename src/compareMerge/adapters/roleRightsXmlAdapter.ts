@@ -52,9 +52,54 @@ export const roleRightsXmlAdapter: MergeAdapter = {
     const issues = rawWitnessIssue
       ? [...projection.issues, { scope: 'file' as const, reason: rawWitnessIssue }]
       : projection.issues;
-    return applyRoleRightsProjectionIssues(result, issues, targetFilePath);
+    const withIssues = applyRoleRightsProjectionIssues(result, issues, targetFilePath);
+    return markForeignConfigurationRightsReadOnly(withIssues, input.semanticValidationContext?.configurationName, targetFilePath);
   },
 };
+
+function markForeignConfigurationRightsReadOnly(
+  result: AdapterCompareResult,
+  targetConfigurationName: string | undefined,
+  targetFilePath: string,
+): AdapterCompareResult {
+  if (!targetConfigurationName) {return result;}
+  const targetKey = normalizeName(targetConfigurationName);
+  const candidateFactories = new Map(result.candidateFactories);
+  let changed = false;
+  const visit = (node: AdapterCompareResult['nodes'][number]): AdapterCompareResult['nodes'][number] => {
+    const children = node.children.map(visit);
+    if (node.kind === 'roleRightsObject' && node.status === 'rightOnly' && node.mergeable) {
+      const pointer = node.payloadRef?.startsWith('xmlPatch:') ? node.payloadRef.slice('xmlPatch:'.length) : undefined;
+      if (pointer) {
+        let segments: ReturnType<typeof parseXmlAddressPointer> | undefined;
+        try {segments = parseXmlAddressPointer(pointer);} catch {segments = undefined;}
+        const objSeg = segments?.find((seg) => seg.localName === 'object' && seg.selector.startsWith('rights-object='));
+        const qualified = objSeg?.selector.slice('rights-object='.length) ?? '';
+        const dotIdx = qualified.indexOf('.');
+        if (dotIdx > 0 && normalizeName(qualified.slice(0, dotIdx)) === 'configuration') {
+          const otherName = qualified.slice(dotIdx + 1);
+          if (otherName && normalizeName(otherName) !== targetKey) {
+            candidateFactories.delete(node.id);
+            changed = true;
+            return {
+              ...node,
+              mergeable: false,
+              mergeState: {
+                state: 'readOnly',
+                reason: `Право относится к корневой конфигурации источника «${otherName}», а не к целевой «${targetConfigurationName}».`,
+                targetFilePath,
+              },
+              children,
+            };
+          }
+        }
+      }
+    }
+    return children.some((child, i) => child !== node.children[i]) ? { ...node, children } : node;
+  };
+  const nodes = result.nodes.map(visit);
+  return changed ? { ...result, nodes, candidateFactories } : result;
+}
 
 function physicalSourceWitness(input: AdapterCompareInput, sourcePath?: string): NonNullable<XmlPatchPayload['sourceWitnesses']>[number] | undefined {
   if (!sourcePath) {return undefined;}

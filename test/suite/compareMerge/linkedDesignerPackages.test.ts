@@ -2412,6 +2412,141 @@ suite('Linked Designer packages', () => {
       await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
+
+  test('Wave 2: augments availableMetadataReferences with selected rootMutations (add) and keeps unselected refs blocked', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'wave2-added-refs-'));
+    const leftRoot = path.join(tempRoot, 'left');
+    const rightRoot = path.join(tempRoot, 'right');
+    const newCatalogXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">',
+      '  <Catalog uuid="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa">',
+      '    <Properties><Name>NewTarget</Name></Properties>',
+      '    <ChildObjects/>',
+      '  </Catalog>',
+      '</MetaDataObject>',
+    ].join('\n');
+    const definedTypeXml = (includeNewRef: boolean) => [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" version="2.20">',
+      '  <DefinedType uuid="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb">',
+      '    <Properties>',
+      '      <Name>SharedType</Name>',
+      '      <Type>',
+      '        <v8:Type>cfg:CatalogRef.Products</v8:Type>',
+      ...(includeNewRef ? ['        <v8:Type>cfg:CatalogRef.NewTarget</v8:Type>'] : []),
+      '      </Type>',
+      '    </Properties>',
+      '  </DefinedType>',
+      '</MetaDataObject>',
+    ].join('\n');
+    const configXml = (extra: string) => [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">',
+      '  <Configuration uuid="11111111-1111-1111-1111-111111111111">',
+      '    <Properties><Name>Cfg</Name></Properties>',
+      '    <ChildObjects>',
+      '      <Catalog>Products</Catalog>',
+      '      <DefinedType>SharedType</DefinedType>',
+      extra,
+      '    </ChildObjects>',
+      '  </Configuration>',
+      '</MetaDataObject>',
+    ].join('\n');
+    let result: Awaited<ReturnType<typeof buildConfigurationCompare>> | undefined;
+    try {
+      await writeFile(path.join(leftRoot, 'Configuration.xml'), configXml(''));
+      await writeFile(path.join(rightRoot, 'Configuration.xml'), configXml('      <Catalog>NewTarget</Catalog>'));
+      await writeFile(path.join(leftRoot, 'Catalogs', 'Products.xml'), catalogDescriptor('Products', false));
+      await writeFile(path.join(rightRoot, 'Catalogs', 'Products.xml'), catalogDescriptor('Products', false));
+      await writeFile(path.join(rightRoot, 'Catalogs', 'NewTarget.xml'), newCatalogXml);
+      await writeFile(path.join(leftRoot, 'DefinedTypes', 'SharedType.xml'), definedTypeXml(false));
+      await writeFile(path.join(rightRoot, 'DefinedTypes', 'SharedType.xml'), definedTypeXml(true));
+
+      const runtime = await createMergeMutationTestRuntime(leftRoot);
+      mutationCoordinators.push(runtime.coordinator);
+      result = await buildConfigurationCompare({
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: path.join(tempRoot, 'backups'),
+        mutationEngine: runtime.engine,
+        configurationId: runtime.configurationId,
+      });
+      const all = collectNodes(result.workspace.payload.root, () => true);
+      const newCatNode = all.find((n) => n.kind === 'metadataObject' && n.status === 'rightOnly' && n.label.includes('NewTarget'));
+      const refNode = all.find((n) => n.mergeable && n.rightValue?.includes('NewTarget') && n.kind !== 'metadataObject');
+      assert.ok(newCatNode?.mergeable, 'NewTarget root object must be mergeable');
+      assert.ok(refNode?.mergeable, 'DefinedType type reference to NewTarget must be mergeable');
+
+      // Selecting ONLY the reference without NewTarget must still block
+      const onlyRef = await result.workspace.createPreviewForNodeIds([refNode!.id]);
+      assert.strictEqual(onlyRef.ok, false, 'selecting reference without NewTarget must block');
+
+      // Selecting NewTarget + reference together must succeed and execute cleanly
+      const both = await result.workspace.createPreviewForNodeIds([newCatNode!.id, refNode!.id]);
+      assert.strictEqual(both.ok, true, JSON.stringify(both));
+      if (both.ok) {
+        result.workspace.approvePreview(both.preview.previewId);
+        const exec = await result.workspace.executeApprovedPreview(both.preview.previewId, { destructiveConfirmed: true });
+        assert.strictEqual(exec.ok, true, JSON.stringify(exec));
+        assert.match(await fs.readFile(path.join(leftRoot, 'DefinedTypes', 'SharedType.xml'), 'utf8'), /CatalogRef\.NewTarget/);
+        assert.match(await fs.readFile(path.join(leftRoot, 'Configuration.xml'), 'utf8'), /<Catalog>NewTarget<\/Catalog>/);
+      }
+    } finally {
+      result?.workspace.dispose();
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  test('Wave 2: copying an intact rightOnly CommonForm with a pre-existing unresolved handler succeeds', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'wave2-intact-form-'));
+    const leftRoot = path.join(tempRoot, 'left');
+    const rightRoot = path.join(tempRoot, 'right');
+    const configXml = (extra: string) => [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">',
+      '  <Configuration uuid="11111111-1111-1111-1111-111111111111">',
+      '    <Properties><Name>Cfg</Name></Properties>',
+      '    <ChildObjects>',
+      extra,
+      '    </ChildObjects>',
+      '  </Configuration>',
+      '</MetaDataObject>',
+    ].join('\n');
+    const commonFormDescriptor = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">',
+      '  <CommonForm uuid="cccccccc-cccc-cccc-cccc-cccccccccccc">',
+      '    <Properties><Name>LegacyForm</Name><FormType>Managed</FormType></Properties>',
+      '  </CommonForm>',
+      '</MetaDataObject>',
+    ].join('\n');
+    let result: Awaited<ReturnType<typeof buildConfigurationCompare>> | undefined;
+    try {
+      await writeFile(path.join(leftRoot, 'Configuration.xml'), configXml(''));
+      await writeFile(path.join(rightRoot, 'Configuration.xml'), configXml('      <CommonForm>LegacyForm</CommonForm>'));
+      await writeFile(path.join(rightRoot, 'CommonForms', 'LegacyForm.xml'), commonFormDescriptor);
+      await writeFile(path.join(rightRoot, 'CommonForms', 'LegacyForm', 'Ext', 'Form.xml'), formXml('PreExistingMissingHandler'));
+      await writeFile(path.join(rightRoot, 'CommonForms', 'LegacyForm', 'Ext', 'Form', 'Module.bsl'), '');
+
+      const runtime = await createMergeMutationTestRuntime(leftRoot);
+      mutationCoordinators.push(runtime.coordinator);
+      result = await buildConfigurationCompare({
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        backupRootPath: path.join(tempRoot, 'backups'),
+        mutationEngine: runtime.engine,
+        configurationId: runtime.configurationId,
+      });
+      const formNode = collectNodes(result.workspace.payload.root, (n) => n.kind === 'metadataObject' && n.status === 'rightOnly' && n.label.includes('LegacyForm'))[0];
+      assert.ok(formNode?.mergeable, 'rightOnly CommonForm should be mergeable');
+      const preview = await result.workspace.createPreviewForNodeIds([formNode!.id]);
+      assert.strictEqual(preview.ok, true, JSON.stringify(preview));
+    } finally {
+      result?.workspace.dispose();
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
 });
 
 async function createFullFormDeletionCase(
