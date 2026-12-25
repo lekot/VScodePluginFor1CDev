@@ -60,24 +60,44 @@ export interface MergeFileWitnessCheckResult {
 
 type MergeWitnessAssertion = Extract<MutationStep, { readonly type: 'assertFile' | 'assertDirectory' }>;
 
-const CANONICAL_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const BASE64_CHAR_TABLE = new Uint8Array(128);
+for (let c = 65; c <= 90; c += 1) {BASE64_CHAR_TABLE[c] = 1;} // A-Z
+for (let c = 97; c <= 122; c += 1) {BASE64_CHAR_TABLE[c] = 1;} // a-z
+for (let c = 48; c <= 57; c += 1) {BASE64_CHAR_TABLE[c] = 1;} // 0-9
+BASE64_CHAR_TABLE[43] = 1; // +
+BASE64_CHAR_TABLE[47] = 1; // /
 const BASE64_PAD2_CHARS = 'AQgw';
 const BASE64_PAD1_CHARS = 'AEIMQUYcgkosw048';
 const WITNESS_CHECK_CONCURRENCY = 16;
 
 function isCanonicalBase64(value: string): boolean {
-  if (typeof value !== 'string' || !CANONICAL_BASE64_RE.test(value)) {
+  if (typeof value !== 'string') {
     return false;
   }
   const len = value.length;
   if (len === 0) {
     return true;
   }
-  if (value.charCodeAt(len - 2) === 61 /* '=' */) {
-    return BASE64_PAD2_CHARS.includes(value[len - 3]!);
+  if ((len & 3) !== 0) {
+    return false;
   }
+  let dataEnd = len;
   if (value.charCodeAt(len - 1) === 61 /* '=' */) {
-    return BASE64_PAD1_CHARS.includes(value[len - 2]!);
+    dataEnd -= 1;
+    if (value.charCodeAt(len - 2) === 61 /* '=' */) {
+      dataEnd -= 1;
+      if (!BASE64_PAD2_CHARS.includes(value[len - 3]!)) {
+        return false;
+      }
+    } else if (!BASE64_PAD1_CHARS.includes(value[len - 2]!)) {
+      return false;
+    }
+  }
+  for (let i = 0; i < dataEnd; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 128 || BASE64_CHAR_TABLE[code] !== 1) {
+      return false;
+    }
   }
   return true;
 }

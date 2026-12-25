@@ -1058,6 +1058,7 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
       assert.strictEqual(capturedFileWriteHash('AA='), undefined);
       assert.strictEqual(capturedFileWriteHash('A==='), undefined);
       assert.strictEqual(capturedFileWriteHash('===='), undefined);
+      assert.strictEqual(capturedFileWriteHash('A=AA'), undefined);
 
       // Contract validation rejects mismatched newHash and accepts valid canonical payload
       const okContract = validateCapturedFileWriteContract({
@@ -1085,6 +1086,27 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
         },
       });
       assert.ok(badPadding.some((msg) => msg.includes('canonical base64')));
+    });
+
+    test('capturedFileWriteHash validates multi-MB base64 payloads without stack overflow', () => {
+      const sha256 = (value: Buffer): string => createHash('sha256').update(value).digest('hex');
+      const baseSize = 12 * 1024 * 1024;
+      for (const extra of [0, 1, 2]) {
+        const buf = Buffer.alloc(baseSize + extra, 0x5a);
+        const encoded = buf.toString('base64');
+        assert.strictEqual(capturedFileWriteHash(encoded), sha256(buf), `valid ${buf.length}-byte buffer failed`);
+      }
+      const valid16Mb = Buffer.alloc(baseSize, 0x5a).toString('base64');
+      const mid = valid16Mb.length >> 1;
+      for (const badChar of ['=', ' ', '\u0100']) {
+        const corrupted = valid16Mb.slice(0, mid) + badChar + valid16Mb.slice(mid + 1);
+        assert.strictEqual(capturedFileWriteHash(corrupted), undefined, `corrupted char ${JSON.stringify(badChar)} must fail`);
+      }
+      assert.strictEqual(capturedFileWriteHash(valid16Mb.slice(0, -4) + 'AB=='), undefined);
+      assert.strictEqual(capturedFileWriteHash(valid16Mb.slice(0, -4) + 'AAB='), undefined);
+      assert.strictEqual(capturedFileWriteHash(valid16Mb.slice(0, -4) + '===='), undefined);
+      assert.strictEqual(capturedFileWriteHash(valid16Mb.slice(0, -4) + 'A==='), undefined);
+      assert.strictEqual(capturedFileWriteHash(valid16Mb.slice(0, -4) + 'A=AA'), undefined);
     });
 
     test('cloneMergeOperation reuses frozen availableMetadataReferences without copying', () => {
