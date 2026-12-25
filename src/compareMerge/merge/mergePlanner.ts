@@ -656,32 +656,26 @@ function validateBackupAndRollback(
     }
   }
 
+  const backupByOpId = firstItemByOperationId(backupPlan.items);
+  const rollbackByOpId = firstItemByOperationId(rollbackPlan.items);
   for (const operation of preview.operations) {
-    if (!operation.targetUri || !operation.expectedOldHash) {
-      continue;
-    }
-
-    const backup = backupPlan.items.find((item) => item.operationId === operation.operationId);
-    if (
-      !backup ||
-      backup.targetUri !== operation.targetUri ||
-      backup.expectedOldHash !== operation.expectedOldHash ||
-      backup.backupUri.length === 0
-    ) {
+    if (!operation.targetUri || !operation.expectedOldHash) {continue;}
+    const backup = backupByOpId.get(operation.operationId);
+    if (!backup || backup.targetUri !== operation.targetUri || backup.expectedOldHash !== operation.expectedOldHash || backup.backupUri.length === 0) {
       diagnostics.push(planDiagnostic('MERGE_BACKUP_PLAN_INCOMPLETE', sourceId, operation));
       continue;
     }
-
-    const rollback = rollbackPlan.items.find((item) => item.operationId === operation.operationId);
-    if (
-      !rollback ||
-      rollback.targetUri !== operation.targetUri ||
-      rollback.backupUri !== backup.backupUri ||
-      rollback.restoreHash !== operation.expectedOldHash
-    ) {
+    const rollback = rollbackByOpId.get(operation.operationId);
+    if (!rollback || rollback.targetUri !== operation.targetUri || rollback.backupUri !== backup.backupUri || rollback.restoreHash !== operation.expectedOldHash) {
       diagnostics.push(planDiagnostic('MERGE_ROLLBACK_PLAN_INCOMPLETE', sourceId, operation));
     }
   }
+}
+
+function firstItemByOperationId<T extends { operationId: string }>(items: readonly T[]): Map<string, T> {
+  const map = new Map<string, T>();
+  for (const item of items) { if (!map.has(item.operationId)) { map.set(item.operationId, item); } }
+  return map;
 }
 
 function validateUniquePlanOperationIds(

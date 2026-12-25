@@ -15,6 +15,7 @@ import { Logger } from '../../utils/logger';
 import { filesystemErrorCode, logCleanupFailure } from './journalCleanupDiagnostics';
 import type { RootLeaseCleanupFailure } from './journalCleanupDiagnostics';
 import { assertValidRollbackAppliedSteps } from './rollbackJournalBoundary';
+import { addSnapshotTarget, openProgressLog, PROGRESS_LOG_FILE, readProgressAppliedSteps, stripPlanPayloadsForJournal } from './mutationPlanJournal';
 import {
   assertRootLeaseOwned,
   cleanupCurrentRootLeaseHeartbeatTemps,
@@ -58,6 +59,7 @@ export type MutationStep =
       readonly targetPath: string;
       readonly content: string;
       readonly encoding: 'utf8' | 'base64';
+      readonly contentHash?: string;
       readonly expected: MutationExpectation;
     }
   | { readonly type: 'ensureDirectory'; readonly targetPath: string }
@@ -518,14 +520,7 @@ export class MutationPlanExecutor {
       await fs.promises.mkdir(path.join(operationPath, 'backups'), { recursive: true });
       snapshots = await this.captureSnapshots(plan, operationPath);
       await this.validatePlan(plan, snapshots);
-      journal = {
-        version: 1,
-        operationId,
-        plan,
-        state: 'prepared',
-        appliedSteps: 0,
-        snapshots,
-      };
+      journal = { version: 1, operationId, plan: stripPlanPayloadsForJournal(plan), state: 'prepared', appliedSteps: 0, snapshots };
       await this.writeJournal(operationPath, journal);
     } catch (prepError) {
       await this.removeOperationDir(stagingPath).catch(() => undefined);
@@ -540,12 +535,14 @@ export class MutationPlanExecutor {
     try {
       journal.state = 'applying';
       await this.writeJournal(operationPath, journal);
-      for (let index = 0; index < plan.steps.length; index++) {
-        await lease.assertOwned();
-        await this.applyStep(plan.steps[index]!);
-        journal.appliedSteps = index + 1;
-        await this.writeJournal(operationPath, journal);
-      }
+      const progressLog = await openProgressLog(operationPath);
+      try {
+        for (let index = 0; index < plan.steps.length; index++) {
+          await lease.assertOwned();
+          await this.applyStep(plan.steps[index]!);
+          await progressLog.record(journal.appliedSteps = index + 1);
+        }
+      } finally { await progressLog.close().catch(() => undefined); }
       await lease.assertOwned();
       journal.state = 'committed';
       await this.writeJournal(operationPath, journal);
@@ -747,9 +744,7 @@ export class MutationPlanExecutor {
           `Cannot read operation directory "${entry.name}": ${errorMessage(opReadError)}`,
         );
       }
-      const hasAlienFiles = opEntries.some((name) =>
-        name !== 'owner.json' && name !== 'journal.json' && name !== 'backups' && !(name.startsWith('.journal-') && name.endsWith('.tmp'))
-      );
+      const hasAlienFiles = opEntries.some((name) => name !== 'owner.json' && name !== 'journal.json' && name !== PROGRESS_LOG_FILE && name !== 'backups' && !(name.startsWith('.journal-') && name.endsWith('.tmp')));
       if (hasAlienFiles) {
         throw new MutationPlanError(
           'RECOVERY_REQUIRED',
@@ -853,6 +848,9 @@ export class MutationPlanExecutor {
             throw new Error('Unsupported or corrupt mutation journal.');
           }
           assertValidRollbackAppliedSteps(journal);
+          if (journal.state === 'applying') {
+            journal.appliedSteps = await readProgressAppliedSteps(operationPath, journal.plan.steps.length, journal.appliedSteps);
+          }
         } catch (error) {
           throw new MutationPlanError(
             'RECOVERY_REQUIRED',
@@ -1030,12 +1028,13 @@ export class MutationPlanExecutor {
 
   private async captureSnapshots(plan: MutationPlan<unknown>, operationPath: string): Promise<PathSnapshot[]> {
     const targets: Array<{ targetPath: string; contentsBackedUp: boolean }> = [];
+    const targetIndex = new Map<string, number>();
     for (const step of plan.steps) {
       if (step.type === 'movePath') {
-        addSnapshotTarget(targets, step.sourcePath, true);
-        addSnapshotTarget(targets, step.targetPath, true);
+        addSnapshotTarget(targets, step.sourcePath, true, targetIndex);
+        addSnapshotTarget(targets, step.targetPath, true, targetIndex);
       } else if (!isReadOnlyAssertionStep(step)) {
-        addSnapshotTarget(targets, step.targetPath, step.type !== 'ensureDirectory');
+        addSnapshotTarget(targets, step.targetPath, step.type !== 'ensureDirectory', targetIndex);
       }
     }
     const snapshots: PathSnapshot[] = [];
@@ -1294,19 +1293,6 @@ function snapshotsForAppliedSteps(
   return snapshots.filter((snapshot) => appliedPaths.some((appliedPath) => isSamePath(appliedPath, snapshot.targetPath)));
 }
 
-function addSnapshotTarget(
-  targets: Array<{ targetPath: string; contentsBackedUp: boolean }>,
-  targetPath: string,
-  contentsBackedUp: boolean,
-): void {
-  const existing = targets.find((target) => isSamePath(target.targetPath, targetPath));
-  if (existing) {
-    existing.contentsBackedUp ||= contentsBackedUp;
-    return;
-  }
-  targets.push({ targetPath, contentsBackedUp });
-}
-
 function matchesExpectation(actual: MutationExpectation, expected: MutationExpectation): boolean {
   if (actual.state !== expected.state) {
     return false;
@@ -1473,10 +1459,7 @@ function expectedPostState(
       continue;
     }
     if (step.type === 'writeFile' && isSamePath(step.targetPath, targetPath)) {
-      return {
-        state: 'file',
-        hash: hashContent(Buffer.from(step.content, step.encoding)),
-      };
+      return { state: 'file', hash: step.contentHash ?? hashContent(Buffer.from(step.content, step.encoding)) };
     }
     if (step.type === 'deletePath' && isPathInside(step.targetPath, targetPath)) {
       return { state: 'missing' };

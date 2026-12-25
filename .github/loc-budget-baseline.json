@@ -15,7 +15,7 @@
       "reason": "Deploy service orchestration (#201)"
     },
     "src/compareMerge/merge/mergeExecutor.ts": {
-      "maxLines": 1496,
+      "maxLines": 1484,
       "reason": "Compare and merge execution engine (#201)"
     },
     "src/debug/bslDebugSession.ts": {
@@ -71,7 +71,7 @@
       "reason": "Roles rights editor webview provider (#201)"
     },
     "src/services/configurationSession/mutationPlan.ts": {
-      "maxLines": 1897,
+      "maxLines": 1880,
       "reason": "Mutation plan execution and snapshot engine (#201)"
     },
     "src/services/elementOperations.ts": {

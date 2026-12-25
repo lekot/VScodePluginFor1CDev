@@ -33,66 +33,86 @@ export function buildRootObjectConfigurationContent(
   xmlContent: string,
   mutation: RootObjectConfigurationMutation,
 ): string {
+  return buildRootObjectConfigurationContentBatch(xmlContent, [mutation]);
+}
+
+/** Applies a sequence of root ChildObjects mutations with a single XML parse and serialize pass. */
+export function buildRootObjectConfigurationContentBatch(
+  xmlContent: string,
+  mutations: readonly RootObjectConfigurationMutation[],
+): string {
   if (!xmlContent.trim()) {
     throw new Error('Configuration.xml is empty or invalid.');
+  }
+  if (mutations.length === 0) {
+    return xmlContent;
   }
   const parsed = parser.parse(xmlContent);
   const configChildren = findConfigurationChildren(parsed);
   if (!configChildren) {
     throw new Error('Configuration.xml: MetaDataObject/Configuration structure not found.');
   }
-  const childObjectsArray = findChildObjectsArray(configChildren);
-  if (mutation.type === 'add') {
-    const newEntry = { [mutation.rootTag]: [{ '#text': mutation.objectName }] };
-    if (childObjectsArray) {
-      childObjectsArray.push(newEntry);
-    } else {
-      configChildren.push({ ChildObjects: [newEntry] });
+  let childObjectsArray = findChildObjectsArray(configChildren);
+  let mutated = false;
+  for (const mutation of mutations) {
+    if (mutation.type === 'add') {
+      const newEntry = { [mutation.rootTag]: [{ '#text': mutation.objectName }] };
+      if (childObjectsArray) {
+        childObjectsArray.push(newEntry);
+      } else {
+        childObjectsArray = [newEntry];
+        configChildren.push({ ChildObjects: childObjectsArray });
+      }
+      mutated = true;
+      continue;
     }
-    return buildConfigurationXml(parsed);
-  }
-  if (!childObjectsArray) {
-    if (mutation.type === 'remove') {
-      return xmlContent;
+    if (!childObjectsArray) {
+      if (mutation.type === 'remove') {
+        continue;
+      }
+      throw new Error(`Configuration.xml: root object ${mutation.rootTag}.${mutation.objectName} is not registered.`);
     }
-    throw new Error(`Configuration.xml: root object ${mutation.rootTag}.${mutation.objectName} is not registered.`);
-  }
-  if (mutation.type === 'rename') {
-    let replacements = 0;
-    for (let index = 0; index < childObjectsArray.length; index++) {
+    if (mutation.type === 'rename') {
+      let replacements = 0;
+      const targetName = mutation.objectName.trim();
+      for (let index = 0; index < childObjectsArray.length; index++) {
+        const item = childObjectsArray[index];
+        if (!item || typeof item !== 'object') { continue; }
+        const entry = item as Record<string, unknown>;
+        if (!(mutation.rootTag in entry)) { continue; }
+        const result = replaceRootObjectNameInValue(entry[mutation.rootTag], targetName, mutation.newName);
+        if (result.replacements > 0) {
+          childObjectsArray[index] = { ...entry, [mutation.rootTag]: result.value };
+          replacements += result.replacements;
+        }
+      }
+      if (replacements === 0) {
+        throw new Error(`Configuration.xml: root object ${mutation.rootTag}.${mutation.objectName} is not registered.`);
+      }
+      mutated = true;
+      continue;
+    }
+    const targetName = mutation.objectName.trim();
+    for (let index = childObjectsArray.length - 1; index >= 0; index--) {
       const item = childObjectsArray[index];
       if (!item || typeof item !== 'object') { continue; }
       const entry = item as Record<string, unknown>;
-      if (!(mutation.rootTag in entry)) { continue; }
-      const result = replaceRootObjectNameInValue(entry[mutation.rootTag], mutation.objectName.trim(), mutation.newName);
-      if (result.replacements > 0) {
-        childObjectsArray[index] = { ...entry, [mutation.rootTag]: result.value };
-        replacements += result.replacements;
+      if (mutation.rootTag in entry && rootObjectValueContainsName(entry[mutation.rootTag], targetName)) {
+        childObjectsArray.splice(index, 1);
       }
     }
-    if (replacements === 0) {
-      throw new Error(`Configuration.xml: root object ${mutation.rootTag}.${mutation.objectName} is not registered.`);
+    if (childObjectsArray.length === 0) {
+      const index = configChildren.findIndex(
+        (item) => Boolean(item && typeof item === 'object' && 'ChildObjects' in (item as Record<string, unknown>)),
+      );
+      if (index !== -1) {
+        configChildren.splice(index, 1);
+      }
+      childObjectsArray = null;
     }
-    return buildConfigurationXml(parsed);
+    mutated = true;
   }
-  const targetName = mutation.objectName.trim();
-  for (let index = childObjectsArray.length - 1; index >= 0; index--) {
-    const item = childObjectsArray[index];
-    if (!item || typeof item !== 'object') { continue; }
-    const entry = item as Record<string, unknown>;
-    if (mutation.rootTag in entry && rootObjectValueContainsName(entry[mutation.rootTag], targetName)) {
-      childObjectsArray.splice(index, 1);
-    }
-  }
-  if (childObjectsArray.length === 0) {
-    const index = configChildren.findIndex(
-      (item) => Boolean(item && typeof item === 'object' && 'ChildObjects' in (item as Record<string, unknown>)),
-    );
-    if (index !== -1) {
-      configChildren.splice(index, 1);
-    }
-  }
-  return buildConfigurationXml(parsed);
+  return mutated ? buildConfigurationXml(parsed) : xmlContent;
 }
 
 /**

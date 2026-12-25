@@ -66,10 +66,10 @@ export async function buildMetadataReferenceContext(
     indexedObjects.set(key, [...(indexedObjects.get(key) ?? []), { qualifiedName: object.qualifiedName, hasDescriptorWitness: true }]);
   }
 
-  const availableMetadataReferences = [...new Set(snapshot.registrations.flatMap((qualifiedName) => {
+  const availableMetadataReferences = Object.freeze([...new Set(snapshot.registrations.flatMap((qualifiedName) => {
     const indexed = indexedObjects.get(normalizedName(qualifiedName));
     return indexed?.length === 1 && indexed[0].hasDescriptorWitness ? [indexed[0].qualifiedName] : [];
-  }))].sort((left, right) => left.localeCompare(right));
+  }))].sort((left, right) => left.localeCompare(right)));
 
   return {
     ...(snapshot.configurationName ? { configurationName: snapshot.configurationName } : {}),

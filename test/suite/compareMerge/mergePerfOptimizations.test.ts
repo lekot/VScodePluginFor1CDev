@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -23,6 +24,18 @@ import { findXmlPatchConflict } from '../../../src/compareMerge/merge/semanticXm
 import type { XmlPatchPayload } from '../../../src/compareMerge/xml/xmlPatch';
 import { hashXmlText } from '../../../src/compareMerge/xml/xmlPatch';
 import { hashText } from '../../../src/compareMerge/bsl/bslRoutineLogicalScanner';
+import {
+  capturedFileWriteHash,
+  validateCapturedFileWriteContract,
+  verifyCapturedFileWriteWitnesses,
+} from '../../../src/compareMerge/merge/capturedFileWrite';
+import { buildMergeMutationPlan } from '../../../src/compareMerge/merge/mergeMutationPlan';
+import { cloneMergeOperation } from '../../../src/compareMerge/merge/mergePreview';
+import {
+  buildRootObjectConfigurationContent,
+  buildRootObjectConfigurationContentBatch,
+  type RootObjectConfigurationMutation,
+} from '../../../src/services/configurationXmlUpdater';
 
 function makePatch(overrides: Partial<XmlPatchPayload> & { filePath?: string; pointer: string }): XmlPatchPayload {
   return {
@@ -934,6 +947,294 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
       cmp.workspace.approvePreview(p2.preview.previewId);
       const exec2 = await cmp.workspace.executeApprovedPreview(p2.preview.previewId);
       assert.strictEqual(exec2.ok, true);
+    });
+  });
+
+  suite('Wave 1: large-merge performance optimizations', () => {
+    test('buildRootObjectConfigurationContentBatch matches sequential mutations and handles add/rename/remove/empty', () => {
+      const baseXml = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">',
+        '  <Configuration uuid="11111111-1111-1111-1111-111111111111">',
+        '    <Properties><Name>Test</Name></Properties>',
+        '    <ChildObjects>',
+        '      <Catalog>KeepMe</Catalog>',
+        '      <Catalog>RenameMe</Catalog>',
+        '      <Catalog>RemoveMe</Catalog>',
+        '    </ChildObjects>',
+        '  </Configuration>',
+        '</MetaDataObject>',
+      ].join('\n');
+
+      const mutations: RootObjectConfigurationMutation[] = [
+        ...Array.from({ length: 200 }, (_, i) => ({
+          type: 'add' as const,
+          rootTag: i % 2 === 0 ? 'Catalog' : 'Document',
+          objectName: `Added_${i}`,
+        })),
+        { type: 'rename', rootTag: 'Catalog', objectName: 'RenameMe', newName: 'RenamedMe' },
+        { type: 'remove', rootTag: 'Catalog', objectName: 'RemoveMe' },
+      ];
+
+      let sequential = baseXml;
+      for (const m of mutations) {
+        sequential = buildRootObjectConfigurationContent(sequential, m);
+      }
+      const batched = buildRootObjectConfigurationContentBatch(baseXml, mutations);
+      assert.strictEqual(batched, sequential);
+
+      // Removing last object removes ChildObjects; adding to XML without ChildObjects creates it
+      const emptyBase = baseXml.replace(/    <ChildObjects>[\s\S]*?<\/ChildObjects>\n/, '');
+      const addedToEmpty = buildRootObjectConfigurationContentBatch(emptyBase, [
+        { type: 'add', rootTag: 'Catalog', objectName: 'First' },
+      ]);
+      assert.ok(addedToEmpty.includes('<Catalog>First</Catalog>'));
+      const removedAll = buildRootObjectConfigurationContentBatch(addedToEmpty, [
+        { type: 'remove', rootTag: 'Catalog', objectName: 'First' },
+      ]);
+      assert.ok(!removedAll.includes('<ChildObjects'));
+
+      assert.throws(
+        () => buildRootObjectConfigurationContentBatch('', [{ type: 'add', rootTag: 'Catalog', objectName: 'X' }]),
+        /empty or invalid/,
+      );
+      assert.throws(
+        () => buildRootObjectConfigurationContentBatch(emptyBase, [{ type: 'rename', rootTag: 'Catalog', objectName: 'Missing', newName: 'Y' }]),
+        /not registered/,
+      );
+    });
+
+    test('capturedFileWriteHash matches strict canonical base64 semantics across edge cases', () => {
+      const sha256 = (value: Buffer): string => createHash('sha256').update(value).digest('hex');
+      const buf = Buffer.from('Hello, Привет, 1C! \x00\xff\xfe', 'utf8');
+      const canonical = buf.toString('base64');
+      assert.strictEqual(capturedFileWriteHash(canonical), sha256(buf));
+      assert.strictEqual(capturedFileWriteHash(''), sha256(Buffer.alloc(0)));
+      // Non-empty valid 1-byte and 2-byte padding cases
+      assert.strictEqual(capturedFileWriteHash(Buffer.from([0xab]).toString('base64')), sha256(Buffer.from([0xab])));
+      assert.strictEqual(capturedFileWriteHash(Buffer.from([0xab, 0xcd]).toString('base64')), sha256(Buffer.from([0xab, 0xcd])));
+      // Non-canonical trailing padding bits must be rejected
+      assert.strictEqual(capturedFileWriteHash('AB=='), undefined); // 'B' has non-zero trailing bits for 2-char ==
+      assert.strictEqual(capturedFileWriteHash('AAB='), undefined); // 'B' has non-zero trailing bits for 3-char =
+      // Whitespace, missing padding, invalid chars
+      assert.strictEqual(capturedFileWriteHash(` ${canonical}`), undefined);
+      assert.strictEqual(capturedFileWriteHash(`${canonical}\n`), undefined);
+      assert.strictEqual(capturedFileWriteHash(Buffer.from([0xab]).toString('base64').replace(/=+$/, '')), undefined);
+      assert.strictEqual(capturedFileWriteHash('not!base64=='), undefined);
+      assert.strictEqual(capturedFileWriteHash('AA='), undefined);
+      assert.strictEqual(capturedFileWriteHash('A==='), undefined);
+      assert.strictEqual(capturedFileWriteHash('===='), undefined);
+
+      // Contract validation rejects mismatched newHash and accepts valid canonical payload
+      const okContract = validateCapturedFileWriteContract({
+        targetUri: 'file:///left/a.txt',
+        expectedOldHash: 'a'.repeat(64),
+        newHash: capturedFileWriteHash(canonical),
+        previewPath: 'a.txt',
+        previewEffect: 'replace',
+        fileWrite: {
+          contentBase64: canonical,
+          witnesses: [{ sourceId: 'right-source', relativePath: 'a.txt', expectedHash: 'b'.repeat(64), kind: 'file' }],
+        },
+      }, new Set(['right-source']));
+      assert.deepStrictEqual(okContract, []);
+
+      const badPadding = validateCapturedFileWriteContract({
+        targetUri: 'file:///left/a.txt',
+        expectedOldHash: 'a'.repeat(64),
+        newHash: 'b'.repeat(64),
+        previewPath: 'a.txt',
+        previewEffect: 'replace',
+        fileWrite: {
+          contentBase64: 'AB==',
+          witnesses: [],
+        },
+      });
+      assert.ok(badPadding.some((msg) => msg.includes('canonical base64')));
+    });
+
+    test('cloneMergeOperation reuses frozen availableMetadataReferences without copying', () => {
+      const refs = Object.freeze(Array.from({ length: 1000 }, (_, i) => `Catalog.Item${i}`));
+      const op = {
+        operationId: 'xml:1:node',
+        kind: 'xmlNodeReplace' as const,
+        sourceId: 'right-source',
+        snapshotId: 'snap-1',
+        nodeId: 'node-1',
+        xmlPatch: makePatch({ pointer: '/MetaDataObject[0]/Catalog[0]' }),
+      };
+      (op.xmlPatch as XmlPatchPayload).semanticContext = { availableMetadataReferences: refs };
+      const cloned = cloneMergeOperation(op);
+      assert.strictEqual(cloned.xmlPatch?.semanticContext?.availableMetadataReferences, refs);
+    });
+
+    test('validateMergePreflight handles 2,000+ operations in linear time and catches mismatches', () => {
+      const leftRoot = '/virtual/left';
+      const rightRoot = '/virtual/right';
+      const session = makeSession(leftRoot, rightRoot);
+      const count = 2000;
+      const candidates: MergeCandidate[] = Array.from({ length: count }, (_, i) => {
+        const fileUri = pathToFileURL(path.resolve(leftRoot, `Catalogs/Obj${i}.xml`)).toString();
+        const rightUri = pathToFileURL(path.resolve(rightRoot, `Catalogs/Obj${i}.xml`)).toString();
+        return {
+          kind: 'fileCopy' as const,
+          sourceId: 'right-source',
+          snapshotId: 'snap-1',
+          nodeId: `node-${i}`,
+          targetUri: fileUri,
+          expectedOldHash: 'a'.repeat(64),
+          newHash: 'b'.repeat(64),
+          fileOperation: {
+            kind: 'fileCopy' as const,
+            sourcePath: rightUri,
+            targetPath: fileUri,
+            expectedOldHash: 'a'.repeat(64),
+            sourceHash: 'b'.repeat(64),
+            destructive: false,
+          },
+        };
+      });
+      const currentTargetHashes = Object.fromEntries(candidates.map((c) => [c.targetUri!, c.expectedOldHash!]));
+      const prev = createMergePreview({
+        session,
+        previewId: 'bulk-preflight',
+        targetSourceId: 'left-source',
+        snapshotIds: { left: 'snap-left', right: 'snap-1' },
+        createdAt: '2026-12-24T00:00:00.000Z',
+        candidates,
+        currentTargetHashes,
+      });
+      assert.strictEqual(prev.ok, true);
+      if (!prev.ok) { return; }
+      session.approvePreview('bulk-preflight');
+      const backupPlan: BackupPlan = {
+        previewId: 'bulk-preflight',
+        strategy: 'copyBeforeWrite',
+        items: prev.preview.operations.map((op, i) => ({
+          operationId: op.operationId,
+          targetUri: op.targetUri!,
+          expectedOldHash: op.expectedOldHash!,
+          backupUri: `file:///backups/${i}.bak`,
+        })),
+      };
+      const rollbackPlan = {
+        previewId: 'bulk-preflight',
+        strategy: 'restoreBackups' as const,
+        items: prev.preview.operations.map((op, i) => ({
+          operationId: op.operationId,
+          targetUri: op.targetUri!,
+          backupUri: `file:///backups/${i}.bak`,
+          restoreHash: op.expectedOldHash!,
+        })),
+      };
+      const t0 = performance.now();
+      const preflight = validateMergePreflight({
+        session,
+        previewId: 'bulk-preflight',
+        approvedPreviewId: 'bulk-preflight',
+        currentTargetHashes,
+        backupPlan,
+        rollbackPlan,
+      });
+      const dt = performance.now() - t0;
+      assert.strictEqual(preflight.ok, true);
+      assert.ok(dt < 500, `validateMergePreflight took ${dt.toFixed(1)}ms for ${count} ops (expected O(N) < 500ms)`);
+
+      // Mismatch detection must still work
+      const brokenBackup = {
+        ...backupPlan,
+        items: backupPlan.items.map((item, i) => (i === 1500 ? { ...item, expectedOldHash: 'f'.repeat(64) } : item)),
+      };
+      const bad = validateMergePreflight({
+        session,
+        previewId: 'bulk-preflight',
+        approvedPreviewId: 'bulk-preflight',
+        currentTargetHashes,
+        backupPlan: brokenBackup,
+        rollbackPlan,
+      });
+      assert.strictEqual(bad.ok, false);
+      assert.ok(bad.diagnostics.some((d) => d.code === 'MERGE_BACKUP_PLAN_INCOMPLETE'));
+    });
+
+    test('verifyCapturedFileWriteWitnesses deduplicates shared witnesses across operations and catches contradictions', async () => {
+      const leftRoot = await makeTempDir('wit-dedup-left-');
+      const rightRoot = await makeTempDir('wit-dedup-right-');
+      const session = makeSession(leftRoot, rightRoot);
+      const sharedContent = '<Shared>ok</Shared>';
+      await fs.writeFile(path.join(rightRoot, 'Configuration.xml'), sharedContent, 'utf8');
+      const sharedHash = hashText(sharedContent);
+
+      const operations = Array.from({ length: 40 }, (_, i) => ({
+        operationId: `op-${i}`,
+        kind: 'fileWrite' as const,
+        sourceId: 'right-source',
+        snapshotId: 'snap-1',
+        nodeId: `node-${i}`,
+        targetUri: pathToFileURL(path.join(leftRoot, `File${i}.xml`)).toString(),
+        expectedOldHash: 'missing',
+        newHash: capturedFileWriteHash(Buffer.from(`<F>${i}</F>`).toString('base64'))!,
+        fileWrite: {
+          contentBase64: Buffer.from(`<F>${i}</F>`).toString('base64'),
+          witnesses: [{ sourceId: 'right-source', relativePath: 'Configuration.xml', expectedHash: sharedHash, kind: 'file' as const }],
+        },
+      }));
+
+      let readCount = 0;
+      const fsPromisesCjs = require('fs/promises') as typeof fs;
+      const origOpen = fsPromisesCjs.open;
+      const origReadFile = fsPromisesCjs.readFile;
+      fsPromisesCjs.open = (async (p: any, ...args: any[]) => {
+        if (typeof p === 'string' && p.endsWith('Configuration.xml')) { readCount += 1; }
+        return (origOpen as any).call(fsPromisesCjs, p, ...args);
+      }) as typeof fs.open;
+      fsPromisesCjs.readFile = (async (p: any, ...args: any[]) => {
+        if (typeof p === 'string' && p.endsWith('Configuration.xml')) { readCount += 1; }
+        return (origReadFile as any).call(fsPromisesCjs, p, ...args);
+      }) as typeof fs.readFile;
+      try {
+        const res = await verifyCapturedFileWriteWitnesses(operations, session, 'left-source');
+        assert.strictEqual(res.failures.length, 0);
+        assert.strictEqual(readCount, 1, `expected shared Configuration.xml witness to be read once, got ${readCount}`);
+      } finally {
+        fsPromisesCjs.open = origOpen;
+        fsPromisesCjs.readFile = origReadFile;
+      }
+
+      // Contradictory witness across two different operations must fail closed
+      const conflictingOps = [
+        operations[0]!,
+        {
+          ...operations[1]!,
+          fileWrite: {
+            ...operations[1]!.fileWrite,
+            witnesses: [{ sourceId: 'right-source', relativePath: 'Configuration.xml', expectedHash: '0'.repeat(64), kind: 'file' as const }],
+          },
+        },
+      ];
+      const conflictRes = await verifyCapturedFileWriteWitnesses(conflictingOps, session, 'left-source');
+      assert.ok(conflictRes.failures.length > 0, 'contradictory witnesses across operations must fail');
+    });
+
+    test('buildMergeMutationPlan deduplicates nested ensureDirectory steps with Set lookup', () => {
+      const rootPath = path.resolve('/virtual/root');
+      const actions = Array.from({ length: 100 }, (_, i) => {
+        const targetPath = path.join(rootPath, 'Catalogs', `Obj${i}`, 'Forms', 'Main', 'Ext', 'Form.xml');
+        return {
+          targetPath,
+          targetUri: pathToFileURL(targetPath).toString(),
+          operations: [{ operationId: `op-${i}`, kind: 'fileWrite' as const, sourceId: 'right-source', snapshotId: 'snap-1', nodeId: `n-${i}` }],
+          before: { state: 'missing' as const },
+          kind: 'writeFile' as const,
+          contentBase64: Buffer.from('<Form/>').toString('base64'),
+          backupPaths: [],
+        };
+      });
+      const plan = buildMergeMutationPlan(rootPath, actions);
+      const ensured = plan.steps.filter((s) => s.type === 'ensureDirectory').map((s) => s.targetPath.toLowerCase());
+      assert.strictEqual(ensured.length, new Set(ensured).size, 'ensureDirectory steps must be deduplicated');
+      // Shared Catalogs dir must appear exactly once
+      assert.strictEqual(ensured.filter((d) => d === path.join(rootPath, 'Catalogs').toLowerCase()).length, 1);
     });
   });
 });
