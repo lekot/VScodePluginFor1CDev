@@ -4,7 +4,7 @@ import type { CompareCancellationToken } from './compareCancellation';
 import { throwIfCompareCancelled } from './compareCancellation';
 import type { ConfigurationInventory } from './inventory/configurationInventory';
 import type { CompareSession } from './domain/compareSession';
-import type { MetadataIdentityMatch } from './domain/compareContracts';
+import type { MetadataIdentity, MetadataIdentityMatch } from './domain/compareContracts';
 import type { CompareJoinStrategy, MetadataObjectMatch, AdapterCompareResult } from './adapters/mergeAdapter';
 import { fileObjectAdapter } from './adapters/fileObjectAdapter';
 import { ambiguousArtifactPairResult, findArtifactPairs } from './adapters/artifactPairing';
@@ -235,6 +235,8 @@ function buildMetadataObjectMatches(input: {
   rightInventory: ConfigurationInventory;
   metadata: ReturnType<typeof matchMetadataIdentities>;
 }): MetadataObjectMatch[] {
+  const unmatchedLeft = filterSubsumedNestedSubsystems(input.metadata.unmatchedLeft);
+  const unmatchedRight = filterSubsumedNestedSubsystems(input.metadata.unmatchedRight);
   const matches: MetadataObjectMatch[] = [
     ...input.metadata.matches.map((identity: MetadataIdentityMatch) => ({
       left: findInventoryObjectByDescriptor(input.leftInventory, identity.left.filePath),
@@ -243,13 +245,13 @@ function buildMetadataObjectMatches(input: {
       leftIdentity: identity.left,
       rightIdentity: identity.right,
     })),
-    ...input.metadata.unmatchedLeft.map((identity) => ({
+    ...unmatchedLeft.map((identity) => ({
       left:
         findInventoryObjectByDescriptor(input.leftInventory, identity.filePath) ??
         (input.strategy === 'full' ? metadataIdentityToObjectUnit(identity) : undefined),
       leftIdentity: identity,
     })),
-    ...input.metadata.unmatchedRight.map((identity) => ({
+    ...unmatchedRight.map((identity) => ({
       right:
         findInventoryObjectByDescriptor(input.rightInventory, identity.filePath) ??
         (input.strategy === 'full' ? metadataIdentityToObjectUnit(identity) : undefined),
@@ -258,6 +260,31 @@ function buildMetadataObjectMatches(input: {
   ];
 
   return matches.filter((match) => match.left || match.right);
+}
+
+function filterSubsumedNestedSubsystems(identities: readonly MetadataIdentity[]): MetadataIdentity[] {
+  const subsystemKeys = new Set<string>();
+  for (const identity of identities) {
+    if (identity.metadataType === 'Subsystem') {
+      subsystemKeys.add(identity.qualifiedName.normalize('NFC').toLocaleLowerCase('en-US'));
+    }
+  }
+  if (subsystemKeys.size === 0) {
+    return [...identities];
+  }
+  return identities.filter((identity) => {
+    if (identity.metadataType !== 'Subsystem') {
+      return true;
+    }
+    const parts = identity.qualifiedName.split('.');
+    for (let len = 2; len < parts.length; len += 2) {
+      const ancestor = parts.slice(0, len).join('.').normalize('NFC').toLocaleLowerCase('en-US');
+      if (subsystemKeys.has(ancestor)) {
+        return false;
+      }
+    }
+    return true;
+  });
 }
 
 export function createCompareProgressThrottle(

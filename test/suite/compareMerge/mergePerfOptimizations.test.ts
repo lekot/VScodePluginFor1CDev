@@ -8,6 +8,7 @@ import { pathToFileURL } from 'url';
 import { metadataXmlAdapter } from '../../../src/compareMerge/adapters/xmlMetadataAdapter';
 import type { AdapterCompareInput, ConfigurationInventory } from '../../../src/compareMerge/adapters/mergeAdapter';
 import { buildConfigurationCompare } from '../../../src/compareMerge/configurationCompareService';
+import { summarizeCanonicalSelection } from '../../../src/compareMerge/configCompareTreePayload';
 import { ConfigurationCompareWorkspace } from '../../../src/compareMerge/configurationCompareWorkspace';
 import type { CompareTreeNode } from '../../../src/compareMerge/compareTreeTypes';
 import { CompareSession } from '../../../src/compareMerge/domain/compareSession';
@@ -1575,6 +1576,85 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
           assert.strictEqual(stateReads, 0, 'lightweight accessors must not read session.state');
         } finally {
           delete (session as unknown as { state?: unknown }).state;
+        }
+      } finally {
+        await fs.rm(tmp, { recursive: true, force: true });
+      }
+    });
+
+    test('select-all merge copies rightOnly parent and nested Subsystems cleanly without MERGE_OVERLAPPING_TARGETS', async () => {
+      const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cdt-nested-subsystem-merge-'));
+      try {
+        const leftRoot = path.join(tmp, 'left');
+        const rightRoot = path.join(tmp, 'right');
+        const backupsRoot = path.join(tmp, 'backups');
+        const writeXml = async (root: string, rel: string, content: string): Promise<void> => {
+          const full = path.join(root, rel);
+          await fs.mkdir(path.dirname(full), { recursive: true });
+          await fs.writeFile(full, content, 'utf8');
+        };
+        const cfgXml = (subs: readonly string[]): string =>
+          '<?xml version="1.0" encoding="UTF-8"?>\n' +
+          '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">' +
+          '<Configuration uuid="11111111-1111-1111-1111-111111111111">' +
+          '<Properties><Name>TestCfg</Name></Properties>' +
+          `<ChildObjects>${subs.map((s) => `<Subsystem>${s}</Subsystem>`).join('')}</ChildObjects>` +
+          '</Configuration></MetaDataObject>\n';
+        const subXml = (name: string, uuid: string, children: readonly string[] = []): string =>
+          '<?xml version="1.0" encoding="UTF-8"?>\n' +
+          '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">' +
+          `<Subsystem uuid="${uuid}">` +
+          `<Properties><Name>${name}</Name><Content/></Properties>` +
+          `<ChildObjects>${children.map((c) => `<Subsystem>${c}</Subsystem>`).join('')}</ChildObjects>` +
+          '</Subsystem></MetaDataObject>\n';
+
+        await writeXml(leftRoot, 'Configuration.xml', cfgXml(['Shared']));
+        await writeXml(leftRoot, 'Subsystems/Shared.xml', subXml('Shared', '22222222-2222-2222-2222-222222222222'));
+
+        await writeXml(rightRoot, 'Configuration.xml', cfgXml(['Shared', 'Parent']));
+        await writeXml(rightRoot, 'Subsystems/Shared.xml', subXml('Shared', '22222222-2222-2222-2222-222222222222', ['AddedChild']));
+        await writeXml(rightRoot, 'Subsystems/Shared/Subsystems/AddedChild.xml', subXml('AddedChild', '33333333-3333-3333-3333-333333333333', ['AddedGrandChild']));
+        await writeXml(rightRoot, 'Subsystems/Shared/Subsystems/AddedChild/Subsystems/AddedGrandChild.xml', subXml('AddedGrandChild', '44444444-4444-4444-4444-444444444444'));
+
+        await writeXml(rightRoot, 'Subsystems/Parent.xml', subXml('Parent', '55555555-5555-5555-5555-555555555555', ['Child', 'Leaf']));
+        await writeXml(rightRoot, 'Subsystems/Parent/Subsystems/Child.xml', subXml('Child', '66666666-6666-6666-6666-666666666666', ['GrandChild']));
+        await writeXml(rightRoot, 'Subsystems/Parent/Subsystems/Child/Subsystems/GrandChild.xml', subXml('GrandChild', '77777777-7777-7777-7777-777777777777'));
+        await writeXml(rightRoot, 'Subsystems/Parent/Subsystems/Leaf.xml', subXml('Leaf', '88888888-8888-8888-8888-888888888888'));
+
+        const compare = await buildConfigurationCompare({
+          leftRootPath: leftRoot,
+          rightRootPath: rightRoot,
+          backupRootPath: backupsRoot,
+        });
+        const ws = compare.workspace;
+        const execIds = ws.listMergeableNodeIds();
+        const summary = summarizeCanonicalSelection(ws.payload.root, execIds);
+        const del = new Set(summary.deletionNodeIds);
+        const rep = new Set(summary.replacementNodeIds);
+        const uiSelectAllIds = execIds.filter((id) => !del.has(id) && !rep.has(id));
+
+        const previewRes = await ws.createPreviewForNodeIds(uiSelectAllIds);
+        assert.strictEqual(previewRes.ok, true, JSON.stringify(!previewRes.ok ? previewRes.diagnostics : []));
+        if (!previewRes.ok) { return; }
+
+        const approveRes = ws.approvePreview(previewRes.preview.previewId);
+        assert.strictEqual(approveRes.ok, true);
+
+        const execRes = await ws.executeApprovedPreview(previewRes.preview.previewId, {
+          destructiveConfirmed: true,
+          refreshAfterExecute: false,
+        });
+        assert.strictEqual(execRes.ok, true, JSON.stringify(execRes.result?.failed ?? execRes.diagnostics));
+        assert.strictEqual(execRes.result?.failed.length, 0);
+
+        for (const rel of [
+          'Subsystems/Parent.xml',
+          'Subsystems/Parent/Subsystems/Child.xml',
+          'Subsystems/Parent/Subsystems/Child/Subsystems/GrandChild.xml',
+          'Subsystems/Parent/Subsystems/Leaf.xml',
+          'Subsystems/Shared/Subsystems/AddedChild/Subsystems/AddedGrandChild.xml',
+        ]) {
+          await fs.access(path.join(leftRoot, rel));
         }
       } finally {
         await fs.rm(tmp, { recursive: true, force: true });
