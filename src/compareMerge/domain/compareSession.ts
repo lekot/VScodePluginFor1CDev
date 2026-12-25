@@ -99,6 +99,10 @@ export class CompareSession {
     return this.#previewStore.canExecutePreview(previewId, this.createPreviewGuard());
   }
 
+  getPreviewTargetSourceId(previewId: string): string | undefined {
+    return this.#previewStore.getPreviewTargetSourceId(previewId);
+  }
+
   requireExecutablePreview(previewId: string): ComparePreview {
     return this.#previewStore.requireExecutablePreview(previewId, this.createPreviewGuard());
   }

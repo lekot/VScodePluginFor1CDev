@@ -859,10 +859,7 @@ function isStoredMergePreviewPayload(payload: unknown): payload is StoredMergePr
 }
 
 function findPreviewSourceId(session: CompareSession, previewId: string): string {
-  return (
-    session.state.previews.find((preview) => preview.previewId === previewId)?.targetSourceId ??
-    'unknown-source'
-  );
+  return session.getPreviewTargetSourceId(previewId) ?? 'unknown-source';
 }
 
 function isKeepTargetResolution(

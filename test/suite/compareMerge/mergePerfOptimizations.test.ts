@@ -1292,5 +1292,152 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
       // Shared Catalogs dir must appear exactly once
       assert.strictEqual(ensured.filter((d) => d === path.join(rootPath, 'Catalogs').toLowerCase()).length, 1);
     });
+
+    test('PreviewStore preserves frozen primitive arrays while cloning mutable arrays and frozen object arrays', () => {
+      const session = CompareSession.create({
+        sessionId: 'preview-store-frozen-test',
+        createdAt: '2026-12-25T10:00:00.000Z',
+        sources: [
+          { sourceId: 'left-source', side: 'left', kind: 'workspace', displayName: 'Left', rootUri: 'file:///left', writable: true },
+          { sourceId: 'right-source', side: 'right', kind: 'file', displayName: 'Right', rootUri: 'file:///right', writable: false },
+        ],
+      });
+      session.registerSnapshot({
+        snapshotId: 'snap-left', sourceId: 'left-source', snapshotRoot: 'file:///left', origin: 'file:///left',
+        createdAt: '2026-12-25T10:00:00.000Z', retentionUntil: '2026-12-25T12:00:00.000Z',
+        sourceRevision: 'l', readOnly: false, cleanupPolicy: 'manual', contentHash: 'l',
+      });
+      session.registerSnapshot({
+        snapshotId: 'snap-right', sourceId: 'right-source', snapshotRoot: 'file:///right', origin: 'file:///right',
+        createdAt: '2026-12-25T10:00:00.000Z', retentionUntil: '2026-12-25T12:00:00.000Z',
+        sourceRevision: 'r', readOnly: true, cleanupPolicy: 'manual', contentHash: 'r',
+      });
+
+      const frozenRefs = Object.freeze(['Catalog.A', 'Catalog.B', 1, true, null]);
+      const frozenObjs = Object.freeze([{ mutable: 'orig' }]);
+      const mutableArr = ['x', 'y'];
+
+      const created = session.createPreview({
+        previewId: 'prev-frozen',
+        targetSourceId: 'left-source',
+        snapshotIds: { left: 'snap-left', right: 'snap-right' },
+        createdAt: '2026-12-25T10:00:00.000Z',
+        summary: 'test',
+        payload: { frozenRefs, frozenObjs, mutableArr },
+      });
+
+      const p1 = created.payload as { frozenRefs: readonly unknown[]; frozenObjs: Array<{ mutable: string }>; mutableArr: string[] };
+      assert.strictEqual(p1.frozenRefs, frozenRefs, 'createPreview must reuse frozen primitive array reference');
+      assert.strictEqual(Object.isFrozen(p1.frozenRefs), true);
+      p1.frozenObjs[0]!.mutable = 'tampered';
+      p1.mutableArr.push('z');
+
+      const approved = session.approvePreview('prev-frozen');
+      const p2 = approved.payload as typeof p1;
+      assert.strictEqual(p2.frozenRefs, frozenRefs, 'approvePreview must reuse frozen primitive array reference');
+      assert.strictEqual(p2.frozenObjs[0]!.mutable, 'orig', 'frozen array with mutable object must be deep-cloned');
+      assert.deepStrictEqual(p2.mutableArr, ['x', 'y'], 'non-frozen array must be cloned');
+
+      const execPreview = session.requireExecutablePreview('prev-frozen');
+      assert.strictEqual((execPreview.payload as typeof p1).frozenRefs, frozenRefs);
+
+      assert.strictEqual(session.canExecutePreview('prev-frozen'), true);
+      assert.strictEqual(session.getPreviewTargetSourceId('prev-frozen'), 'left-source');
+      assert.strictEqual(session.getPreviewTargetSourceId('missing-preview'), undefined);
+
+      const executed = session.markPreviewExecuted('prev-frozen');
+      assert.strictEqual((executed.payload as typeof p1).frozenRefs, frozenRefs);
+    });
+
+    test('createMergePreview + approvePreview + validateMergePreflight preserve frozen 25k availableMetadataReferences across 2,000 XML ops', () => {
+      const session = CompareSession.create({
+        sessionId: 'preflight-frozen-scale',
+        createdAt: '2026-12-25T10:00:00.000Z',
+        sources: [
+          { sourceId: 'left-source', side: 'left', kind: 'workspace', displayName: 'Left', rootUri: 'file:///left', writable: true },
+          { sourceId: 'right-source', side: 'right', kind: 'file', displayName: 'Right', rootUri: 'file:///right', writable: false },
+        ],
+      });
+      session.registerSnapshot({
+        snapshotId: 'snap-left', sourceId: 'left-source', snapshotRoot: 'file:///left', origin: 'file:///left',
+        createdAt: '2026-12-25T10:00:00.000Z', retentionUntil: '2026-12-25T12:00:00.000Z',
+        sourceRevision: 'l', readOnly: false, cleanupPolicy: 'manual', contentHash: 'l',
+      });
+      session.registerSnapshot({
+        snapshotId: 'snap-right', sourceId: 'right-source', snapshotRoot: 'file:///right', origin: 'file:///right',
+        createdAt: '2026-12-25T10:00:00.000Z', retentionUntil: '2026-12-25T12:00:00.000Z',
+        sourceRevision: 'r', readOnly: true, cleanupPolicy: 'manual', contentHash: 'r',
+      });
+      const refs = Object.freeze(Array.from({ length: 25000 }, (_, i) => `Catalog.Obj${i}`));
+      const oldHash = 'a'.repeat(64);
+      const newHash = 'b'.repeat(64);
+      const currentTargetHashes: Record<string, string> = {};
+      const candidates: MergeCandidate[] = Array.from({ length: 2000 }, (_, i) => {
+        const targetUri = `file:///left/Catalogs/Obj${i}.xml`;
+        currentTargetHashes[targetUri] = oldHash;
+        const xmlPatch = makePatch({
+          filePath: targetUri,
+          pointer: '/MetaDataObject[0]/Catalog[0]/Properties[0]/Comment[0]',
+          expectedOldHash: oldHash,
+          newHash,
+          replacementXml: '<Comment>New</Comment>',
+        });
+        xmlPatch.semanticContext = { availableMetadataReferences: refs };
+        return {
+          kind: 'xmlNodeReplace',
+          sourceId: 'right-source',
+          snapshotId: 'snap-right',
+          nodeId: `node-${i}`,
+          targetUri,
+          expectedOldHash: oldHash,
+          newHash,
+          xmlPatch,
+        };
+      });
+      const previewRes = createMergePreview({
+        session,
+        previewId: 'prev-frozen-scale',
+        targetSourceId: 'left-source',
+        snapshotIds: { left: 'snap-left', right: 'snap-right' },
+        createdAt: '2026-12-25T10:00:00.000Z',
+        candidates,
+        currentTargetHashes,
+      });
+      assert.strictEqual(previewRes.ok, true);
+      if (!previewRes.ok) { return; }
+      assert.strictEqual(previewRes.preview.operations[0]!.xmlPatch?.semanticContext?.availableMetadataReferences, refs);
+      session.approvePreview('prev-frozen-scale');
+      const backupPlan: BackupPlan = {
+        previewId: 'prev-frozen-scale',
+        strategy: 'copyBeforeWrite',
+        items: previewRes.preview.operations.map((op) => ({
+          operationId: op.operationId,
+          targetUri: op.targetUri!,
+          backupUri: `file:///backups/${encodeURIComponent(op.operationId)}.bak`,
+          expectedOldHash: op.expectedOldHash!,
+        })),
+      };
+      const rollbackPlan = {
+        previewId: 'prev-frozen-scale',
+        strategy: 'restoreBackups' as const,
+        items: backupPlan.items.map((item) => ({
+          operationId: item.operationId,
+          targetUri: item.targetUri,
+          backupUri: item.backupUri,
+          restoreHash: item.expectedOldHash,
+        })),
+      };
+      const preflight = validateMergePreflight({
+        session,
+        previewId: 'prev-frozen-scale',
+        approvedPreviewId: 'prev-frozen-scale',
+        currentTargetHashes,
+        backupPlan,
+        rollbackPlan,
+      });
+      assert.strictEqual(preflight.ok, true);
+      assert.strictEqual(preflight.operations[0]!.xmlPatch?.semanticContext?.availableMetadataReferences, refs);
+      assert.strictEqual(preflight.operations[1999]!.xmlPatch?.semanticContext?.availableMetadataReferences, refs);
+    });
   });
 });
