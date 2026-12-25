@@ -151,6 +151,42 @@ export function metadataChildNameScope(name: string): string {
   return METADATA_FIELD_NAMES.has(name) ? 'Field' : name;
 }
 
+export type FormCommandReference =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'standard' }
+  | { readonly kind: 'itemStandard'; readonly itemName: string }
+  | { readonly kind: 'external' }
+  | { readonly kind: 'local'; readonly commandName: string };
+
+const FORM_ITEM_STANDARD_COMMAND_RE = /^Form\.Item\.([^.]+)\.StandardCommand\.[^.]+$/u;
+const COMMON_COMMAND_RE = /^CommonCommand\.[^.]+$/u;
+const METADATA_OBJECT_COMMAND_RE = /^[A-Za-z]+\.[^.]+\.(?:Command|StandardCommand)\.[^.]+$/u;
+const LEGACY_UUID_COMMAND_RE = /^\d+:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+export function classifyFormCommandReference(rawValue: string): FormCommandReference {
+  const value = rawValue.trim();
+  if (!value || value === '0') {
+    return { kind: 'none' };
+  }
+  if (value.startsWith('Form.StandardCommand.')) {
+    return { kind: 'standard' };
+  }
+  const itemMatch = FORM_ITEM_STANDARD_COMMAND_RE.exec(value);
+  if (itemMatch) {
+    return { kind: 'itemStandard', itemName: itemMatch[1]! };
+  }
+  if (value.startsWith('Form.Command.')) {
+    return { kind: 'local', commandName: value.slice('Form.Command.'.length) };
+  }
+  if (value.startsWith('Form.')) {
+    return { kind: 'local', commandName: value };
+  }
+  if (COMMON_COMMAND_RE.test(value) || METADATA_OBJECT_COMMAND_RE.test(value) || LEGACY_UUID_COMMAND_RE.test(value)) {
+    return { kind: 'external' };
+  }
+  return { kind: 'local', commandName: value };
+}
+
 function localName(name: string): string {
   return name.includes(':') ? name.slice(name.lastIndexOf(':') + 1) : name;
 }

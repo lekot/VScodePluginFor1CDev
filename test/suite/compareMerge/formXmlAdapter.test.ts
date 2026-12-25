@@ -351,6 +351,49 @@ suite('Form XML merge adapter', () => {
     assert.strictEqual(valid?.mergeable, true, 'ValidButton referencing existing command must stay mergeable');
     assert.strictEqual(std?.mergeable, true, 'StdButton referencing Form.StandardCommand must stay mergeable');
   });
+
+  test('supports Form.Item.StandardCommand, external commands, and legacy UUID commands while blocking missing item targets', async () => {
+    const left = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20">' +
+      '<Attributes/><Commands/>' +
+      '<AutoCommandBar name="FormCommandBar" id="-1"><ChildItems/></AutoCommandBar>' +
+      '<ChildItems><Table name="ExistingTable" id="10"><ContextMenu name="ExistingTableCtx" id="11"><ChildItems/></ContextMenu></Table></ChildItems></Form>';
+    const right = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20">' +
+      '<Attributes/><Commands/>' +
+      '<AutoCommandBar name="FormCommandBar" id="-1"><ChildItems>' +
+      '<Button name="CommonCmdBtn" id="20"><CommandName>CommonCommand.GlobalPrint</CommandName></Button>' +
+      '<Button name="DocCmdBtn" id="21"><CommandName>Document.SalesOrder.Command.Print</CommandName></Button>' +
+      '<Button name="CatStdBtn" id="22"><CommandName>Catalog.Products.StandardCommand.OpenList</CommandName></Button>' +
+      '<Button name="LegacyUuidBtn" id="23"><CommandName>10:0ae4bea5-23be-42a7-b69e-97b11b29c453</CommandName></Button>' +
+      '<Button name="MissingItemBtn" id="24"><CommandName>Form.Item.MissingTable.StandardCommand.Find</CommandName></Button>' +
+      '<Button name="UnknownFormCmdBtn" id="25"><CommandName>Form.Other.Foo</CommandName></Button>' +
+      '</ChildItems></AutoCommandBar>' +
+      '<ChildItems>' +
+      '<Table name="ExistingTable" id="10"><ContextMenu name="ExistingTableCtx" id="11"><ChildItems>' +
+      '<Button name="ExistingTableFind" id="30"><CommandName>Form.Item.ExistingTable.StandardCommand.Find</CommandName></Button>' +
+      '</ChildItems></ContextMenu></Table>' +
+      '<Table name="AddedTable" id="40"><ContextMenu name="AddedTableCtx" id="41"><ChildItems>' +
+      '<Button name="AddedTableFind" id="42"><CommandName>Form.Item.AddedTable.StandardCommand.Find</CommandName></Button>' +
+      '</ChildItems></ContextMenu></Table>' +
+      '<Table name="AddedBrokenTable" id="50"><ContextMenu name="AddedBrokenTableCtx" id="51"><ChildItems>' +
+      '<Button name="AddedBrokenTableFind" id="52"><CommandName>Form.Item.GhostTable.StandardCommand.Find</CommandName></Button>' +
+      '</ChildItems></ContextMenu></Table>' +
+      '</ChildItems></Form>';
+    const result = await formXmlAdapter.compare(makeInput({ left, right }));
+    const all = collectNodes(result.nodes, () => true);
+    for (const name of ['ExistingTableFind', 'AddedTable', 'CommonCmdBtn', 'DocCmdBtn', 'CatStdBtn', 'LegacyUuidBtn']) {
+      const node = all.find((n) => n.label === name);
+      assert.ok(node, `${name} should exist`);
+      assert.strictEqual(node!.mergeable, true, `${name} must remain mergeable`);
+      assert.strictEqual(result.candidateFactories.has(node!.id), true, `${name} must keep candidate factory`);
+    }
+    for (const name of ['MissingItemBtn', 'UnknownFormCmdBtn', 'AddedBrokenTable']) {
+      const node = all.find((n) => n.label === name);
+      assert.ok(node, `${name} should exist`);
+      assert.strictEqual(node!.mergeable, false, `${name} must be downgraded to readOnly`);
+      assert.strictEqual(node!.mergeState?.state, 'readOnly');
+      assert.strictEqual(result.candidateFactories.has(node!.id), false, `${name} must not keep candidate factory`);
+    }
+  });
 });
 
 function formWithGroups(sourceItems: string, destinationGroup: string): string {

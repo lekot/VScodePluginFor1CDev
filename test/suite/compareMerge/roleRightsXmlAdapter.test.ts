@@ -239,6 +239,56 @@ suite('Role Rights XML adapter', () => {
     const catalogObj = all.find((n) => n.kind === 'roleRightsObject' && n.status === 'rightOnly' && n.payloadRef?.toLowerCase().includes('catalog.products'));
     assert.ok(catalogObj?.mergeable, 'regular Catalog.Products rightOnly object must remain mergeable');
   });
+
+  test('downgrades unavailable rightOnly rights objects to readOnly while keeping existing and addable objects mergeable', async () => {
+    const left = '<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20">' +
+      '<setForNewObjects>false</setForNewObjects><setForAttributesByDefault>false</setForAttributesByDefault>' +
+      '<independentRightsOfChildObjects>false</independentRightsOfChildObjects>' +
+      '<object><name>Configuration.TargetCfg</name><right><name>Administration</name><value>false</value></right></object></Rights>';
+    const right = '<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20">' +
+      '<setForNewObjects>false</setForNewObjects><setForAttributesByDefault>false</setForAttributesByDefault>' +
+      '<independentRightsOfChildObjects>false</independentRightsOfChildObjects>' +
+      '<object><name>Configuration.TargetCfg</name><right><name>Administration</name><value>true</value></right></object>' +
+      '<object><name>Configuration.SourceCfg</name><right><name>Administration</name><value>true</value></right></object>' +
+      '<object><name>Catalog.Existing</name><right><name>Read</name><value>true</value></right></object>' +
+      '<object><name>Catalog.Addable</name><right><name>Read</name><value>true</value></right></object>' +
+      '<object><name>Document.AddableDoc</name><right><name>Read</name><value>true</value></right></object>' +
+      '<object><name>Constant.RenamedOldName</name><right><name>Read</name><value>true</value></right></object>' +
+      '<object><name>Catalog.Unavailable</name><right><name>Read</name><value>true</value></right></object>' +
+      '</Rights>';
+    const input = makeInput(left, right);
+    input.semanticValidationContext = {
+      availableMetadataReferences: ['Catalog.Existing'],
+      configurationName: 'TargetCfg',
+    };
+    input.addableMetadataReferences = ['Catalog.Addable', 'Document.AddableDoc'];
+    const compared = await roleRightsXmlAdapter.compare(input);
+    const all = collectNodes(compared.nodes);
+    const findObj = (name: string) => all.find((n) => n.kind === 'roleRightsObject' && n.payloadRef?.toLowerCase().includes(`rights-object%3d${name.toLowerCase()}`));
+    const findObjDecoded = (name: string) => all.find((n) => {
+      if (n.kind !== 'roleRightsObject' || !n.payloadRef) {return false;}
+      const decoded = decodeURIComponent(n.payloadRef).toLowerCase();
+      return decoded.endsWith(`rights-object=${name.toLowerCase()}]`);
+    });
+    const get = (name: string) => findObjDecoded(name) ?? findObj(name);
+
+    for (const allowed of ['Catalog.Existing', 'Catalog.Addable', 'Document.AddableDoc']) {
+      const node = get(allowed);
+      assert.ok(node, `${allowed} must remain visible`);
+      assert.strictEqual(node!.mergeable, true, `${allowed} must stay mergeable`);
+      assert.strictEqual(compared.candidateFactories.has(node!.id), true, `${allowed} must keep candidate factory`);
+    }
+    const targetCfgRight = all.find((n) => n.kind === 'xmlProperty' && n.leftValue === 'false' && n.rightValue === 'true');
+    assert.strictEqual(targetCfgRight?.mergeable, true, 'Configuration.TargetCfg must stay mergeable');
+
+    for (const blocked of ['Configuration.SourceCfg', 'Constant.RenamedOldName', 'Catalog.Unavailable']) {
+      const node = get(blocked);
+      assert.ok(node, `${blocked} must remain visible`);
+      assert.strictEqual(node!.mergeable, false, `${blocked} must be downgraded to readOnly`);
+      assert.strictEqual(node!.mergeState?.state, 'readOnly');
+      assert.strictEqual(compared.candidateFactories.has(node!.id), false, `${blocked} must not keep candidate factory`);
+    }
+  });
 });
 
 function rightsXml(values: { read: string; update: string; foreign: string; otherRead: string }, includeTargetOnly: boolean): string {

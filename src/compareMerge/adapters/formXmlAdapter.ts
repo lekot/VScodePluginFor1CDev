@@ -2,7 +2,7 @@ import * as path from 'path';
 
 import type { AdapterCompareInput, AdapterCompareResult, MergeAdapter } from './mergeAdapter';
 import { buildXmlAdapterResult } from './semanticXml/semanticXmlAdapter';
-import { SHARED_FORM_VALUE_STRUCTURES } from './semanticXml/semanticXmlPolicy';
+import { classifyFormCommandReference, SHARED_FORM_VALUE_STRUCTURES } from './semanticXml/semanticXmlPolicy';
 import { elementChildren, parseXmlDocument, textContent, type XmlElement } from '../xml/xmlDom';
 import { parseXmlAddressPointer } from '../xml/xmlAddress';
 
@@ -67,9 +67,11 @@ function markOrphanCommandButtonsReadOnly(
     return result;
   }
   const availableCommands = collectFormCommandNames(leftRoot);
+  const availableElements = collectFormElementNames(leftRoot);
   const rightElementsByKey = indexFormElementsByIdAndName(rightRoot);
-  const executableCommandKeys = collectExecutableRightOnlyCommandNames(result.nodes, result.candidateFactories, rightElementsByKey.byId);
-  for (const cmd of executableCommandKeys) {availableCommands.add(cmd);}
+  const executableRightOnly = collectExecutableRightOnlyInfo(result.nodes, result.candidateFactories, rightElementsByKey.byId);
+  for (const cmd of executableRightOnly.commands) {availableCommands.add(cmd);}
+  for (const elName of executableRightOnly.elements) {availableElements.add(elName);}
 
   const candidateFactories = new Map(result.candidateFactories);
   let changed = false;
@@ -78,7 +80,7 @@ function markOrphanCommandButtonsReadOnly(
     if (node.status === 'rightOnly' && node.mergeable && candidateFactories.has(node.id)) {
       const rightEl = findRightFormElement(node.payloadRef, rightElementsByKey.byId);
       if (rightEl) {
-        const missingCmd = findMissingCommandRef(rightEl, availableCommands);
+        const missingCmd = findMissingCommandRef(rightEl, availableCommands, availableElements);
         if (missingCmd) {
           candidateFactories.delete(node.id);
           changed = true;
@@ -128,25 +130,49 @@ function indexFormElementsByIdAndName(root: XmlElement): { byId: Map<string, Xml
   return { byId };
 }
 
-function collectExecutableRightOnlyCommandNames(
+function collectFormElementNames(root: XmlElement): Set<string> {
+  const names = new Set<string>();
+  const stack: XmlElement[] = [root];
+  while (stack.length > 0) {
+    const el = stack.pop()!;
+    const id = el.attributes.find((a) => a.localName === 'id')?.value;
+    const name = el.attributes.find((a) => a.localName === 'name')?.value?.trim();
+    if (id && name) {names.add(normalizeFormRef(name));}
+    for (const child of elementChildren(el)) {stack.push(child);}
+  }
+  return names;
+}
+
+function collectExecutableRightOnlyInfo(
   nodes: readonly AdapterCompareResult['nodes'][number][],
   candidateFactories: AdapterCompareResult['candidateFactories'],
   byId: ReadonlyMap<string, XmlElement>,
-): Set<string> {
-  const names = new Set<string>();
+): { commands: Set<string>; elements: Set<string> } {
+  const commands = new Set<string>();
+  const elements = new Set<string>();
   const stack = [...nodes];
   while (stack.length > 0) {
     const node = stack.pop()!;
     if (node.status === 'rightOnly' && node.mergeable && candidateFactories.has(node.id) && node.payloadRef?.startsWith('xmlPatch:')) {
       const rightEl = findRightFormElement(node.payloadRef, byId);
-      if (rightEl?.localName === 'Command') {
-        const name = rightEl.attributes.find((a) => a.localName === 'name')?.value?.trim();
-        if (name) {names.add(normalizeFormRef(name));}
+      if (rightEl) {
+        if (rightEl.localName === 'Command') {
+          const name = rightEl.attributes.find((a) => a.localName === 'name')?.value?.trim();
+          if (name) {commands.add(normalizeFormRef(name));}
+        }
+        const subStack: XmlElement[] = [rightEl];
+        while (subStack.length > 0) {
+          const sub = subStack.pop()!;
+          const id = sub.attributes.find((a) => a.localName === 'id')?.value;
+          const name = sub.attributes.find((a) => a.localName === 'name')?.value?.trim();
+          if (id && name) {elements.add(normalizeFormRef(name));}
+          for (const child of elementChildren(sub)) {subStack.push(child);}
+        }
       }
     }
     for (const child of node.children) {stack.push(child);}
   }
-  return names;
+  return { commands, elements };
 }
 
 function findRightFormElement(payloadRef: string | undefined, byId: ReadonlyMap<string, XmlElement>): XmlElement | undefined {
@@ -163,15 +189,23 @@ function findRightFormElement(payloadRef: string | undefined, byId: ReadonlyMap<
   return undefined;
 }
 
-function findMissingCommandRef(element: XmlElement, availableCommands: ReadonlySet<string>): string | undefined {
+function findMissingCommandRef(
+  element: XmlElement,
+  availableCommands: ReadonlySet<string>,
+  availableElements: ReadonlySet<string>,
+): string | undefined {
   const stack: XmlElement[] = [element];
   while (stack.length > 0) {
     const el = stack.pop()!;
     if (el.localName === 'CommandName') {
       const value = textContent(el).trim();
-      if (value && value !== '0' && !value.startsWith('Form.StandardCommand.')) {
-        const command = value.startsWith('Form.Command.') ? value.slice('Form.Command.'.length) : value;
-        if (!availableCommands.has(normalizeFormRef(command)) && !availableCommands.has(normalizeFormRef(value))) {
+      const ref = classifyFormCommandReference(value);
+      if (ref.kind === 'itemStandard') {
+        if (!availableElements.has(normalizeFormRef(ref.itemName))) {
+          return value;
+        }
+      } else if (ref.kind === 'local') {
+        if (!availableCommands.has(normalizeFormRef(ref.commandName)) && !availableCommands.has(normalizeFormRef(value))) {
           return value;
         }
       }

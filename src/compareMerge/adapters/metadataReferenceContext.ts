@@ -17,6 +17,7 @@ export interface MetadataReferenceContextInput {
 
 export interface MetadataReferenceContext {
   availableMetadataReferences?: readonly string[];
+  addableMetadataReferences?: readonly string[];
   configurationName?: string;
   ownerDescriptorVersions?: { target: string; incoming: string };
   witnesses: readonly MergeFileWitness[];
@@ -33,6 +34,7 @@ export function attachMetadataReferenceContext(
         ...(context.configurationName ? { configurationName: context.configurationName } : {}),
         ...(context.ownerDescriptorVersions ? { ownerDescriptorVersions: { ...context.ownerDescriptorVersions } } : {}),
       };
+  input.addableMetadataReferences = context.addableMetadataReferences;
   input.semanticContextWitnesses = context.witnesses;
 }
 

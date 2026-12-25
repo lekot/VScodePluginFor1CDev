@@ -3,7 +3,8 @@ import * as path from 'path';
 
 import type { AdapterCompareInput, AdapterCompareResult, MergeAdapter, XmlPatchPayload } from './mergeAdapter';
 import { buildXmlAdapterResult } from './semanticXml/semanticXmlAdapter';
-import { namespaceUriForName } from './semanticXml/semanticXmlIdentity';
+import { namespaceUriForName, normalizeReferenceValue } from './semanticXml/semanticXmlIdentity';
+import { getNormalizedMetadataReferenceSet } from './semanticXml/semanticXmlSourceWitnesses';
 import { ROLE_RIGHTS_NAMESPACE } from './semanticXml/semanticXmlRights';
 import { localFilePath } from './semanticXml/semanticXmlAdapterUtils';
 import { projectRoleRightsPair, type RoleRightsProjectionIssue } from './roleRightsEffectiveProjection';
@@ -53,17 +54,31 @@ export const roleRightsXmlAdapter: MergeAdapter = {
       ? [...projection.issues, { scope: 'file' as const, reason: rawWitnessIssue }]
       : projection.issues;
     const withIssues = applyRoleRightsProjectionIssues(result, issues, targetFilePath);
-    return markForeignConfigurationRightsReadOnly(withIssues, input.semanticValidationContext?.configurationName, targetFilePath);
+    return markUnavailableRightsObjectsReadOnly(
+      withIssues,
+      input.semanticValidationContext?.configurationName,
+      input.semanticValidationContext?.availableMetadataReferences,
+      input.addableMetadataReferences,
+      targetFilePath,
+    );
   },
 };
 
-function markForeignConfigurationRightsReadOnly(
+function markUnavailableRightsObjectsReadOnly(
   result: AdapterCompareResult,
   targetConfigurationName: string | undefined,
+  availableMetadataReferences: readonly string[] | undefined,
+  addableMetadataReferences: readonly string[] | undefined,
   targetFilePath: string,
 ): AdapterCompareResult {
-  if (!targetConfigurationName) {return result;}
-  const targetKey = normalizeName(targetConfigurationName);
+  if (!targetConfigurationName && availableMetadataReferences === undefined) {return result;}
+  const targetKey = targetConfigurationName ? normalizeName(targetConfigurationName) : undefined;
+  const availableSet = availableMetadataReferences !== undefined
+    ? getNormalizedMetadataReferenceSet(availableMetadataReferences)
+    : undefined;
+  const addableSet = addableMetadataReferences
+    ? getNormalizedMetadataReferenceSet(addableMetadataReferences)
+    : undefined;
   const candidateFactories = new Map(result.candidateFactories);
   let changed = false;
   const visit = (node: AdapterCompareResult['nodes'][number]): AdapterCompareResult['nodes'][number] => {
@@ -75,22 +90,41 @@ function markForeignConfigurationRightsReadOnly(
         try {segments = parseXmlAddressPointer(pointer);} catch {segments = undefined;}
         const objSeg = segments?.find((seg) => seg.localName === 'object' && seg.selector.startsWith('rights-object='));
         const qualified = objSeg?.selector.slice('rights-object='.length) ?? '';
-        const dotIdx = qualified.indexOf('.');
-        if (dotIdx > 0 && normalizeName(qualified.slice(0, dotIdx)) === 'configuration') {
-          const otherName = qualified.slice(dotIdx + 1);
-          if (otherName && normalizeName(otherName) !== targetKey) {
-            candidateFactories.delete(node.id);
-            changed = true;
-            return {
-              ...node,
-              mergeable: false,
-              mergeState: {
-                state: 'readOnly',
-                reason: `Право относится к корневой конфигурации источника «${otherName}», а не к целевой «${targetConfigurationName}».`,
-                targetFilePath,
-              },
-              children,
-            };
+        const parts = qualified.split('.');
+        if (parts.length >= 2) {
+          const typeKey = normalizeName(parts[0]!);
+          if (typeKey === 'configuration') {
+            const otherName = parts.slice(1).join('.');
+            if (targetKey && otherName && normalizeName(otherName) !== targetKey) {
+              candidateFactories.delete(node.id);
+              changed = true;
+              return {
+                ...node,
+                mergeable: false,
+                mergeState: {
+                  state: 'readOnly',
+                  reason: `Право относится к корневой конфигурации источника «${otherName}», а не к целевой «${targetConfigurationName}».`,
+                  targetFilePath,
+                },
+                children,
+              };
+            }
+          } else if (availableSet !== undefined) {
+            const rootRef = normalizeReferenceValue(parts.slice(0, 2).join('.'));
+            if (!availableSet.has(rootRef) && !(addableSet?.has(rootRef) ?? false)) {
+              candidateFactories.delete(node.id);
+              changed = true;
+              return {
+                ...node,
+                mergeable: false,
+                mergeState: {
+                  state: 'readOnly',
+                  reason: `Объект прав «${qualified}» отсутствует в целевой конфигурации и не может быть добавлен в текущем сравнении.`,
+                  targetFilePath,
+                },
+                children,
+              };
+            }
           }
         }
       }

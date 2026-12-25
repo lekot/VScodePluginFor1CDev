@@ -12,6 +12,7 @@ import {
   hasCfeMetadataMarker,
   localXmlName as localName,
   namespaceUriForName,
+  normalizeReferenceValue,
 } from './semanticXmlIdentity';
 import {
   HARD_DIAGNOSTIC_CODES,
@@ -20,7 +21,7 @@ import {
   isKnownMetadataStructure,
   QUALIFIER_NAMES,
 } from './semanticXmlPolicy';
-import { buildXmlSourceWitnesses } from './semanticXmlSourceWitnesses';
+import { buildXmlSourceWitnesses, getNormalizedMetadataReferenceSet } from './semanticXmlSourceWitnesses';
 import {
   findIdentityMismatches,
   identityMismatchCode,
@@ -608,6 +609,51 @@ function compareElement(input: {
       );
     }
   }
+  if (
+    input.context.kind === 'metadataXml' &&
+    !input.left &&
+    input.right &&
+    localName(input.parent.name) === 'Content' &&
+    localName(input.parent.parent?.name ?? '') === 'Properties' &&
+    localName(input.parent.parent?.parent?.name ?? '') === 'Subsystem' &&
+    isMetadataObjectRefItem(element.dom)
+  ) {
+    const ref = element.text?.trim() ?? '';
+    if (ref && !isKnownOrAddableMetadataReference(ref, input.context.input)) {
+      return readOnlyPropertyNode(
+        element,
+        input.status,
+        input.location,
+        input.context,
+        `Ссылка подсистемы «${ref}» отсутствует в целевой конфигурации и не может быть добавлена в текущем сравнении.`
+      );
+    }
+  }
+  if (
+    input.context.kind === 'metadataXml' &&
+    !input.left &&
+    input.right &&
+    localName(element.name) === 'Content' &&
+    localName(input.parent.name) === 'Properties' &&
+    localName(input.parent.parent?.name ?? '') === 'Subsystem'
+  ) {
+    const hasUnavailableRef = element.children.some((child) => {
+      if (!isMetadataObjectRefItem(child.dom)) {return false;}
+      const ref = child.text?.trim() ?? '';
+      return Boolean(ref) && !isKnownOrAddableMetadataReference(ref, input.context.input);
+    });
+    if (hasUnavailableRef) {
+      return readOnlyNode(
+        element,
+        input.left,
+        input.status,
+        input.location,
+        input.context,
+        input.depth,
+        'Раздел Content содержит ссылки на объекты, отсутствующие в целевой конфигурации и недоступные для добавления.'
+      );
+    }
+  }
   if (!input.left || !input.right) {
     const unsafeNewLeaf = unsupportedSubtreeReason(
       element,
@@ -827,6 +873,15 @@ function isFileBackedMetadataRegistration(
   return kind === 'metadataXml' &&
     localName(parent.name) === 'ChildObjects' &&
     ['Form', 'Template', 'Command'].includes(localName(element.name));
+}
+
+function isKnownOrAddableMetadataReference(ref: string, input: AdapterCompareInput): boolean {
+  const available = input.semanticValidationContext?.availableMetadataReferences;
+  if (available === undefined) {return true;}
+  const key = normalizeReferenceValue(ref);
+  if (getNormalizedMetadataReferenceSet(available).has(key)) {return true;}
+  const addable = input.addableMetadataReferences;
+  return addable ? getNormalizedMetadataReferenceSet(addable).has(key) : false;
 }
 
 function isDefaultObjectFormReference(
