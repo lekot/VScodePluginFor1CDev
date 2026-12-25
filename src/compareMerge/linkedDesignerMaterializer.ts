@@ -42,7 +42,7 @@ export async function materializeLinkedDesignerSelection(
   const selectedCandidates: MergeCandidate[] = [];
   const rootMutations: RootObjectConfigurationMutation[] = [];
   const selectedRootProperties: ConfigurationRootPropertySelection[] = [];
-  const sourceRoots = new Set(input.session.state.sources.map((source) => source.sourceId));
+  const sourceRoots = input.session.getSourceIds();
 
   if (nodeIds.length === 0) {return { ok: false, diagnostics: [blocked('Выберите хотя бы одно поддерживаемое изменение.', input.sourceId)] };}
   const rootSelections = input.rootProperties
@@ -598,7 +598,7 @@ async function verifyLinkedCandidateWitnesses(
     [input.targetSourceId, input.targetRootPath],
     [input.sourceId, input.sourceRootPath],
   ]);
-  const sourceIds = new Set(input.session.state.sources.map((source) => source.sourceId));
+  const sourceIds = input.session.getSourceIds();
   const uniqueByKey = new Map<string, { witness: MergeFileWitness; nodeId: string }>();
   for (const candidate of candidates) {
     const witnesses = [

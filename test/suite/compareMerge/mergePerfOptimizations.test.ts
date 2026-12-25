@@ -30,7 +30,7 @@ import {
   verifyCapturedFileWriteWitnesses,
 } from '../../../src/compareMerge/merge/capturedFileWrite';
 import { buildMergeMutationPlan } from '../../../src/compareMerge/merge/mergeMutationPlan';
-import { cloneMergeOperation } from '../../../src/compareMerge/merge/mergePreview';
+import { cloneMergeOperation, MISSING_TARGET_HASH } from '../../../src/compareMerge/merge/mergePreview';
 import {
   buildRootObjectConfigurationContent,
   buildRootObjectConfigurationContentBatch,
@@ -1438,6 +1438,147 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
       assert.strictEqual(preflight.ok, true);
       assert.strictEqual(preflight.operations[0]!.xmlPatch?.semanticContext?.availableMetadataReferences, refs);
       assert.strictEqual(preflight.operations[1999]!.xmlPatch?.semanticContext?.availableMetadataReferences, refs);
+    });
+
+    test('validateMergePreflight and verifyCapturedFileWriteWitnesses never read session.state', async () => {
+      const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cdt-session-state-hotloop-'));
+      try {
+        const leftRoot = path.join(tmp, 'left');
+        const rightRoot = path.join(tmp, 'right');
+        await fs.mkdir(leftRoot, { recursive: true });
+        await fs.mkdir(rightRoot, { recursive: true });
+        const witnessBytes = Buffer.from('<MetaDataObject/>', 'utf8');
+        const witnessHash = createHash('sha256').update(witnessBytes).digest('hex');
+        await fs.writeFile(path.join(rightRoot, 'Configuration.xml'), witnessBytes);
+
+        const session = makeSession(leftRoot, rightRoot);
+        const xmlPayload = '<Comment>New</Comment>';
+        const fileBytes = Buffer.from('hello world', 'utf8');
+        const fileBase64 = fileBytes.toString('base64');
+        const fileHash = createHash('sha256').update(fileBytes).digest('hex');
+        const oldHash = 'a'.repeat(64);
+        const newHash = 'b'.repeat(64);
+        const currentTargetHashes: Record<string, string> = {};
+        const candidates: MergeCandidate[] = [];
+
+        for (let i = 0; i < 50; i += 1) {
+          const xmlUri = pathToFileURL(path.join(leftRoot, `Cat${i}.xml`)).toString();
+          currentTargetHashes[xmlUri] = oldHash;
+          const xmlPatch = makePatch({
+            filePath: xmlUri,
+            pointer: '/MetaDataObject[0]/Catalog[0]/Properties[0]/Comment[0]',
+            expectedOldHash: oldHash,
+            newHash,
+            replacementXml: xmlPayload,
+            semanticKind: 'metadataXml',
+          });
+          xmlPatch.sourceWitnesses = [{ sourceId: 'right-source', relativePath: 'Configuration.xml', expectedHash: witnessHash, kind: 'file' }];
+          candidates.push({
+            kind: 'xmlNodeReplace',
+            sourceId: 'right-source',
+            snapshotId: 'snap-1',
+            nodeId: `xml-${i}`,
+            targetUri: xmlUri,
+            expectedOldHash: oldHash,
+            newHash,
+            xmlPatch,
+          });
+
+          const fileUri = pathToFileURL(path.join(leftRoot, `File${i}.txt`)).toString();
+          currentTargetHashes[fileUri] = MISSING_TARGET_HASH;
+          candidates.push({
+            kind: 'fileWrite',
+            sourceId: 'right-source',
+            snapshotId: 'snap-1',
+            nodeId: `fw-${i}`,
+            targetUri: fileUri,
+            expectedOldHash: MISSING_TARGET_HASH,
+            newHash: fileHash,
+            previewPath: `File${i}.txt`,
+            previewEffect: 'create',
+            fileWrite: {
+              contentBase64: fileBase64,
+              witnesses: [{ sourceId: 'right-source', relativePath: 'Configuration.xml', expectedHash: witnessHash, kind: 'file' }],
+            },
+          });
+        }
+
+        const previewRes = createMergePreview({
+          session,
+          previewId: 'prev-no-state',
+          targetSourceId: 'left-source',
+          snapshotIds: { left: 'snap-left', right: 'snap-1' },
+          createdAt: '2026-12-25T10:00:00.000Z',
+          candidates,
+          currentTargetHashes,
+        });
+        assert.strictEqual(previewRes.ok, true, JSON.stringify(!previewRes.ok ? previewRes.diagnostics : []));
+        if (!previewRes.ok) { return; }
+        session.approvePreview('prev-no-state');
+
+        const backupPlan: BackupPlan = {
+          previewId: 'prev-no-state',
+          strategy: 'copyBeforeWrite',
+          items: previewRes.preview.operations.map((op) => ({
+            operationId: op.operationId,
+            targetUri: op.targetUri!,
+            backupUri: pathToFileURL(path.join(tmp, `${encodeURIComponent(op.operationId)}.bak`)).toString(),
+            expectedOldHash: op.expectedOldHash!,
+          })),
+        };
+        const rollbackPlan = {
+          previewId: 'prev-no-state',
+          strategy: 'restoreBackups' as const,
+          items: backupPlan.items.map((item) => ({
+            operationId: item.operationId,
+            targetUri: item.targetUri,
+            backupUri: item.backupUri,
+            restoreHash: item.expectedOldHash,
+          })),
+        };
+
+        // Spy on session.state getter — must NEVER be read by validateMergePreflight or verifyCapturedFileWriteWitnesses
+        const origDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(session), 'state')!;
+        let stateReads = 0;
+        Object.defineProperty(session, 'state', {
+          configurable: true,
+          get() {
+            stateReads += 1;
+            return origDesc.get!.call(this);
+          },
+        });
+        try {
+          const preflight = validateMergePreflight({
+            session,
+            previewId: 'prev-no-state',
+            approvedPreviewId: 'prev-no-state',
+            currentTargetHashes,
+            backupPlan,
+            rollbackPlan,
+          });
+          assert.strictEqual(preflight.ok, true);
+          assert.strictEqual(stateReads, 0, `validateMergePreflight must not read session.state (got ${stateReads})`);
+
+          const witnessRes = await verifyCapturedFileWriteWitnesses(preflight.operations, session, 'left-source');
+          assert.strictEqual(witnessRes.failures.length, 0);
+          assert.strictEqual(stateReads, 0, `verifyCapturedFileWriteWitnesses must not read session.state (got ${stateReads})`);
+
+          const sources = session.getSources();
+          sources[0]!.displayName = 'tampered';
+          assert.strictEqual(session.getSources()[0]!.displayName, 'left');
+          const snapshots = session.getSnapshots();
+          snapshots[0]!.contentHash = 'tampered';
+          assert.strictEqual(session.getSnapshots()[0]!.contentHash, 'left-hash');
+          const sourceIds = session.getSourceIds();
+          sourceIds.add('injected');
+          assert.strictEqual(session.getSourceIds().has('injected'), false);
+          assert.strictEqual(stateReads, 0, 'lightweight accessors must not read session.state');
+        } finally {
+          delete (session as unknown as { state?: unknown }).state;
+        }
+      } finally {
+        await fs.rm(tmp, { recursive: true, force: true });
+      }
     });
   });
 });

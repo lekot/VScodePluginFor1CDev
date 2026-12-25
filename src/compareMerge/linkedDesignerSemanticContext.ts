@@ -85,7 +85,7 @@ async function captureOwnerDescriptor(
 }
 
 function sourceId(session: CompareSession, side: 'left' | 'right'): string {
-  return session.state.sources.find((source) => source.side === side)?.sourceId ?? `${side}-source`;
+  return session.getSources().find((source) => source.side === side)?.sourceId ?? `${side}-source`;
 }
 
 function samePath(left: string, right: string): boolean {

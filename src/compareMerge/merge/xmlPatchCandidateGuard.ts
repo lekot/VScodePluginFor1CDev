@@ -157,7 +157,7 @@ export function validateXmlPatchCandidate(
   }
   diagnostics.push(...validateMergeFileWitnesses(
     sourceWitnesses,
-    session ? new Set(session.state.sources.map((source) => source.sourceId)) : new Set([candidate.sourceId]),
+    session ? session.getSourceIds() : new Set([candidate.sourceId]),
   ).map((message) => compareMessage({
     severity: 'error', code: 'MERGE_XML_SOURCE_WITNESS_INVALID', sourceId: candidate.sourceId,
     nodeId: candidate.nodeId, path: candidate.targetUri, suggestedAction: message,

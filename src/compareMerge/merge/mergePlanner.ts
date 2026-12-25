@@ -260,7 +260,7 @@ function candidateToOperation(
     diagnostics.push(...validateCapturedFileWriteOperation(candidate, input.session));
   }
   if (candidate.sourceWitnesses !== undefined) {
-    const sourceIds = new Set(input.session.state.sources.map((source) => source.sourceId));
+    const sourceIds = input.session.getSourceIds();
     diagnostics.push(...validateMergeFileWitnesses(candidate.sourceWitnesses, sourceIds).map((message) =>
       compareMessage({
         severity: 'error', code: 'MERGE_SOURCE_WITNESS_INVALID', sourceId: candidate.sourceId,

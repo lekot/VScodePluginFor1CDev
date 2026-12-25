@@ -237,7 +237,7 @@ export function validateCapturedFileWriteOperation(
   session?: CompareSession,
 ): CompareMessage[] {
   const sourceIds = session
-    ? new Set(session.state.sources.map((source) => source.sourceId))
+    ? session.getSourceIds()
     : undefined;
   return validateCapturedFileWriteContract(candidate, sourceIds).map((message) => compareMessage({
     severity: 'error',
@@ -256,7 +256,7 @@ export async function verifyCapturedFileWriteWitnesses(
   targetSourceId: string,
   cachedFileWriteHashes?: ReadonlyMap<string, string>,
 ): Promise<MergeFileWitnessCheckResult> {
-  const sourceIds = new Set(session.state.sources.map((source) => source.sourceId));
+  const sourceIds = session.getSourceIds();
   const failures: MergeFileWitnessFailure[] = [];
   const targetAssertions = new Map<string, MergeWitnessAssertion>();
   const verifiedFileWriteHashes = new Map<string, string>();
@@ -505,8 +505,7 @@ async function checkWitness(
   session: CompareSession,
   witness: MergeFileWitness,
 ): Promise<{ targetPath: string; snapshot: MergePathSnapshot } | { failure: FileWriteResolutionFailure }> {
-  const state = session.state;
-  const source = state.sources.find((item) => item.sourceId === witness.sourceId);
+  const source = session.getSources().find((item) => item.sourceId === witness.sourceId);
   if (!source) {
     return { failure: { code: 'MERGE_WITNESS_SOURCE_MISSING', message: 'A file-write witness source is not part of the current compare session.' } };
   }

@@ -45,6 +45,18 @@ export class CompareSession {
     return cloneSessionState(this.sessionState);
   }
 
+  getSources(): CompareSource[] {
+    return this.sessionState.sources.map(cloneSource);
+  }
+
+  getSnapshots(): CompareSnapshot[] {
+    return this.sessionState.snapshots.map(cloneSnapshot);
+  }
+
+  getSourceIds(): Set<string> {
+    return new Set(this.sessionState.sources.map((source) => source.sourceId));
+  }
+
   registerSnapshot(snapshot: CompareSnapshot): CompareSnapshot {
     const source = this.requireSource(snapshot.sourceId);
     const storedSnapshot = { ...snapshot };

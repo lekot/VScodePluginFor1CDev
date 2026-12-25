@@ -328,7 +328,7 @@ export async function executeBslMergePreview(
     return result;
   }
 
-  const rightRootUri = input.session.state.sources.find((source) => source.side === 'right')?.rootUri;
+  const rightRootUri = input.session.getSources().find((source) => source.side === 'right')?.rootUri;
   const rightRootPath = rightRootUri ? uriToPath(rightRootUri) : undefined;
   if (!rightRootPath) {
     result.failed.push(failureForPreview(
@@ -1460,7 +1460,7 @@ function failureForPreview(
 }
 
 function targetRootUriFor(session: CompareSession, targetSourceId: string): string | undefined {
-  return session.state.sources.find((source) => source.sourceId === targetSourceId)?.rootUri;
+  return session.getSources().find((source) => source.sourceId === targetSourceId)?.rootUri;
 }
 
 function sourceRootUriFor(
@@ -1468,10 +1468,9 @@ function sourceRootUriFor(
   sourceId: string,
   snapshotId: string
 ): string | undefined {
-  const state = session.state;
   return (
-    state.snapshots.find((snapshot) => snapshot.snapshotId === snapshotId)?.snapshotRoot ??
-    state.sources.find((source) => source.sourceId === sourceId)?.rootUri
+    session.getSnapshots().find((snapshot) => snapshot.snapshotId === snapshotId)?.snapshotRoot ??
+    session.getSources().find((source) => source.sourceId === sourceId)?.rootUri
   );
 }
 
