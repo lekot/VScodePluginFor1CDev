@@ -57,6 +57,9 @@ docs/features/agent-api/*
 !docs/features/diagnostics/
 docs/features/diagnostics/*
 !docs/features/diagnostics/diagnostics-summary-field-dictionary.md
+!docs/guides/
+docs/guides/*
+!docs/guides/*.md
 suite-reports/
 AGENTS.md
 # Specs (tracked only on branch local-specs, not pushed to origin)

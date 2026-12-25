@@ -42,12 +42,34 @@ npm test
 4. Если suite должен постоянно выполняться через `test-suite.bat` и `npm run test:ci`, зарегистрируйте его в `test/suite/coreSuites.ts`.
 5. Запустите `npm test`; `test-suite.bat` и `test:ci` используют динамический core-список через `out/test/runCore.js`, поэтому список файлов в батнике не редактируется.
 
+### Режим watch
+
+```bash
+npm run watch
+```
+
 ### Линтинг и форматирование
 
 ```bash
 npm run lint
 npm run format
 ```
+
+Быстрая проверка перед PR (архитектурные гарды, строгий линт, линт async для тестовых entrypoints, core-набор без VS Code):
+
+```bash
+npm run verify
+```
+
+## Поток данных и производительность
+
+```text
+Workspace → FormatDetector → MetadataParser → TreeNode → TreeDataProvider → VS Code Tree View
+```
+
+- **Ленивая загрузка**: дочерние элементы загружаются только при развёртывании узла.
+- **Кэширование**: используется `Map` для быстрого поиска узлов по ID.
+- **Асинхронность**: все операции ввода-вывода выполняются асинхронно.
 
 ## Отладка расширения
 
