@@ -71,7 +71,7 @@
       "reason": "Roles rights editor webview provider (#201)"
     },
     "src/services/configurationSession/mutationPlan.ts": {
-      "maxLines": 1880,
+      "maxLines": 1854,
       "reason": "Mutation plan execution and snapshot engine (#201)"
     },
     "src/services/elementOperations.ts": {

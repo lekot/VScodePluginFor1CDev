@@ -5002,4 +5002,138 @@ suite('MutationPlanExecutor', () => {
       (err: MutationPlanError) => err.code === 'RECOVERY_REQUIRED',
     );
   });
+
+  test('validatePlan scales linearly on 5,000+ nested ensureDirectory and writeFile steps', async () => {
+    const markerPath = path.join(tempDir, 'marker.txt');
+    await fs.promises.writeFile(markerPath, 'ok', 'utf8');
+    const markerHash = hashContent('ok');
+    const steps: MutationStep[] = [
+      { type: 'assertFile', targetPath: markerPath, expected: { state: 'file', hash: markerHash } },
+    ];
+    const ensured = new Set<string>();
+    const addEnsure = (dir: string): void => {
+      if (ensured.has(dir)) { return; }
+      ensured.add(dir);
+      steps.push({ type: 'ensureDirectory', targetPath: dir });
+    };
+    const count = 1200;
+    const payload = Buffer.from('<Form/>', 'utf8').toString('base64');
+    const payloadHash = hashContent(Buffer.from('<Form/>', 'utf8'));
+    for (let i = 0; i < count; i += 1) {
+      const d1 = path.join(tempDir, 'Catalogs');
+      const d2 = path.join(d1, `Obj${i}`);
+      const d3 = path.join(d2, 'Forms');
+      const d4 = path.join(d3, 'Main');
+      const d5 = path.join(d4, 'Ext');
+      addEnsure(d1);
+      addEnsure(d2);
+      addEnsure(d3);
+      addEnsure(d4);
+      addEnsure(d5);
+      steps.push({
+        type: 'writeFile',
+        targetPath: path.join(d5, 'Form.xml'),
+        content: payload,
+        encoding: 'base64',
+        contentHash: payloadHash,
+        expected: { state: 'missing' },
+      });
+    }
+    // Deliberate final conflict forces validatePlan to validate EVERY prior step without executing writes.
+    steps.push({
+      type: 'writeFile',
+      targetPath: path.join(tempDir, 'Catalogs', 'Obj0', 'Forms', 'Main', 'Ext', 'Form.xml'),
+      content: payload,
+      encoding: 'base64',
+      contentHash: payloadHash,
+      expected: { state: 'file', hash: '0'.repeat(64) },
+    });
+
+    const t0 = Date.now();
+    await assert.rejects(
+      new MutationPlanExecutor(tempDir).execute(
+        { kind: 'test.largeValidatePlan', steps, result: null },
+        'large-validate-plan-op',
+      ),
+      (err: MutationPlanError) => err.code === 'PLAN_CONFLICT',
+    );
+    const elapsedMs = Date.now() - t0;
+    // Full execute() includes sequential validatePlanPaths + captureSnapshots + O(N) validatePlan across 6,003 steps.
+    assert.ok(elapsedMs < 15000, `execute/validatePlan on ${steps.length} nested steps took ${elapsedMs}ms (expected < 15000ms)`);
+  });
+
+  test('incremental validatePlan preserves exact semantics for writeFile chains, fresh dirs, deletePath, and movePath', async () => {
+    const executor = new MutationPlanExecutor(tempDir);
+    const chainedFile = path.join(tempDir, 'chained.txt');
+    const v1 = Buffer.from('v1', 'utf8');
+    const v2 = Buffer.from('v2', 'utf8');
+    const v1Hash = hashContent(v1);
+    const v2Hash = hashContent(v2);
+
+    // 1. writeFile -> writeFile chain succeeds when second expected hash matches first post-state
+    const nestedDir = path.join(tempDir, 'Deep', 'Sub');
+    const nestedFile = path.join(nestedDir, 'Item.xml');
+    await executor.execute(
+      {
+        kind: 'test.chainOk',
+        steps: [
+          { type: 'writeFile', targetPath: chainedFile, content: v1.toString('base64'), encoding: 'base64', contentHash: v1Hash, expected: { state: 'missing' } },
+          { type: 'writeFile', targetPath: chainedFile, content: v2.toString('base64'), encoding: 'base64', contentHash: v2Hash, expected: { state: 'file', hash: v1Hash } },
+          { type: 'ensureDirectory', targetPath: path.join(tempDir, 'Deep') },
+          { type: 'ensureDirectory', targetPath: nestedDir },
+          { type: 'writeFile', targetPath: nestedFile, content: v1.toString('base64'), encoding: 'base64', contentHash: v1Hash, expected: { state: 'missing' } },
+        ],
+        result: null,
+      },
+      'inc-chain-ok',
+    );
+    assert.strictEqual(await fs.promises.readFile(chainedFile, 'utf8'), 'v2');
+    assert.strictEqual(await fs.promises.readFile(nestedFile, 'utf8'), 'v1');
+
+    // 2. Mismatched hash after writeFile fails with PLAN_CONFLICT
+    await assert.rejects(
+      executor.execute(
+        {
+          kind: 'test.chainBad',
+          steps: [
+            { type: 'writeFile', targetPath: chainedFile, content: v1.toString('base64'), encoding: 'base64', contentHash: v1Hash, expected: { state: 'file', hash: v2Hash } },
+            { type: 'writeFile', targetPath: chainedFile, content: v2.toString('base64'), encoding: 'base64', contentHash: v2Hash, expected: { state: 'file', hash: v2Hash } },
+          ],
+          result: null,
+        },
+        'inc-chain-bad',
+      ),
+      (err: MutationPlanError) => err.code === 'PLAN_CONFLICT',
+    );
+
+    // 3. deletePath -> ensureDirectory -> writeFile (fallback path)
+    await executor.execute(
+      {
+        kind: 'test.delFallback',
+        steps: [
+          { type: 'deletePath', targetPath: nestedDir, expected: { state: 'directory', fingerprint: await calculateDirectoryFingerprint(nestedDir) } },
+          { type: 'ensureDirectory', targetPath: nestedDir },
+          { type: 'writeFile', targetPath: nestedFile, content: v2.toString('base64'), encoding: 'base64', contentHash: v2Hash, expected: { state: 'missing' } },
+        ],
+        result: null,
+      },
+      'inc-del-fallback',
+    );
+    assert.strictEqual(await fs.promises.readFile(nestedFile, 'utf8'), 'v2');
+
+    // 4. movePath -> writeFile (fallback path)
+    const movedTarget = path.join(tempDir, 'moved.txt');
+    await executor.execute(
+      {
+        kind: 'test.moveFallback',
+        steps: [
+          { type: 'movePath', sourcePath: chainedFile, targetPath: movedTarget, sourceExpected: { state: 'file', hash: v2Hash }, targetExpected: { state: 'missing' } },
+          { type: 'writeFile', targetPath: movedTarget, content: v1.toString('base64'), encoding: 'base64', contentHash: v1Hash, expected: { state: 'file', hash: v2Hash } },
+        ],
+        result: null,
+      },
+      'inc-move-fallback',
+    );
+    assert.strictEqual(await fs.promises.readFile(movedTarget, 'utf8'), 'v1');
+  });
 });

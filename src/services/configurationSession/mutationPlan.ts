@@ -16,6 +16,7 @@ import { filesystemErrorCode, logCleanupFailure } from './journalCleanupDiagnost
 import type { RootLeaseCleanupFailure } from './journalCleanupDiagnostics';
 import { assertValidRollbackAppliedSteps } from './rollbackJournalBoundary';
 import { addSnapshotTarget, openProgressLog, PROGRESS_LOG_FILE, readProgressAppliedSteps, stripPlanPayloadsForJournal } from './mutationPlanJournal';
+import { validatePlanWithIndex } from './mutationPlanValidationIndex';
 import {
   assertRootLeaseOwned,
   cleanupCurrentRootLeaseHeartbeatTemps,
@@ -986,44 +987,17 @@ export class MutationPlanExecutor {
     plan: MutationPlan<unknown>,
     snapshots: readonly PathSnapshot[],
   ): Promise<void> {
-    for (let index = 0; index < plan.steps.length; index++) {
-      const step = plan.steps[index]!;
-      if (isReadOnlyAssertionStep(step)) {
-        // Assertions describe source state at admission and remain independent
-        // from the projected effects of earlier plan steps.
-        await assertExpectation(step.targetPath, step.expected);
-        continue;
-      }
-
-      if (step.type === 'writeFile' || step.type === 'deletePath') {
-        await this.validateExpectedPreState(step.targetPath, step.expected, snapshots, plan, index);
-      } else if (step.type === 'movePath') {
-        await this.validateExpectedPreState(step.sourcePath, step.sourceExpected, snapshots, plan, index);
-        await this.validateExpectedPreState(step.targetPath, step.targetExpected, snapshots, plan, index);
-      }
-    }
-  }
-
-  private async validateExpectedPreState(
-    targetPath: string,
-    expected: MutationExpectation,
-    snapshots: readonly PathSnapshot[],
-    plan: MutationPlan<unknown>,
-    appliedSteps: number,
-  ): Promise<void> {
-    const projected = expectedPostState(targetPath, snapshots, plan, appliedSteps);
-    if (!projected || !matchesExpectation(projected, expected)) {
-      throw new MutationPlanError(
+    await validatePlanWithIndex(plan.steps, snapshots, {
+      hashBuffer: hashContent,
+      expectedPostState: (targetPath, applied) => expectedPostState(targetPath, snapshots, plan, applied),
+      hasPriorPathEffect: (targetPath, applied) => hasPriorPathEffect(targetPath, snapshots, plan, applied),
+      matchesExpectation,
+      assertExpectation,
+      conflictError: (targetPath, expected, projected) => new MutationPlanError(
         'PLAN_CONFLICT',
         `Plan conflict: pre-state is inconsistent for ${targetPath}: expected ${describeExpectation(expected)}, projected ${projected ? describeExpectation(projected) : 'unknown'}.`,
-      );
-    }
-
-    if (!hasPriorPathEffect(targetPath, snapshots, plan, appliedSteps)) {
-      // Keep admission CAS against the original disk state for paths that the
-      // plan has not already replaced or reset through an ancestor.
-      await assertExpectation(targetPath, expected);
-    }
+      ),
+    });
   }
 
   private async captureSnapshots(plan: MutationPlan<unknown>, operationPath: string): Promise<PathSnapshot[]> {
