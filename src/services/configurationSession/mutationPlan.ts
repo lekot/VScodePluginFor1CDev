@@ -9,13 +9,14 @@ import {
   isPathInside,
   isSamePath,
   PathBoundaryError,
+  revalidateTargetUnderCanonicalRoot,
 } from './pathBoundary';
 import { hashContent } from './atomicFileStorage';
 import { Logger } from '../../utils/logger';
 import { filesystemErrorCode, logCleanupFailure } from './journalCleanupDiagnostics';
 import type { RootLeaseCleanupFailure } from './journalCleanupDiagnostics';
 import { assertValidRollbackAppliedSteps } from './rollbackJournalBoundary';
-import { captureSnapshotEntries, collectUniqueStepPaths, copyPath, openProgressLog, PROGRESS_LOG_FILE, readProgressAppliedSteps, stripPlanPayloadsForJournal } from './mutationPlanJournal';
+import { captureSnapshotEntries, copyPath, openProgressLog, PROGRESS_LOG_FILE, readProgressAppliedSteps, stripPlanPayloadsForJournal, validatePlanTargetPaths } from './mutationPlanJournal';
 import { runBoundedChecks, validatePlanWithIndex } from './mutationPlanValidationIndex';
 const LEASE_PER_STEP_THRESHOLD = 64;
 const LEASE_STEP_RECHECK_INTERVAL_MS = 250;
@@ -994,23 +995,7 @@ export class MutationPlanExecutor {
   }
 
   private async validatePlanPaths(plan: MutationPlan<unknown>): Promise<string> {
-    if (!plan.kind.trim() || plan.steps.length === 0) {
-      throw new MutationPlanError('PLAN_CONFLICT', 'Mutation plan must have a kind and at least one step.');
-    }
-    let canonicalRoot: string;
-    try {
-      canonicalRoot = await fs.promises.realpath(path.resolve(this.rootPath));
-    } catch (error) {
-      throw new PathBoundaryError('PATH_UNAVAILABLE', `Не удалось канонизировать корень конфигурации: ${errorMessage(error)}`, this.rootPath);
-    }
-    const uniquePaths = collectUniqueStepPaths(plan.steps);
-    await runBoundedChecks(uniquePaths.map((targetPath) => async () => {
-      const { canonicalTarget } = await assertPathWithinRoot(this.rootPath, targetPath, canonicalRoot);
-      if (isPathInside(this.journalRoot, canonicalTarget)) {
-        throw new MutationPlanError('PLAN_CONFLICT', 'Mutation plan cannot modify its own journal.');
-      }
-    }), 16);
-    return canonicalRoot;
+    return validatePlanTargetPaths(this.rootPath, this.journalRoot, plan);
   }
 
   private async validatePlan(
@@ -1046,10 +1031,16 @@ export class MutationPlanExecutor {
         await assertExpectation(canonicalTarget, step.expected);
         return;
       }
-      case 'ensureDirectory':
-        await this.revalidateParent(step.targetPath, knownCanonicalRoot);
+      case 'ensureDirectory': {
+        if (knownCanonicalRoot !== undefined) {
+          const { targetStat } = await revalidateTargetUnderCanonicalRoot(this.rootPath, knownCanonicalRoot, step.targetPath);
+          if (targetStat?.isDirectory()) { return; }
+        } else {
+          await this.revalidateParent(step.targetPath);
+        }
         await fs.promises.mkdir(step.targetPath, { recursive: true });
         return;
+      }
       case 'writeFile': {
         await assertExpectation(step.targetPath, step.expected);
         const bytes = Buffer.from(step.content, step.encoding);
@@ -1127,7 +1118,10 @@ export class MutationPlanExecutor {
   }
 
   private async revalidateParent(targetPath: string, knownCanonicalRoot?: string): Promise<string> {
-    const { canonicalRoot, canonicalTarget } = await assertPathWithinRoot(this.rootPath, targetPath, knownCanonicalRoot);
+    if (knownCanonicalRoot !== undefined) {
+      return (await revalidateTargetUnderCanonicalRoot(this.rootPath, knownCanonicalRoot, targetPath)).canonicalTarget;
+    }
+    const { canonicalRoot, canonicalTarget } = await assertPathWithinRoot(this.rootPath, targetPath);
     await assertNoSymlinkSegments(canonicalRoot, canonicalTarget);
     return canonicalTarget;
   }

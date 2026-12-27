@@ -27,10 +27,13 @@ import { hashXmlText } from '../../../src/compareMerge/xml/xmlPatch';
 import { hashText } from '../../../src/compareMerge/bsl/bslRoutineLogicalScanner';
 import {
   capturedFileWriteHash,
+  createMergePathBoundaryContext,
   resolveCapturedFileWriteOperation,
+  resolveMergePathBoundary,
   validateCapturedFileWriteContract,
   verifyCapturedFileWriteWitnesses,
 } from '../../../src/compareMerge/merge/capturedFileWrite';
+import { captureMergePath } from '../../../src/compareMerge/merge/mergeSnapshot';
 import { buildMergeMutationPlan } from '../../../src/compareMerge/merge/mergeMutationPlan';
 import { cloneMergeOperation, MISSING_TARGET_HASH } from '../../../src/compareMerge/merge/mergePreview';
 import {
@@ -1808,6 +1811,79 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
         new Map([['fw-1', '0'.repeat(64)]]),
       );
       assert.ok('failure' in rejectedMismatchCache);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('resolveMergePathBoundary with shared context caches ancestor dirs and still blocks symlink, journal, and escape paths', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cdt-boundary-ctx-'));
+    try {
+      const root = path.join(tmp, 'cfg');
+      const nested = path.join(root, 'Catalogs', 'Items', 'Ext');
+      await fs.mkdir(nested, { recursive: true });
+      const ctx = await createMergePathBoundaryContext(root);
+
+      for (let i = 0; i < 40; i++) {
+        const res = await resolveMergePathBoundary(root, path.join(nested, `file-${i}.xml`), false, ctx);
+        assert.ok('canonicalTarget' in res, JSON.stringify(res));
+      }
+
+      const journalTarget = path.join(root, '.cdt-journal', 'op', 'journal.json');
+      const journalRes = await resolveMergePathBoundary(root, journalTarget, false, ctx);
+      assert.ok('failure' in journalRes && journalRes.failure.code === 'MERGE_JOURNAL_NAMESPACE_FORBIDDEN');
+
+      const escapeTarget = path.join(root, '..', 'outside.xml');
+      const escapeRes = await resolveMergePathBoundary(root, escapeTarget, false, ctx);
+      assert.ok('failure' in escapeRes && escapeRes.failure.code === 'MERGE_TARGET_OUTSIDE_ROOT');
+
+      const outsideDir = path.join(tmp, 'outside-dir');
+      await fs.mkdir(outsideDir, { recursive: true });
+      const linkDir = path.join(root, 'Catalogs', 'SymDir');
+      await fs.symlink(outsideDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      const symRes = await resolveMergePathBoundary(root, path.join(linkDir, 'x.xml'), false, ctx);
+      assert.ok('failure' in symRes);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('captureMergePath parallel directory capture matches deterministic sorted order and rejects nested symlinks', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cdt-cap-par-'));
+    try {
+      const dir = path.join(tmp, 'tree');
+      await fs.mkdir(path.join(dir, 'sub'), { recursive: true });
+      for (let i = 0; i < 30; i++) {
+        const name = `f-${String(i).padStart(2, '0')}.xml`;
+        await fs.writeFile(path.join(dir, i % 3 === 0 ? 'sub' : '', name), `<Item id="${i}"/>`, 'utf8');
+      }
+      const retained = await captureMergePath(dir, { retainContent: true });
+      const hashOnly = await captureMergePath(dir, { retainContent: false });
+      assert.strictEqual(retained.state, 'directory');
+      assert.strictEqual(hashOnly.state, 'directory');
+      if (retained.state !== 'directory' || hashOnly.state !== 'directory') { return; }
+      assert.strictEqual(retained.type, 'directory');
+      assert.strictEqual(hashOnly.type, 'directory');
+      if (retained.type !== 'directory' || hashOnly.type !== 'directory') { return; }
+      assert.strictEqual(retained.mergeHash, hashOnly.mergeHash);
+      assert.strictEqual(retained.mutationFingerprint, hashOnly.mutationFingerprint);
+      assert.deepStrictEqual(
+        retained.children.map((c) => c.relativePath),
+        hashOnly.children.map((c) => c.relativePath),
+      );
+
+      // Nested symlink must still be rejected
+      const outside = path.join(tmp, 'ext');
+      await fs.mkdir(outside, { recursive: true });
+      await fs.symlink(outside, path.join(dir, 'sub', 'bad-link'), process.platform === 'win32' ? 'junction' : 'dir');
+      await assert.rejects(
+        captureMergePath(dir, { retainContent: true }),
+        /symbolic link/i,
+      );
+      await assert.rejects(
+        captureMergePath(dir, { retainContent: false }),
+        /symbolic link/i,
+      );
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }

@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { hashContent } from './atomicFileStorage';
+import { isPathInside, PathBoundaryError, revalidateTargetUnderCanonicalRoot } from './pathBoundary';
 import { MutationPlanError } from './rootLease';
 import { mapBounded, runBoundedChecks } from './mutationPlanValidationIndex';
 import type { MutationExpectation, MutationPlan, MutationStep, PathSnapshot } from './mutationPlan';
@@ -135,6 +136,30 @@ export function collectUniqueStepPaths(steps: readonly MutationStep[]): string[]
     }
   }
   return unique;
+}
+
+/** Validates all unique plan paths against the root boundary and journal namespace, returning canonicalRoot. */
+export async function validatePlanTargetPaths(
+  rootPath: string,
+  journalRoot: string,
+  plan: MutationPlan<unknown>,
+): Promise<string> {
+  if (!plan.kind.trim() || plan.steps.length === 0) {
+    throw new MutationPlanError('PLAN_CONFLICT', 'Mutation plan must have a kind and at least one step.');
+  }
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = await fs.promises.realpath(path.resolve(rootPath));
+  } catch (error) {
+    throw new PathBoundaryError('PATH_UNAVAILABLE', `Не удалось канонизировать корень конфигурации: ${error instanceof Error ? error.message : String(error)}`, rootPath);
+  }
+  await runBoundedChecks(collectUniqueStepPaths(plan.steps).map((targetPath) => async () => {
+    const { canonicalTarget } = await revalidateTargetUnderCanonicalRoot(rootPath, canonicalRoot, targetPath);
+    if (isPathInside(journalRoot, canonicalTarget)) {
+      throw new MutationPlanError('PLAN_CONFLICT', 'Mutation plan cannot modify its own journal.');
+    }
+  }), 16);
+  return canonicalRoot;
 }
 
 export function addSnapshotTarget(

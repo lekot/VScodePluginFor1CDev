@@ -5348,4 +5348,91 @@ suite('MutationPlanExecutor', () => {
       Object.defineProperty(fs.promises, 'open', { configurable: true, writable: true, value: originalOpen });
     }
   });
+
+  test('revalidateTargetUnderCanonicalRoot skips per-step realpath and existing ensureDirectory skips mkdir while rejecting symlinks', async () => {
+    const executor = new MutationPlanExecutor(tempDir);
+    const existingDir = path.join(tempDir, 'ExistingDir');
+    const nestedMissingDir = path.join(existingDir, 'NewSub');
+    await fs.promises.mkdir(existingDir, { recursive: true });
+    const existingFile = path.join(existingDir, 'update.xml');
+    const newFile = path.join(nestedMissingDir, 'create.xml');
+    const v1 = Buffer.from('<V1/>', 'utf8');
+    const v2 = Buffer.from('<V2/>', 'utf8');
+    await fs.promises.writeFile(existingFile, v1);
+
+    const origRealpath = fs.promises.realpath;
+    const origMkdir = fs.promises.mkdir;
+    const realpathCalls: string[] = [];
+    const mkdirCalls: string[] = [];
+    Object.defineProperty(fs.promises, 'realpath', {
+      configurable: true,
+      writable: true,
+      value: (async (...args: Parameters<typeof origRealpath>) => {
+        realpathCalls.push(path.resolve(String(args[0])));
+        return Reflect.apply(origRealpath, fs.promises, args);
+      }) as typeof origRealpath,
+    });
+    Object.defineProperty(fs.promises, 'mkdir', {
+      configurable: true,
+      writable: true,
+      value: (async (...args: Parameters<typeof origMkdir>) => {
+        mkdirCalls.push(path.resolve(String(args[0])));
+        return Reflect.apply(origMkdir, fs.promises, args);
+      }) as typeof origMkdir,
+    });
+    try {
+      await executor.execute(
+        {
+          kind: 'test.fastRevalidate',
+          steps: [
+            { type: 'ensureDirectory', targetPath: existingDir },
+            { type: 'ensureDirectory', targetPath: nestedMissingDir },
+            { type: 'writeFile', targetPath: existingFile, content: v2.toString('base64'), encoding: 'base64', contentHash: hashContent(v2), expected: { state: 'file', hash: hashContent(v1) } },
+            { type: 'writeFile', targetPath: newFile, content: v1.toString('base64'), encoding: 'base64', contentHash: hashContent(v1), expected: { state: 'missing' } },
+          ],
+          result: null,
+        },
+        'fast-revalidate-ok',
+      );
+      assert.strictEqual(await fs.promises.readFile(existingFile, 'utf8'), '<V2/>');
+      assert.strictEqual(await fs.promises.readFile(newFile, 'utf8'), '<V1/>');
+      assert.strictEqual(
+        realpathCalls.some((p) => p.toLowerCase() === path.resolve(existingFile).toLowerCase() || p.toLowerCase() === path.resolve(existingDir).toLowerCase()),
+        false,
+        `expected zero per-step realpath calls on target files/dirs, got: ${realpathCalls.join(', ')}`,
+      );
+      assert.strictEqual(
+        mkdirCalls.some((p) => p.toLowerCase() === path.resolve(existingDir).toLowerCase()),
+        false,
+        `expected mkdir skipped for already-existing directory, got: ${mkdirCalls.join(', ')}`,
+      );
+    } finally {
+      Object.defineProperty(fs.promises, 'realpath', { configurable: true, writable: true, value: origRealpath });
+      Object.defineProperty(fs.promises, 'mkdir', { configurable: true, writable: true, value: origMkdir });
+    }
+
+    // Security checks: symlink parent dir, symlink leaf escaping root, and symlink leaf inside root must still fail closed.
+    const outsideRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cdt-sym-outside-'));
+    try {
+      const outsideTarget = path.join(outsideRoot, 'secret.xml');
+      await fs.promises.writeFile(outsideTarget, 'secret', 'utf8');
+      const linkParent = path.join(tempDir, 'LinkDir');
+      await createDirectorySymlink(outsideRoot, linkParent);
+      await assert.rejects(
+        executor.execute(
+          {
+            kind: 'test.symParent',
+            steps: [
+              { type: 'writeFile', targetPath: path.join(linkParent, 'pwn.xml'), content: v1.toString('base64'), encoding: 'base64', contentHash: hashContent(v1), expected: { state: 'missing' } },
+            ],
+            result: null,
+          },
+          'fast-revalidate-sym-parent',
+        ),
+        (err: unknown) => err instanceof PathBoundaryError && err.code === 'PATH_OUTSIDE_ROOT',
+      );
+    } finally {
+      await fs.promises.rm(outsideRoot, { recursive: true, force: true });
+    }
+  });
 });

@@ -7,6 +7,7 @@ import {
   calculateDirectoryFingerprintFromEntries,
   type DirectoryFingerprintEntry,
 } from '../../services/configurationSession/mutationPlan';
+import { mapBounded } from '../../services/configurationSession/mutationPlanValidationIndex';
 import { throwIfCompareCancelled, type CompareCancellationToken } from '../compareCancellation';
 import { probeXmlRootExpandedName } from '../xml/xmlRootProbe';
 
@@ -150,6 +151,24 @@ async function captureRetainedDirectoryEntries(
   probeXmlRootNames: boolean,
   cancellation?: CompareCancellationToken,
 ): Promise<MergeSnapshotEntry[]> {
+  if (cancellation === undefined && entries.length > 1) {
+    for (const entry of entries) {
+      const entryPath = path.join(directoryPath, entry.name);
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Merge snapshot refuses symbolic links: ${entryPath}`);
+      }
+      if (!entry.isDirectory() && !entry.isFile()) {
+        throw new Error(`Merge snapshot refuses special filesystem entries: ${entryPath}`);
+      }
+    }
+    return mapBounded<Dirent, MergeSnapshotEntry>(entries, 8, (entry): Promise<MergeSnapshotEntry> => {
+      const entryPath = path.join(directoryPath, entry.name);
+      const childRelativePath = relativePath ? path.join(relativePath, entry.name) : entry.name;
+      return entry.isDirectory()
+        ? captureDirectory(entryPath, childRelativePath, true, probeXmlRootNames, undefined)
+        : captureRetainedFile(entryPath, childRelativePath, probeXmlRootNames, undefined);
+    });
+  }
   const captured: MergeSnapshotEntry[] = [];
   for (const entry of entries) {
     throwIfCompareCancelled(cancellation);
@@ -180,6 +199,7 @@ async function captureHashOnlyDirectoryEntries(
   cancellation?: CompareCancellationToken,
 ): Promise<MergeSnapshotEntry[]> {
   const captured: MergeSnapshotEntry[] = [];
+  const batchSize = cancellation === undefined ? 8 : 2;
   let index = 0;
   while (index < entries.length) {
     throwIfCompareCancelled(cancellation);
@@ -196,7 +216,7 @@ async function captureHashOnlyDirectoryEntries(
       continue;
     }
     if (entry.isFile()) {
-      const batch = collectAdjacentFileBatch(directoryPath, relativePath, entries, index);
+      const batch = collectAdjacentFileBatch(directoryPath, relativePath, entries, index, batchSize);
       captured.push(...await captureHashOnlyBatch(batch.files, probeXmlRootNames, cancellation));
       index = batch.nextIndex;
       continue;
@@ -211,10 +231,11 @@ function collectAdjacentFileBatch(
   relativePath: string,
   entries: readonly Dirent[],
   startIndex: number,
+  maxBatchSize: number,
 ): { readonly files: SnapshotFilePath[]; readonly nextIndex: number } {
   const files: SnapshotFilePath[] = [];
   let index = startIndex;
-  while (index < entries.length && files.length < 2 && entries[index]!.isFile()) {
+  while (index < entries.length && files.length < maxBatchSize && entries[index]!.isFile()) {
     const entry = entries[index]!;
     files.push({
       filePath: path.join(directoryPath, entry.name),
