@@ -257,6 +257,8 @@ export async function verifyCapturedFileWriteWitnesses(
   cachedFileWriteHashes?: ReadonlyMap<string, string>,
 ): Promise<MergeFileWitnessCheckResult> {
   const sourceIds = session.getSourceIds();
+  const sourceById = new Map(session.getSources().map((item) => [item.sourceId, item]));
+  const rootJournalCache = new Map<string, Promise<{ canonicalRoot: string; canonicalJournalRoot: string }>>();
   const failures: MergeFileWitnessFailure[] = [];
   const targetAssertions = new Map<string, MergeWitnessAssertion>();
   const verifiedFileWriteHashes = new Map<string, string>();
@@ -273,6 +275,7 @@ export async function verifyCapturedFileWriteWitnesses(
       }
       witnesses.push(...operation.sourceWitnesses);
     }
+    let hasSecondaryWitnesses = false;
     if (operation.kind === 'fileWrite') {
       const payload = operation.fileWrite;
       const cachedHash = cachedFileWriteHashes?.get(operation.operationId);
@@ -296,6 +299,7 @@ export async function verifyCapturedFileWriteWitnesses(
         failures.push({ operation, code: 'MERGE_FILE_WRITE_PAYLOAD_INVALID', message: witnessFailures[0]! });
         continue;
       }
+      hasSecondaryWitnesses = payload.witnesses.length > 0;
       witnesses.push(...payload.witnesses);
     } else if (isXmlOperation(operation.kind) && operation.xmlPatch?.sourceWitnesses) {
       const witnessFailures = validateMergeFileWitnesses(operation.xmlPatch.sourceWitnesses, sourceIds);
@@ -303,16 +307,19 @@ export async function verifyCapturedFileWriteWitnesses(
         failures.push({ operation, code: 'MERGE_XML_SOURCE_WITNESS_INVALID', message: witnessFailures[0]! });
         continue;
       }
+      hasSecondaryWitnesses = operation.xmlPatch.sourceWitnesses.length > 0;
       witnesses.push(...operation.xmlPatch.sourceWitnesses);
     }
     if (witnesses.length === 0) {
       continue;
     }
 
-    const combinedFailures = validateMergeFileWitnesses(witnesses, sourceIds);
-    if (combinedFailures.length > 0) {
-      failures.push({ operation, code: 'MERGE_SOURCE_WITNESS_INVALID', message: combinedFailures[0]! });
-      continue;
+    if (operation.sourceWitnesses !== undefined && hasSecondaryWitnesses) {
+      const combinedFailures = validateMergeFileWitnesses(witnesses, sourceIds);
+      if (combinedFailures.length > 0) {
+        failures.push({ operation, code: 'MERGE_SOURCE_WITNESS_INVALID', message: combinedFailures[0]! });
+        continue;
+      }
     }
 
     const opSeen = new Set<string>();
@@ -350,7 +357,7 @@ export async function verifyCapturedFileWriteWitnesses(
   const checkedResults = await mapLimit(
     entries,
     WITNESS_CHECK_CONCURRENCY,
-    async (entry) => checkWitness(session, entry.witness),
+    async (entry) => checkWitness(sourceById, rootJournalCache, entry.witness),
   );
 
   for (let index = 0; index < entries.length; index += 1) {
@@ -395,12 +402,16 @@ export async function resolveCapturedFileWriteOperation(
   rootUri: string,
   targetPath: string | undefined,
   backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
+  verifiedFileWriteHashes?: ReadonlyMap<string, string>,
 ): Promise<FileWriteResolution<CapturedFileWriteResolution>> {
   const payload = operation.fileWrite;
   if (!payload || !operation.targetUri || !operation.expectedOldHash || !operation.newHash || !targetPath) {
     return { failure: { code: 'MERGE_TARGET_GUARD_MISSING', message: 'Captured file-write operation is incomplete.' } };
   }
-  const contentHash = capturedFileWriteHash(payload.contentBase64);
+  const cachedHash = verifiedFileWriteHashes?.get(operation.operationId);
+  const contentHash = cachedHash === operation.newHash
+    ? cachedHash
+    : capturedFileWriteHash(payload.contentBase64);
   if (contentHash === undefined || contentHash !== operation.newHash) {
     return { failure: { code: 'MERGE_FILE_WRITE_HASH_MISMATCH', message: 'Captured bytes do not match the approved file-write hash.' } };
   }
@@ -502,10 +513,11 @@ export async function resolveCapturedFileCopyOperation(
 }
 
 async function checkWitness(
-  session: CompareSession,
+  sourceById: ReadonlyMap<string, ReturnType<CompareSession['getSources']>[number]>,
+  rootJournalCache: Map<string, Promise<{ canonicalRoot: string; canonicalJournalRoot: string }>>,
   witness: MergeFileWitness,
 ): Promise<{ targetPath: string; snapshot: MergePathSnapshot } | { failure: FileWriteResolutionFailure }> {
-  const source = session.getSources().find((item) => item.sourceId === witness.sourceId);
+  const source = sourceById.get(witness.sourceId);
   if (!source) {
     return { failure: { code: 'MERGE_WITNESS_SOURCE_MISSING', message: 'A file-write witness source is not part of the current compare session.' } };
   }
@@ -515,13 +527,18 @@ async function checkWitness(
   }
 
   try {
+    let rootInfoPromise = rootJournalCache.get(witness.sourceId);
+    if (!rootInfoPromise) {
+      rootInfoPromise = assertJournalNamespace(rootPath);
+      rootJournalCache.set(witness.sourceId, rootInfoPromise);
+    }
+    const { canonicalRoot, canonicalJournalRoot } = await rootInfoPromise;
     const absoluteWitnessPath = path.resolve(rootPath, ...witness.relativePath.split(/[\\/]/));
     await assertNoRawSymlinkSegments(absoluteWitnessPath);
-    const { canonicalRoot, canonicalTarget } = await assertPathWithinRoot(rootPath, absoluteWitnessPath);
-    const journal = await assertJournalNamespace(canonicalRoot);
+    const { canonicalTarget } = await assertPathWithinRoot(rootPath, absoluteWitnessPath, canonicalRoot);
     if (
-      isPathInside(journal.canonicalJournalRoot, canonicalTarget) ||
-      isPathInside(canonicalTarget, journal.canonicalJournalRoot)
+      isPathInside(canonicalJournalRoot, canonicalTarget) ||
+      isPathInside(canonicalTarget, canonicalJournalRoot)
     ) {
       return { failure: { code: 'MERGE_WITNESS_JOURNAL_FORBIDDEN', message: 'File-write witness overlaps the mutation journal namespace.' } };
     }

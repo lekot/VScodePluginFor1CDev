@@ -12,7 +12,7 @@ import { summarizeCanonicalSelection } from '../../../src/compareMerge/configCom
 import { ConfigurationCompareWorkspace } from '../../../src/compareMerge/configurationCompareWorkspace';
 import type { CompareTreeNode } from '../../../src/compareMerge/compareTreeTypes';
 import { CompareSession } from '../../../src/compareMerge/domain/compareSession';
-import { exportMergeBackupArtifacts } from '../../../src/compareMerge/merge/mergeBackupArtifacts';
+import { exportMergeBackupArtifacts, MergeBackupArtifactExportError } from '../../../src/compareMerge/merge/mergeBackupArtifacts';
 import { executeBslMergePreview } from '../../../src/compareMerge/merge/mergeExecutor';
 import {
   createMergePreview,
@@ -27,6 +27,7 @@ import { hashXmlText } from '../../../src/compareMerge/xml/xmlPatch';
 import { hashText } from '../../../src/compareMerge/bsl/bslRoutineLogicalScanner';
 import {
   capturedFileWriteHash,
+  resolveCapturedFileWriteOperation,
   validateCapturedFileWriteContract,
   verifyCapturedFileWriteWitnesses,
 } from '../../../src/compareMerge/merge/capturedFileWrite';
@@ -1660,5 +1661,155 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
         await fs.rm(tmp, { recursive: true, force: true });
       }
     });
+  });
+
+  test('exportMergeBackupArtifacts exports 40+ nested backups cleanly and reports createdArtifacts on partial failure', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cdt-export-backups-'));
+    try {
+      const leftRoot = path.join(tmp, 'left');
+      const rightRoot = path.join(tmp, 'right');
+      const backupRoot = path.join(tmp, 'backups');
+      await fs.mkdir(leftRoot, { recursive: true });
+      await fs.mkdir(rightRoot, { recursive: true });
+      await fs.mkdir(backupRoot, { recursive: true });
+
+      const count = 48;
+      const items: BackupPlan['items'][number][] = [];
+      const snapshots = new Map<string, MergePathSnapshot>();
+      const expectedContent = new Map<string, string>();
+      for (let i = 0; i < count; i++) {
+        const sub = `Group${i % 6}`;
+        const opId = `op-${i}`;
+        const text = `backup-payload-${i}`;
+        const bytes = Buffer.from(text, 'utf8');
+        const hash = createHash('sha256').update(bytes).digest('hex');
+        const targetPath = path.join(leftRoot, sub, `f${i}.xml`);
+        const backupPath = path.join(backupRoot, sub, `f${i}.xml`);
+        items.push({
+          operationId: opId,
+          targetUri: pathToFileURL(targetPath).toString(),
+          backupUri: pathToFileURL(backupPath).toString(),
+          expectedOldHash: hash,
+        });
+        snapshots.set(opId, {
+          state: 'file',
+          type: 'file',
+          relativePath: `${sub}/f${i}.xml`,
+          size: bytes.length,
+          mtimeMs: 0,
+          hash,
+          mergeHash: hash,
+          mutationFingerprint: hash,
+          contentBase64: bytes.toString('base64'),
+        } as MergePathSnapshot);
+        expectedContent.set(backupPath, text);
+      }
+
+      const exported = await exportMergeBackupArtifacts({
+        backupPlan: { previewId: 'p1', strategy: 'copyBeforeWrite', items },
+        leftRootPath: leftRoot,
+        rightRootPath: rightRoot,
+        snapshotsByOperationId: snapshots,
+      });
+      assert.strictEqual(exported.length, count);
+      for (const [backupPath, text] of expectedContent.entries()) {
+        assert.strictEqual(await fs.readFile(backupPath, 'utf8'), text);
+      }
+
+      // Partial failure reports MergeBackupArtifactExportError with createdArtifacts
+      const failRoot = path.join(tmp, 'backups-fail');
+      await fs.mkdir(failRoot, { recursive: true });
+      const failItems = items.slice(0, 20).map((it, i) => ({
+        ...it,
+        backupUri: pathToFileURL(path.join(failRoot, `Group${i % 3}`, `f${i}.xml`)).toString(),
+      }));
+      const failSnapshots = new Map(snapshots);
+      failSnapshots.set(failItems[10]!.operationId, {
+        ...failSnapshots.get(failItems[10]!.operationId)!,
+        contentBase64: undefined,
+      } as unknown as MergePathSnapshot);
+      await assert.rejects(
+        exportMergeBackupArtifacts({
+          backupPlan: { previewId: 'p2', strategy: 'copyBeforeWrite', items: failItems },
+          leftRootPath: leftRoot,
+          rightRootPath: rightRoot,
+          snapshotsByOperationId: failSnapshots,
+        }),
+        (err: unknown) => err instanceof MergeBackupArtifactExportError && err.createdArtifacts.length > 0 && err.createdArtifacts.length < failItems.length,
+      );
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('resolveCapturedFileWriteOperation reuses verifiedFileWriteHashes and still rejects missing or mismatched hashes', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cdt-fw-reuse-'));
+    try {
+      const leftRoot = path.join(tmp, 'left');
+      await fs.mkdir(leftRoot, { recursive: true });
+      const targetPath = path.join(leftRoot, 'item.xml');
+      const oldBytes = Buffer.from('<Old/>', 'utf8');
+      const newBytes = Buffer.from('<New/>', 'utf8');
+      await fs.writeFile(targetPath, oldBytes);
+      const oldHash = createHash('sha256').update(oldBytes).digest('hex');
+      const newHash = createHash('sha256').update(newBytes).digest('hex');
+      const targetUri = pathToFileURL(targetPath).toString();
+      const backupUri = pathToFileURL(path.join(tmp, 'backups', 'item.xml')).toString();
+      const op = {
+        operationId: 'fw-1',
+        nodeId: 'n1',
+        kind: 'fileWrite' as const,
+        sourceId: 'right',
+        snapshotId: 'snap-1',
+        targetUri,
+        expectedOldHash: oldHash,
+        newHash,
+        previewPath: 'item.xml',
+        previewEffect: 'replace' as const,
+        fileWrite: {
+          contentBase64: newBytes.toString('base64'),
+          witnesses: [],
+        },
+      };
+      const backupPlan: BackupPlan = {
+        previewId: 'p-fw',
+        strategy: 'copyBeforeWrite',
+        items: [{ operationId: 'fw-1', targetUri, backupUri, expectedOldHash: oldHash }],
+      };
+
+      const reused = await resolveCapturedFileWriteOperation(
+        op as Parameters<typeof resolveCapturedFileWriteOperation>[0],
+        backupPlan,
+        pathToFileURL(leftRoot).toString(),
+        targetPath,
+        undefined,
+        new Map([['fw-1', newHash]]),
+      );
+      assert.ok('resolved' in reused, JSON.stringify(reused));
+
+      const badHashOp = {
+        ...op,
+        fileWrite: { contentBase64: '!!!not-base64!!!', witnesses: [] },
+      };
+      const rejectedNoCache = await resolveCapturedFileWriteOperation(
+        badHashOp as Parameters<typeof resolveCapturedFileWriteOperation>[0],
+        backupPlan,
+        pathToFileURL(leftRoot).toString(),
+        targetPath,
+      );
+      assert.ok('failure' in rejectedNoCache);
+
+      const rejectedMismatchCache = await resolveCapturedFileWriteOperation(
+        badHashOp as Parameters<typeof resolveCapturedFileWriteOperation>[0],
+        backupPlan,
+        pathToFileURL(leftRoot).toString(),
+        targetPath,
+        undefined,
+        new Map([['fw-1', '0'.repeat(64)]]),
+      );
+      assert.ok('failure' in rejectedMismatchCache);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
   });
 });

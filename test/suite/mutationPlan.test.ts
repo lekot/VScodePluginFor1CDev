@@ -5136,4 +5136,216 @@ suite('MutationPlanExecutor', () => {
     );
     assert.strictEqual(await fs.promises.readFile(movedTarget, 'utf8'), 'v1');
   });
+
+  test('ensureDirectory skips recursive directory fingerprinting while preserving symlink and explicit fingerprint checks', async () => {
+    const existingDir = path.join(tempDir, 'Catalogs');
+    const nestedDir = path.join(existingDir, 'BigCatalog', 'Ext');
+    await fs.promises.mkdir(nestedDir, { recursive: true });
+    await fs.promises.writeFile(path.join(nestedDir, 'Module.bsl'), 'Procedure A() EndProcedure', 'utf8');
+    const newFile = path.join(existingDir, 'NewItem.xml');
+    const payload = Buffer.from('<New/>', 'utf8');
+    const payloadHash = hashContent(payload);
+
+    const originalReaddir = fs.promises.readdir;
+    const scannedDirs: string[] = [];
+    const spyReaddir = ((target: Parameters<typeof originalReaddir>[0], options?: Parameters<typeof originalReaddir>[1]) => {
+      scannedDirs.push(path.resolve(String(target)));
+      return Reflect.apply(originalReaddir, fs.promises, [target, options]);
+    }) as typeof originalReaddir;
+    Object.defineProperty(fs.promises, 'readdir', { configurable: true, writable: true, value: spyReaddir });
+    try {
+      const executor = new MutationPlanExecutor(tempDir);
+      await executor.execute(
+        {
+          kind: 'test.ensureShallow',
+          steps: [
+            { type: 'ensureDirectory', targetPath: existingDir },
+            {
+              type: 'writeFile',
+              targetPath: newFile,
+              content: payload.toString('base64'),
+              encoding: 'base64',
+              contentHash: payloadHash,
+              expected: { state: 'missing' },
+            },
+          ],
+          result: null,
+        },
+        'ensure-shallow-ok',
+      );
+      assert.strictEqual(await fs.promises.readFile(newFile, 'utf8'), '<New/>');
+      const normalizedNested = path.resolve(nestedDir).toLowerCase();
+      assert.strictEqual(
+        scannedDirs.some((d) => d.toLowerCase() === normalizedNested || d.toLowerCase() === path.resolve(existingDir).toLowerCase()),
+        false,
+        `captureSnapshots must not recursively scan existing ensureDirectory target; scanned: ${scannedDirs.join(', ')}`,
+      );
+
+      // Explicit assertDirectory with fingerprint must still compute and enforce full fingerprint
+      const fullFp = await calculateDirectoryFingerprint(existingDir);
+      scannedDirs.length = 0;
+      await assert.rejects(
+        executor.execute(
+          {
+            kind: 'test.ensureExplicitFpMismatch',
+            steps: [
+              { type: 'assertDirectory', targetPath: existingDir, expected: { state: 'directory', fingerprint: '0'.repeat(64) } },
+            ],
+            result: null,
+          },
+          'ensure-fp-bad',
+        ),
+        (err: MutationPlanError) => err.code === 'PLAN_CONFLICT',
+      );
+      await executor.execute(
+        {
+          kind: 'test.ensureExplicitFpOk',
+          steps: [
+            { type: 'assertDirectory', targetPath: existingDir, expected: { state: 'directory', fingerprint: fullFp } },
+            { type: 'ensureDirectory', targetPath: existingDir },
+          ],
+          result: null,
+        },
+        'ensure-fp-ok',
+      );
+    } finally {
+      Object.defineProperty(fs.promises, 'readdir', { configurable: true, writable: true, value: originalReaddir });
+    }
+  });
+
+  test('validatePlanPaths deduplicates paths and reports lowest-index outside-root conflict deterministically', async () => {
+    const executor = new MutationPlanExecutor(tempDir);
+    const validFile = path.join(tempDir, 'Shared.xml');
+    const validBytes = Buffer.from('<Shared/>', 'utf8');
+    await fs.promises.writeFile(validFile, validBytes);
+    const validHash = hashContent(validBytes);
+    const outsideFile = path.resolve(tempDir, '..', 'outside-escape.xml');
+    const journalFile = path.join(tempDir, '.cdt-journal', 'evil.json');
+
+    await assert.rejects(
+      executor.execute(
+        {
+          kind: 'test.validatePathsOrder',
+          steps: [
+            { type: 'assertFile', targetPath: validFile, expected: { state: 'file', hash: validHash } },
+            { type: 'assertFile', targetPath: validFile, expected: { state: 'file', hash: validHash } },
+            { type: 'assertDirectory', targetPath: outsideFile, expected: { state: 'missing' } },
+            { type: 'assertDirectory', targetPath: journalFile, expected: { state: 'missing' } },
+          ],
+          result: null,
+        },
+        'validate-paths-order',
+      ),
+      (err: Error) => err.message.includes('outside') || err.message.includes('выходит'),
+    );
+  });
+
+  test('parallel captureSnapshots numbers backups deterministically and batches contiguous assertFile runs', async () => {
+    const executor = new MutationPlanExecutor(tempDir);
+    const files: Array<{ filePath: string; v1: Buffer; v1Hash: string; v2: Buffer; v2Hash: string }> = [];
+    for (let i = 0; i < 30; i++) {
+      const filePath = path.join(tempDir, 'Dir', `item-${i}.xml`);
+      await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+      const v1 = Buffer.from(`<V1 n="${i}"/>`, 'utf8');
+      const v2 = Buffer.from(`<V2 n="${i}"/>`, 'utf8');
+      await fs.promises.writeFile(filePath, v1);
+      files.push({ filePath, v1, v1Hash: hashContent(v1), v2, v2Hash: hashContent(v2) });
+    }
+
+    const assertSteps: MutationStep[] = files.map((f) => ({
+      type: 'assertFile',
+      targetPath: f.filePath,
+      expected: { state: 'file', hash: f.v1Hash },
+    }));
+    const writeSteps: MutationStep[] = files.map((f) => ({
+      type: 'writeFile',
+      targetPath: f.filePath,
+      content: f.v2.toString('base64'),
+      encoding: 'base64',
+      contentHash: f.v2Hash,
+      expected: { state: 'file', hash: f.v1Hash },
+    }));
+
+    // 1. Failing assertFile mid-run leaves all targets untouched
+    const badAssertSteps = [...assertSteps];
+    badAssertSteps[12] = { type: 'assertFile', targetPath: files[12]!.filePath, expected: { state: 'file', hash: 'f'.repeat(64) } };
+    await assert.rejects(
+      executor.execute(
+        { kind: 'test.batchedAssertFail', steps: [...badAssertSteps, ...writeSteps], result: null },
+        'batched-assert-fail',
+      ),
+      (err: MutationPlanError) => err.code === 'PLAN_CONFLICT',
+    );
+    for (const f of files) {
+      assert.strictEqual(await fs.promises.readFile(f.filePath, 'utf8'), f.v1.toString('utf8'));
+    }
+
+    // 2. Full >64-step plan executes cleanly and updates all files
+    const manySteps: MutationStep[] = [
+      ...assertSteps,
+      ...files.slice(0, 10).map((f): MutationStep => ({
+        type: 'assertFile',
+        targetPath: f.filePath,
+        expected: { state: 'file', hash: f.v1Hash },
+      })),
+      ...writeSteps,
+    ];
+    assert.ok(manySteps.length > 64);
+    await executor.execute({ kind: 'test.batchedAssertOk', steps: manySteps, result: null }, 'batched-assert-ok');
+    for (const f of files) {
+      assert.strictEqual(await fs.promises.readFile(f.filePath, 'utf8'), f.v2.toString('utf8'));
+    }
+
+    // 3. Large >64-step plan still fails with RECOVERY_REQUIRED if lease disappears before commit
+    const leasePath = path.join(tempDir, '.cdt-journal', '.root-lease.json');
+    const originalOpen = fs.promises.open;
+    let leaseDropped = false;
+    let writeCount = 0;
+    const origRename = fs.promises.rename;
+    Object.defineProperty(fs.promises, 'rename', {
+      configurable: true,
+      writable: true,
+      value: (async (...args: Parameters<typeof origRename>) => {
+        const res = await Reflect.apply(origRename, fs.promises, args);
+        if (!leaseDropped && String(args[1]).includes(`${path.sep}Dir${path.sep}item-`)) {
+          writeCount += 1;
+          if (writeCount === 15) {
+            leaseDropped = true;
+            await fs.promises.rm(leasePath, { force: true });
+          }
+        }
+        return res;
+      }) as typeof origRename,
+    });
+    try {
+      const revertSteps: MutationStep[] = [
+        ...files.map((f): MutationStep => ({
+          type: 'assertFile',
+          targetPath: f.filePath,
+          expected: { state: 'file', hash: f.v2Hash },
+        })),
+        ...files.slice(0, 10).map((f): MutationStep => ({
+          type: 'assertFile',
+          targetPath: f.filePath,
+          expected: { state: 'file', hash: f.v2Hash },
+        })),
+        ...files.map((f): MutationStep => ({
+          type: 'writeFile',
+          targetPath: f.filePath,
+          content: f.v1.toString('base64'),
+          encoding: 'base64',
+          contentHash: f.v1Hash,
+          expected: { state: 'file', hash: f.v2Hash },
+        })),
+      ];
+      await assert.rejects(
+        executor.execute({ kind: 'test.largeLeaseLost', steps: revertSteps, result: null }, 'large-lease-lost'),
+        (err: MutationPlanError) => err.code === 'RECOVERY_REQUIRED',
+      );
+      assert.strictEqual(leaseDropped, true);
+    } finally {
+      Object.defineProperty(fs.promises, 'rename', { configurable: true, writable: true, value: origRename });
+      Object.defineProperty(fs.promises, 'open', { configurable: true, writable: true, value: originalOpen });
+    }
+  });
 });

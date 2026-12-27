@@ -51,20 +51,25 @@ export function validateWorkspaceRelativePath(relativePath: string): string {
 export async function assertPathWithinRoot(
   rootPath: string,
   targetPath: string,
+  knownCanonicalRoot?: string,
 ): Promise<{ canonicalRoot: string; canonicalTarget: string }> {
   const absoluteRoot = path.resolve(rootPath);
   const absoluteTarget = path.resolve(targetPath);
   assertLexicallyInside(absoluteRoot, absoluteTarget);
 
   let canonicalRoot: string;
-  try {
-    canonicalRoot = await fs.promises.realpath(absoluteRoot);
-  } catch (error) {
-    throw new PathBoundaryError(
-      'PATH_UNAVAILABLE',
-      `Не удалось канонизировать корень конфигурации: ${errorMessage(error)}`,
-      rootPath,
-    );
+  if (knownCanonicalRoot !== undefined) {
+    canonicalRoot = knownCanonicalRoot;
+  } else {
+    try {
+      canonicalRoot = await fs.promises.realpath(absoluteRoot);
+    } catch (error) {
+      throw new PathBoundaryError(
+        'PATH_UNAVAILABLE',
+        `Не удалось канонизировать корень конфигурации: ${errorMessage(error)}`,
+        rootPath,
+      );
+    }
   }
 
   const canonicalTarget = await canonicalizePathWithMissingSuffix(absoluteTarget);

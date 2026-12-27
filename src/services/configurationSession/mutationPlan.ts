@@ -15,8 +15,10 @@ import { Logger } from '../../utils/logger';
 import { filesystemErrorCode, logCleanupFailure } from './journalCleanupDiagnostics';
 import type { RootLeaseCleanupFailure } from './journalCleanupDiagnostics';
 import { assertValidRollbackAppliedSteps } from './rollbackJournalBoundary';
-import { addSnapshotTarget, openProgressLog, PROGRESS_LOG_FILE, readProgressAppliedSteps, stripPlanPayloadsForJournal } from './mutationPlanJournal';
-import { validatePlanWithIndex } from './mutationPlanValidationIndex';
+import { captureSnapshotEntries, collectUniqueStepPaths, copyPath, openProgressLog, PROGRESS_LOG_FILE, readProgressAppliedSteps, stripPlanPayloadsForJournal } from './mutationPlanJournal';
+import { runBoundedChecks, validatePlanWithIndex } from './mutationPlanValidationIndex';
+const LEASE_PER_STEP_THRESHOLD = 64;
+const LEASE_STEP_RECHECK_INTERVAL_MS = 250;
 import {
   assertRootLeaseOwned,
   cleanupCurrentRootLeaseHeartbeatTemps,
@@ -100,7 +102,7 @@ export interface MutationPlan<T> {
   readonly result: T;
 }
 
-interface PathSnapshot {
+export interface PathSnapshot {
   readonly targetPath: string;
   readonly state: MutationExpectation['state'];
   readonly hash?: string;
@@ -497,7 +499,7 @@ export class MutationPlanExecutor {
     await lease.assertOwned();
     await this.recoverLocked(lease);
     const operationPath = path.join(this.journalRoot, operationId);
-    await this.validatePlanPaths(plan);
+    const canonicalRoot = await this.validatePlanPaths(plan);
     let snapshots: PathSnapshot[];
     let journal: MutationJournal<T>;
     const stagingPath = path.join(this.journalRoot, `.prep-${operationId}-${randomUUID()}`);
@@ -538,10 +540,32 @@ export class MutationPlanExecutor {
       await this.writeJournal(operationPath, journal);
       const progressLog = await openProgressLog(operationPath);
       try {
-        for (let index = 0; index < plan.steps.length; index++) {
-          await lease.assertOwned();
-          await this.applyStep(plan.steps[index]!);
+        const perStepLease = plan.steps.length <= LEASE_PER_STEP_THRESHOLD;
+        let lastLeaseCheckAt = Date.now();
+        let checkedFirstMutation = false;
+        let index = 0;
+        while (index < plan.steps.length) {
+          const step = plan.steps[index]!;
+          if (isReadOnlyAssertionStep(step) && !perStepLease) {
+            let runEnd = index + 1;
+            while (runEnd < plan.steps.length && isReadOnlyAssertionStep(plan.steps[runEnd]!)) { runEnd += 1; }
+            if (runEnd - index > 1) {
+              await lease.assertOwned();
+              lastLeaseCheckAt = Date.now();
+              await runBoundedChecks(plan.steps.slice(index, runEnd).map((s) => () => this.applyStep(s, canonicalRoot)), 16);
+              await progressLog.record(journal.appliedSteps = runEnd);
+              index = runEnd;
+              continue;
+            }
+          }
+          if (perStepLease || !checkedFirstMutation || Date.now() - lastLeaseCheckAt >= LEASE_STEP_RECHECK_INTERVAL_MS) {
+            await lease.assertOwned();
+            lastLeaseCheckAt = Date.now();
+            checkedFirstMutation = true;
+          }
+          await this.applyStep(step, canonicalRoot);
           await progressLog.record(journal.appliedSteps = index + 1);
+          index += 1;
         }
       } finally { await progressLog.close().catch(() => undefined); }
       await lease.assertOwned();
@@ -969,18 +993,24 @@ export class MutationPlanExecutor {
     await lease.assertOwned();
   }
 
-  private async validatePlanPaths(plan: MutationPlan<unknown>): Promise<void> {
+  private async validatePlanPaths(plan: MutationPlan<unknown>): Promise<string> {
     if (!plan.kind.trim() || plan.steps.length === 0) {
       throw new MutationPlanError('PLAN_CONFLICT', 'Mutation plan must have a kind and at least one step.');
     }
-    for (const step of plan.steps) {
-      for (const targetPath of stepPaths(step)) {
-        const { canonicalTarget } = await assertPathWithinRoot(this.rootPath, targetPath);
-        if (isPathInside(this.journalRoot, canonicalTarget)) {
-          throw new MutationPlanError('PLAN_CONFLICT', 'Mutation plan cannot modify its own journal.');
-        }
-      }
+    let canonicalRoot: string;
+    try {
+      canonicalRoot = await fs.promises.realpath(path.resolve(this.rootPath));
+    } catch (error) {
+      throw new PathBoundaryError('PATH_UNAVAILABLE', `Не удалось канонизировать корень конфигурации: ${errorMessage(error)}`, this.rootPath);
     }
+    const uniquePaths = collectUniqueStepPaths(plan.steps);
+    await runBoundedChecks(uniquePaths.map((targetPath) => async () => {
+      const { canonicalTarget } = await assertPathWithinRoot(this.rootPath, targetPath, canonicalRoot);
+      if (isPathInside(this.journalRoot, canonicalTarget)) {
+        throw new MutationPlanError('PLAN_CONFLICT', 'Mutation plan cannot modify its own journal.');
+      }
+    }), 16);
+    return canonicalRoot;
   }
 
   private async validatePlan(
@@ -1001,63 +1031,34 @@ export class MutationPlanExecutor {
   }
 
   private async captureSnapshots(plan: MutationPlan<unknown>, operationPath: string): Promise<PathSnapshot[]> {
-    const targets: Array<{ targetPath: string; contentsBackedUp: boolean }> = [];
-    const targetIndex = new Map<string, number>();
-    for (const step of plan.steps) {
-      if (step.type === 'movePath') {
-        addSnapshotTarget(targets, step.sourcePath, true, targetIndex);
-        addSnapshotTarget(targets, step.targetPath, true, targetIndex);
-      } else if (!isReadOnlyAssertionStep(step)) {
-        addSnapshotTarget(targets, step.targetPath, step.type !== 'ensureDirectory', targetIndex);
-      }
-    }
-    const snapshots: PathSnapshot[] = [];
-    let index = 0;
-    for (const { targetPath, contentsBackedUp } of targets) {
-      const snapshot = await inspectPath(targetPath);
-      const backupName = snapshot.state === 'missing' || !contentsBackedUp ? undefined : String(index++);
-      if (backupName) {
-        await copyPath(targetPath, path.join(operationPath, 'backups', backupName));
-      }
-      snapshots.push({
-        targetPath,
-        state: snapshot.state,
-        hash: snapshot.state === 'file' ? snapshot.hash : undefined,
-        fingerprint: snapshot.state === 'directory' ? snapshot.fingerprint : undefined,
-        backupName,
-        contentsBackedUp,
-      });
-    }
-    return snapshots;
+    return captureSnapshotEntries(plan, operationPath, inspectPath, isReadOnlyAssertionStep);
   }
 
-  private async applyStep(step: MutationStep): Promise<void> {
+  private async applyStep(step: MutationStep, knownCanonicalRoot?: string): Promise<void> {
     switch (step.type) {
       case 'assertFile': {
-        const canonicalTarget = await this.revalidateParent(step.targetPath);
+        const canonicalTarget = await this.revalidateParent(step.targetPath, knownCanonicalRoot);
         await assertExpectation(canonicalTarget, step.expected);
         return;
       }
       case 'assertDirectory': {
-        const canonicalTarget = await this.revalidateParent(step.targetPath);
+        const canonicalTarget = await this.revalidateParent(step.targetPath, knownCanonicalRoot);
         await assertExpectation(canonicalTarget, step.expected);
         return;
       }
       case 'ensureDirectory':
-        await this.revalidateParent(step.targetPath);
+        await this.revalidateParent(step.targetPath, knownCanonicalRoot);
         await fs.promises.mkdir(step.targetPath, { recursive: true });
         return;
       case 'writeFile': {
         await assertExpectation(step.targetPath, step.expected);
         const bytes = Buffer.from(step.content, step.encoding);
-        await this.writeAtomic(step.targetPath, bytes, step.expected);
+        await this.writeAtomic(step.targetPath, bytes, step.expected, knownCanonicalRoot);
         return;
       }
       case 'deletePath': {
         await assertExpectation(step.targetPath, step.expected);
-        const canonicalTarget = await this.revalidateParent(step.targetPath);
-        // The earlier preflight is advisory. This check is the CAS fence directly
-        // adjacent to the namespace effect and uses the same canonical target.
+        const canonicalTarget = await this.revalidateParent(step.targetPath, knownCanonicalRoot);
         await assertExpectation(canonicalTarget, step.expected);
         await fs.promises.rm(canonicalTarget, { recursive: true, force: false });
         return;
@@ -1065,8 +1066,8 @@ export class MutationPlanExecutor {
       case 'movePath': {
         await assertExpectation(step.sourcePath, step.sourceExpected);
         await assertExpectation(step.targetPath, step.targetExpected);
-        const canonicalSource = await this.revalidateParent(step.sourcePath);
-        const canonicalTarget = await this.revalidateParent(step.targetPath);
+        const canonicalSource = await this.revalidateParent(step.sourcePath, knownCanonicalRoot);
+        const canonicalTarget = await this.revalidateParent(step.targetPath, knownCanonicalRoot);
         await assertExpectation(canonicalSource, step.sourceExpected);
         await assertExpectation(canonicalTarget, step.targetExpected);
         await fs.promises.rename(canonicalSource, canonicalTarget);
@@ -1079,18 +1080,21 @@ export class MutationPlanExecutor {
     targetPath: string,
     content: Buffer,
     expected: MutationExpectation,
+    knownCanonicalRoot?: string,
   ): Promise<void> {
-    const canonical = await this.revalidateParent(targetPath);
+    const canonical = await this.revalidateParent(targetPath, knownCanonicalRoot);
     const parentPath = path.dirname(canonical);
     const tempPath = path.join(parentPath, `.cdt-plan-${randomUUID()}.tmp`);
     let handle: fs.promises.FileHandle | undefined;
+    let tempExists = false;
     try {
       handle = await fs.promises.open(tempPath, 'wx');
+      tempExists = true;
       await handle.writeFile(content);
       await handle.sync();
       await handle.close();
       handle = undefined;
-      const revalidatedTarget = await this.revalidateParent(targetPath);
+      const revalidatedTarget = await this.revalidateParent(targetPath, knownCanonicalRoot);
       if (revalidatedTarget !== canonical) {
         throw new PathBoundaryError(
           'PATH_OUTSIDE_ROOT',
@@ -1098,7 +1102,6 @@ export class MutationPlanExecutor {
           targetPath,
         );
       }
-      await assertExpectation(canonical, expected);
       if (expected.state === 'missing') {
         try {
           await fs.promises.link(tempPath, canonical);
@@ -1111,16 +1114,20 @@ export class MutationPlanExecutor {
           );
         }
       } else {
+        await assertExpectation(canonical, expected);
         await fs.promises.rename(tempPath, canonical);
+        tempExists = false;
       }
     } finally {
       await handle?.close().catch(() => undefined);
-      await fs.promises.rm(tempPath, { force: true }).catch(() => undefined);
+      if (tempExists) {
+        await fs.promises.unlink(tempPath).catch(() => undefined);
+      }
     }
   }
 
-  private async revalidateParent(targetPath: string): Promise<string> {
-    const { canonicalRoot, canonicalTarget } = await assertPathWithinRoot(this.rootPath, targetPath);
+  private async revalidateParent(targetPath: string, knownCanonicalRoot?: string): Promise<string> {
+    const { canonicalRoot, canonicalTarget } = await assertPathWithinRoot(this.rootPath, targetPath, knownCanonicalRoot);
     await assertNoSymlinkSegments(canonicalRoot, canonicalTarget);
     return canonicalTarget;
   }
@@ -1294,7 +1301,9 @@ function describeExpectation(expected: MutationExpectation): string {
 }
 
 async function assertExpectation(targetPath: string, expected: MutationExpectation): Promise<void> {
-  const actual = await inspectPath(targetPath);
+  const actual = await inspectPath(targetPath, {
+    includeDirectoryFingerprint: expected.state === 'directory' && expected.fingerprint !== undefined,
+  });
   if (!matchesExpectation(actual, expected)) {
     throw new MutationPlanError('PLAN_CONFLICT', `Pre-state changed for ${targetPath}.`);
   }
@@ -1685,14 +1694,14 @@ async function resolveEffectiveAppliedSteps(
 
   for (const p of unrecordedPaths) {
     const { canonicalTarget } = await assertPathWithinRoot(rootPath, p);
-    const actual = await inspectPath(canonicalTarget);
-
     const expectedUnapplied = expectedPostState(p, snapshots, plan, appliedSteps);
+    const expectedApplied = expectedPostState(p, snapshots, plan, appliedSteps + 1);
+    const needFp = (expectedUnapplied?.state === 'directory' && expectedUnapplied.fingerprint !== undefined)
+      || (expectedApplied?.state === 'directory' && expectedApplied.fingerprint !== undefined);
+    const actual = await inspectPath(canonicalTarget, { includeDirectoryFingerprint: needFp });
     if (!expectedUnapplied || !matchesExpectation(actual, expectedUnapplied)) {
       matchesUnapplied = false;
     }
-
-    const expectedApplied = expectedPostState(p, snapshots, plan, appliedSteps + 1);
     if (!expectedApplied || !matchesExpectation(actual, expectedApplied)) {
       matchesApplied = false;
     }
@@ -1737,13 +1746,19 @@ export async function calculateDirectoryFingerprint(dirPath: string): Promise<st
   return calculateDirectoryFingerprintFromEntries(fingerprintEntries);
 }
 
-async function inspectPath(targetPath: string): Promise<MutationExpectation> {
+async function inspectPath(
+  targetPath: string,
+  options?: { includeDirectoryFingerprint?: boolean },
+): Promise<MutationExpectation> {
   try {
     const stat = await fs.promises.lstat(targetPath);
     if (stat.isSymbolicLink()) {
       throw new MutationPlanError('PLAN_CONFLICT', `Symbolic-link target is forbidden: ${targetPath}`);
     }
     if (stat.isDirectory()) {
+      if (options?.includeDirectoryFingerprint === false) {
+        return { state: 'directory' };
+      }
       return {
         state: 'directory',
         fingerprint: await calculateDirectoryFingerprint(targetPath),
@@ -1759,22 +1774,6 @@ async function inspectPath(targetPath: string): Promise<MutationExpectation> {
     }
     throw error;
   }
-}
-
-async function copyPath(sourcePath: string, targetPath: string): Promise<void> {
-  const stat = await fs.promises.lstat(sourcePath);
-  if (stat.isSymbolicLink()) {
-    throw new MutationPlanError('PLAN_CONFLICT', `Refusing to journal a symbolic link: ${sourcePath}`);
-  }
-  if (stat.isDirectory()) {
-    await fs.promises.mkdir(targetPath, { recursive: true });
-    for (const entry of await fs.promises.readdir(sourcePath, { withFileTypes: true })) {
-      await copyPath(path.join(sourcePath, entry.name), path.join(targetPath, entry.name));
-    }
-    return;
-  }
-  await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
-  await fs.promises.copyFile(sourcePath, targetPath);
 }
 
 async function assertSafeBackupEntry(
