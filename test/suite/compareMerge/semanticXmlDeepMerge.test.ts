@@ -488,6 +488,88 @@ suite('Semantic XML deep merge (#335)', () => {
     assert.ok(newlyInvalid.diagnostics.some((item) => item.code === 'XML_FORM_ATTRIBUTE_REFERENCE'));
   });
 
+  test('validates Form.Item.StandardCommand, external commands, and legacy UUID commands cleanly', () => {
+    const base = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20">' +
+      '<Attributes/><Commands/>' +
+      '<ChildItems>' +
+      '<Table name="ItemsTable" id="10"><ContextMenu name="Ctx" id="11"><ChildItems>' +
+      '<Button name="FindBtn" id="12"><CommandName>Form.Item.ItemsTable.StandardCommand.Find</CommandName></Button>' +
+      '<Button name="CommonBtn" id="13"><CommandName>CommonCommand.Print</CommandName></Button>' +
+      '<Button name="DocBtn" id="14"><CommandName>Document.Order.Command.Fill</CommandName></Button>' +
+      '<Button name="CatBtn" id="15"><CommandName>Catalog.Items.StandardCommand.OpenList</CommandName></Button>' +
+      '<Button name="UuidBtn" id="16"><CommandName>10:0ae4bea5-23be-42a7-b69e-97b11b29c453</CommandName></Button>' +
+      '</ChildItems></ContextMenu></Table>' +
+      '</ChildItems></Form>';
+    const valid = validateSemanticXmlMerge(base, 'formXml');
+    assert.strictEqual(valid.valid, true, JSON.stringify(valid.diagnostics));
+
+    const missingItem = validateSemanticXmlMerge(
+      base.replace('Form.Item.ItemsTable.StandardCommand.Find', 'Form.Item.MissingTable.StandardCommand.Find'),
+      'formXml',
+    );
+    assert.strictEqual(missingItem.valid, false);
+    assert.ok(missingItem.diagnostics.some((item) => item.code === 'XML_FORM_ELEMENT_REFERENCE'));
+
+    for (const bad of ['Form.Command.Missing', 'Missing', 'Form.Unknown.Bar']) {
+      const invalid = validateSemanticXmlMerge(
+        base.replace('Form.Item.ItemsTable.StandardCommand.Find', bad),
+        'formXml',
+      );
+      assert.strictEqual(invalid.valid, false, `${bad} must be rejected`);
+      assert.ok(invalid.diagnostics.some((item) => item.code === 'XML_FORM_COMMAND_REFERENCE'), `${bad} should produce XML_FORM_COMMAND_REFERENCE`);
+    }
+  });
+
+  test('downgrades unavailable rightOnly Subsystem Content refs to readOnly while keeping existing and addable refs mergeable', async () => {
+    const left = [
+      '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">',
+      '<Subsystem><Properties><Name>Sales</Name><Content/></Properties></Subsystem></MetaDataObject>',
+    ].join('');
+    const right = [
+      '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">',
+      '<Subsystem><Properties><Name>Sales</Name><Content>',
+      '<xr:Item xsi:type="xr:MDObjectRef">Catalog.Existing</xr:Item>',
+      '<xr:Item xsi:type="xr:MDObjectRef">Catalog.Addable</xr:Item>',
+      '<xr:Item xsi:type="xr:MDObjectRef">SessionParameter.RenamedOldName</xr:Item>',
+      '<xr:Item xsi:type="xr:MDObjectRef">4883cb3d-4ab3-4e0e-bddb-ae8852547a3c</xr:Item>',
+      '</Content></Properties></Subsystem></MetaDataObject>',
+    ].join('');
+    const input = makeInput(left, right);
+    input.semanticValidationContext = { availableMetadataReferences: ['Catalog.Existing'] };
+    input.addableMetadataReferences = ['Catalog.Addable'];
+    const result = await metadataXmlAdapter.compare(input);
+    const nodes = collectNodes(result.nodes);
+    const byValue = (value: string) => nodes.find((node) => node.rightValue?.trim() === value);
+
+    for (const allowed of ['Catalog.Existing', 'Catalog.Addable']) {
+      const node = byValue(allowed);
+      assert.ok(node, `${allowed} must remain visible`);
+      assert.strictEqual(node!.mergeable, true, `${allowed} must stay mergeable`);
+      assert.strictEqual(result.candidateFactories.has(node!.id), true, `${allowed} must keep candidate factory`);
+    }
+    for (const blocked of ['SessionParameter.RenamedOldName', '4883cb3d-4ab3-4e0e-bddb-ae8852547a3c']) {
+      const node = byValue(blocked);
+      assert.ok(node, `${blocked} must remain visible`);
+      assert.strictEqual(node!.mergeable, false, `${blocked} must be readOnly`);
+      assert.strictEqual(node!.mergeState?.state, 'readOnly');
+      assert.strictEqual(result.candidateFactories.has(node!.id), false, `${blocked} must not keep candidate factory`);
+    }
+
+    const leftNoContent = [
+      '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">',
+      '<Subsystem><Properties><Name>Sales</Name></Properties></Subsystem></MetaDataObject>',
+    ].join('');
+    const inputWhole = makeInput(leftNoContent, right);
+    inputWhole.semanticValidationContext = { availableMetadataReferences: ['Catalog.Existing'] };
+    inputWhole.addableMetadataReferences = ['Catalog.Addable'];
+    const wholeResult = await metadataXmlAdapter.compare(inputWhole);
+    const contentNode = collectNodes(wholeResult.nodes).find((node) => node.label === 'Content');
+    assert.ok(contentNode, 'Content node must remain visible');
+    assert.strictEqual(contentNode!.mergeable, false, 'whole rightOnly Content with unavailable ref must be readOnly');
+    assert.strictEqual(contentNode!.mergeState?.state, 'readOnly');
+    assert.strictEqual(wholeResult.candidateFactories.has(contentNode!.id), false);
+  });
+
   test('blocks subsystem references absent from target inventory and illegal type qualifiers', () => {
     const content = [
       '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">',

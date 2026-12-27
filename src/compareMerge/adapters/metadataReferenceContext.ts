@@ -17,6 +17,7 @@ export interface MetadataReferenceContextInput {
 
 export interface MetadataReferenceContext {
   availableMetadataReferences?: readonly string[];
+  addableMetadataReferences?: readonly string[];
   configurationName?: string;
   ownerDescriptorVersions?: { target: string; incoming: string };
   witnesses: readonly MergeFileWitness[];
@@ -33,6 +34,7 @@ export function attachMetadataReferenceContext(
         ...(context.configurationName ? { configurationName: context.configurationName } : {}),
         ...(context.ownerDescriptorVersions ? { ownerDescriptorVersions: { ...context.ownerDescriptorVersions } } : {}),
       };
+  input.addableMetadataReferences = context.addableMetadataReferences;
   input.semanticContextWitnesses = context.witnesses;
 }
 
@@ -66,10 +68,10 @@ export async function buildMetadataReferenceContext(
     indexedObjects.set(key, [...(indexedObjects.get(key) ?? []), { qualifiedName: object.qualifiedName, hasDescriptorWitness: true }]);
   }
 
-  const availableMetadataReferences = [...new Set(snapshot.registrations.flatMap((qualifiedName) => {
+  const availableMetadataReferences = Object.freeze([...new Set(snapshot.registrations.flatMap((qualifiedName) => {
     const indexed = indexedObjects.get(normalizedName(qualifiedName));
     return indexed?.length === 1 && indexed[0].hasDescriptorWitness ? [indexed[0].qualifiedName] : [];
-  }))].sort((left, right) => left.localeCompare(right));
+  }))].sort((left, right) => left.localeCompare(right)));
 
   return {
     ...(snapshot.configurationName ? { configurationName: snapshot.configurationName } : {}),

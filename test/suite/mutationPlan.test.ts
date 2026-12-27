@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { hashContent } from '../../src/services/configurationSession/atomicFileStorage';
-import { MutationPlanExecutor, MutationPlanError, calculateDirectoryFingerprint } from '../../src/services/configurationSession/mutationPlan';
+import { MutationPlanExecutor, MutationPlanError, calculateDirectoryFingerprint, type MutationStep } from '../../src/services/configurationSession/mutationPlan';
 import {
   cleanupCurrentRootLeaseHeartbeatTemps,
   isProcessAlive,
@@ -4877,5 +4877,263 @@ suite('MutationPlanExecutor', () => {
     assert.strictEqual(fs.existsSync(addedFilePath), true, 'Post-crash added file must be preserved');
     assert.strictEqual(await fs.promises.readFile(addedFilePath, 'utf8'), 'important user data');
     assert.strictEqual(fs.existsSync(newDirPath), true, 'Directory must be preserved');
+  });
+
+  test('large multi-file plan strips writeFile.content from journal.json and stores contentHash', async () => {
+    const batchDir = path.join(tempDir, 'batch');
+    const steps: MutationStep[] = [{ type: 'ensureDirectory', targetPath: batchDir }];
+    const expectedFiles: Array<{ filePath: string; content: string }> = [];
+    for (let i = 0; i < 25; i += 1) {
+      const filePath = path.join(batchDir, `Item${i}.xml`);
+      const content = `<MetaDataObject index="${i}">${'x'.repeat(2048)}</MetaDataObject>`;
+      expectedFiles.push({ filePath, content });
+      steps.push({
+        type: 'writeFile',
+        targetPath: filePath,
+        content,
+        encoding: 'utf8',
+        expected: { state: 'missing' },
+      });
+    }
+
+    const journalSnapshots: string[] = [];
+    const origRename = fs.promises.rename;
+    (fs.promises as any).rename = async (oldPath: string, newPath: string) => {
+      if (typeof newPath === 'string' && path.basename(newPath) === 'journal.json') {
+        journalSnapshots.push(await fs.promises.readFile(oldPath, 'utf8'));
+      }
+      return origRename.call(fs.promises, oldPath, newPath);
+    };
+
+    try {
+      await new MutationPlanExecutor(tempDir).execute({
+        kind: 'test.largeBatchJournal',
+        steps,
+        result: { count: expectedFiles.length },
+      });
+    } finally {
+      (fs.promises as any).rename = origRename;
+    }
+
+    assert.ok(journalSnapshots.length >= 2, 'journal.json should be written on prepared/applying/committed');
+    // Crucial: journal.json must NOT be rewritten on every single step!
+    assert.ok(
+      journalSnapshots.length <= 5,
+      `expected journal.json to be written only at state transitions, got ${journalSnapshots.length} rewrites`,
+    );
+    const parsedJournal = JSON.parse(journalSnapshots[0]!);
+    const firstWriteStep = parsedJournal.plan.steps.find((s: any) => s.type === 'writeFile');
+    assert.ok(firstWriteStep, 'expected writeFile step in journal');
+    assert.strictEqual(firstWriteStep.content, '', 'writeFile.content must be stripped from journal.json');
+    assert.strictEqual(firstWriteStep.contentHash, hashContent(expectedFiles[0]!.content));
+
+    for (const item of expectedFiles) {
+      assert.strictEqual(await fs.promises.readFile(item.filePath, 'utf8'), item.content);
+    }
+  });
+
+  test('recovery uses contentHash and progress.log (including partial trailing line) to roll back interrupted stripped journal', async () => {
+    const journalRoot = path.join(tempDir, '.cdt-journal');
+    const interruptedOp = path.join(journalRoot, 'interrupted-progress-log-op');
+    const fileA = path.join(tempDir, 'a.xml');
+    const fileB = path.join(tempDir, 'b.xml');
+    const fileC = path.join(tempDir, 'c.xml');
+    const contentA = '<A>new</A>';
+    const contentB = '<B>new</B>';
+    const contentC = '<C>new</C>';
+    await fs.promises.writeFile(fileA, contentA, 'utf8');
+    await fs.promises.writeFile(fileB, contentB, 'utf8');
+
+    await fs.promises.mkdir(path.join(interruptedOp, 'backups'), { recursive: true });
+    await fs.promises.writeFile(path.join(interruptedOp, 'owner.json'), JSON.stringify({ pid: 999999, createdAt: Date.now() - 10000 }), 'utf8');
+    await fs.promises.writeFile(path.join(interruptedOp, 'progress.log'), '1\n2\n3', 'utf8');
+    await fs.promises.writeFile(path.join(interruptedOp, 'journal.json'), JSON.stringify({
+      version: 1,
+      operationId: 'interrupted-progress-log-op',
+      plan: {
+        kind: 'test.strippedRecovery',
+        steps: [
+          { type: 'writeFile', targetPath: fileA, content: '', encoding: 'utf8', contentHash: hashContent(contentA), expected: { state: 'missing' } },
+          { type: 'writeFile', targetPath: fileB, content: '', encoding: 'utf8', contentHash: hashContent(contentB), expected: { state: 'missing' } },
+          { type: 'writeFile', targetPath: fileC, content: '', encoding: 'utf8', contentHash: hashContent(contentC), expected: { state: 'missing' } },
+        ],
+        result: null,
+      },
+      state: 'applying',
+      appliedSteps: 0,
+      snapshots: [
+        { targetPath: fileA, state: 'missing', contentsBackedUp: false },
+        { targetPath: fileB, state: 'missing', contentsBackedUp: false },
+        { targetPath: fileC, state: 'missing', contentsBackedUp: false },
+      ],
+    }), 'utf8');
+
+    await new MutationPlanExecutor(tempDir).recover();
+    assert.strictEqual(fs.existsSync(fileA), false, 'fileA should be rolled back');
+    assert.strictEqual(fs.existsSync(fileB), false, 'fileB should be rolled back');
+    assert.strictEqual(fs.existsSync(fileC), false, 'fileC was never written (trailing partial line ignored)');
+    assert.strictEqual(fs.existsSync(interruptedOp), false, 'journal directory should be removed after recovery');
+  });
+
+  test('recovery rejects corrupted newline-terminated progress.log entry', async () => {
+    const journalRoot = path.join(tempDir, '.cdt-journal');
+    const interruptedOp = path.join(journalRoot, 'corrupt-progress-log-op');
+    const fileA = path.join(tempDir, 'a.xml');
+    await fs.promises.mkdir(path.join(interruptedOp, 'backups'), { recursive: true });
+    await fs.promises.writeFile(path.join(interruptedOp, 'owner.json'), JSON.stringify({ pid: 999999, createdAt: Date.now() - 10000 }), 'utf8');
+    await fs.promises.writeFile(path.join(interruptedOp, 'progress.log'), '1\nbad\n', 'utf8');
+    await fs.promises.writeFile(path.join(interruptedOp, 'journal.json'), JSON.stringify({
+      version: 1,
+      operationId: 'corrupt-progress-log-op',
+      plan: {
+        kind: 'test.corruptProgress',
+        steps: [
+          { type: 'writeFile', targetPath: fileA, content: '', encoding: 'utf8', contentHash: hashContent('<A/>'), expected: { state: 'missing' } },
+        ],
+        result: null,
+      },
+      state: 'applying',
+      appliedSteps: 0,
+      snapshots: [{ targetPath: fileA, state: 'missing', contentsBackedUp: false }],
+    }), 'utf8');
+
+    await assert.rejects(
+      new MutationPlanExecutor(tempDir).recover(),
+      (err: MutationPlanError) => err.code === 'RECOVERY_REQUIRED',
+    );
+  });
+
+  test('validatePlan scales linearly on 5,000+ nested ensureDirectory and writeFile steps', async () => {
+    const markerPath = path.join(tempDir, 'marker.txt');
+    await fs.promises.writeFile(markerPath, 'ok', 'utf8');
+    const markerHash = hashContent('ok');
+    const steps: MutationStep[] = [
+      { type: 'assertFile', targetPath: markerPath, expected: { state: 'file', hash: markerHash } },
+    ];
+    const ensured = new Set<string>();
+    const addEnsure = (dir: string): void => {
+      if (ensured.has(dir)) { return; }
+      ensured.add(dir);
+      steps.push({ type: 'ensureDirectory', targetPath: dir });
+    };
+    const count = 1200;
+    const payload = Buffer.from('<Form/>', 'utf8').toString('base64');
+    const payloadHash = hashContent(Buffer.from('<Form/>', 'utf8'));
+    for (let i = 0; i < count; i += 1) {
+      const d1 = path.join(tempDir, 'Catalogs');
+      const d2 = path.join(d1, `Obj${i}`);
+      const d3 = path.join(d2, 'Forms');
+      const d4 = path.join(d3, 'Main');
+      const d5 = path.join(d4, 'Ext');
+      addEnsure(d1);
+      addEnsure(d2);
+      addEnsure(d3);
+      addEnsure(d4);
+      addEnsure(d5);
+      steps.push({
+        type: 'writeFile',
+        targetPath: path.join(d5, 'Form.xml'),
+        content: payload,
+        encoding: 'base64',
+        contentHash: payloadHash,
+        expected: { state: 'missing' },
+      });
+    }
+    // Deliberate final conflict forces validatePlan to validate EVERY prior step without executing writes.
+    steps.push({
+      type: 'writeFile',
+      targetPath: path.join(tempDir, 'Catalogs', 'Obj0', 'Forms', 'Main', 'Ext', 'Form.xml'),
+      content: payload,
+      encoding: 'base64',
+      contentHash: payloadHash,
+      expected: { state: 'file', hash: '0'.repeat(64) },
+    });
+
+    const t0 = Date.now();
+    await assert.rejects(
+      new MutationPlanExecutor(tempDir).execute(
+        { kind: 'test.largeValidatePlan', steps, result: null },
+        'large-validate-plan-op',
+      ),
+      (err: MutationPlanError) => err.code === 'PLAN_CONFLICT',
+    );
+    const elapsedMs = Date.now() - t0;
+    // Full execute() includes sequential validatePlanPaths + captureSnapshots + O(N) validatePlan across 6,003 steps.
+    assert.ok(elapsedMs < 15000, `execute/validatePlan on ${steps.length} nested steps took ${elapsedMs}ms (expected < 15000ms)`);
+  });
+
+  test('incremental validatePlan preserves exact semantics for writeFile chains, fresh dirs, deletePath, and movePath', async () => {
+    const executor = new MutationPlanExecutor(tempDir);
+    const chainedFile = path.join(tempDir, 'chained.txt');
+    const v1 = Buffer.from('v1', 'utf8');
+    const v2 = Buffer.from('v2', 'utf8');
+    const v1Hash = hashContent(v1);
+    const v2Hash = hashContent(v2);
+
+    // 1. writeFile -> writeFile chain succeeds when second expected hash matches first post-state
+    const nestedDir = path.join(tempDir, 'Deep', 'Sub');
+    const nestedFile = path.join(nestedDir, 'Item.xml');
+    await executor.execute(
+      {
+        kind: 'test.chainOk',
+        steps: [
+          { type: 'writeFile', targetPath: chainedFile, content: v1.toString('base64'), encoding: 'base64', contentHash: v1Hash, expected: { state: 'missing' } },
+          { type: 'writeFile', targetPath: chainedFile, content: v2.toString('base64'), encoding: 'base64', contentHash: v2Hash, expected: { state: 'file', hash: v1Hash } },
+          { type: 'ensureDirectory', targetPath: path.join(tempDir, 'Deep') },
+          { type: 'ensureDirectory', targetPath: nestedDir },
+          { type: 'writeFile', targetPath: nestedFile, content: v1.toString('base64'), encoding: 'base64', contentHash: v1Hash, expected: { state: 'missing' } },
+        ],
+        result: null,
+      },
+      'inc-chain-ok',
+    );
+    assert.strictEqual(await fs.promises.readFile(chainedFile, 'utf8'), 'v2');
+    assert.strictEqual(await fs.promises.readFile(nestedFile, 'utf8'), 'v1');
+
+    // 2. Mismatched hash after writeFile fails with PLAN_CONFLICT
+    await assert.rejects(
+      executor.execute(
+        {
+          kind: 'test.chainBad',
+          steps: [
+            { type: 'writeFile', targetPath: chainedFile, content: v1.toString('base64'), encoding: 'base64', contentHash: v1Hash, expected: { state: 'file', hash: v2Hash } },
+            { type: 'writeFile', targetPath: chainedFile, content: v2.toString('base64'), encoding: 'base64', contentHash: v2Hash, expected: { state: 'file', hash: v2Hash } },
+          ],
+          result: null,
+        },
+        'inc-chain-bad',
+      ),
+      (err: MutationPlanError) => err.code === 'PLAN_CONFLICT',
+    );
+
+    // 3. deletePath -> ensureDirectory -> writeFile (fallback path)
+    await executor.execute(
+      {
+        kind: 'test.delFallback',
+        steps: [
+          { type: 'deletePath', targetPath: nestedDir, expected: { state: 'directory', fingerprint: await calculateDirectoryFingerprint(nestedDir) } },
+          { type: 'ensureDirectory', targetPath: nestedDir },
+          { type: 'writeFile', targetPath: nestedFile, content: v2.toString('base64'), encoding: 'base64', contentHash: v2Hash, expected: { state: 'missing' } },
+        ],
+        result: null,
+      },
+      'inc-del-fallback',
+    );
+    assert.strictEqual(await fs.promises.readFile(nestedFile, 'utf8'), 'v2');
+
+    // 4. movePath -> writeFile (fallback path)
+    const movedTarget = path.join(tempDir, 'moved.txt');
+    await executor.execute(
+      {
+        kind: 'test.moveFallback',
+        steps: [
+          { type: 'movePath', sourcePath: chainedFile, targetPath: movedTarget, sourceExpected: { state: 'file', hash: v2Hash }, targetExpected: { state: 'missing' } },
+          { type: 'writeFile', targetPath: movedTarget, content: v1.toString('base64'), encoding: 'base64', contentHash: v1Hash, expected: { state: 'file', hash: v2Hash } },
+        ],
+        result: null,
+      },
+      'inc-move-fallback',
+    );
+    assert.strictEqual(await fs.promises.readFile(movedTarget, 'utf8'), 'v1');
   });
 });

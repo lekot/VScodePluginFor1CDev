@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -7,6 +8,7 @@ import { pathToFileURL } from 'url';
 import { metadataXmlAdapter } from '../../../src/compareMerge/adapters/xmlMetadataAdapter';
 import type { AdapterCompareInput, ConfigurationInventory } from '../../../src/compareMerge/adapters/mergeAdapter';
 import { buildConfigurationCompare } from '../../../src/compareMerge/configurationCompareService';
+import { summarizeCanonicalSelection } from '../../../src/compareMerge/configCompareTreePayload';
 import { ConfigurationCompareWorkspace } from '../../../src/compareMerge/configurationCompareWorkspace';
 import type { CompareTreeNode } from '../../../src/compareMerge/compareTreeTypes';
 import { CompareSession } from '../../../src/compareMerge/domain/compareSession';
@@ -19,10 +21,22 @@ import {
   type MergeCandidate,
 } from '../../../src/compareMerge/merge/mergePlanner';
 import type { MergePathSnapshot } from '../../../src/compareMerge/merge/mergeSnapshot';
-import { findXmlPatchConflict } from '../../../src/compareMerge/merge/semanticXmlMerge';
+import { applySelectedXmlPatches, findXmlPatchConflict } from '../../../src/compareMerge/merge/semanticXmlMerge';
 import type { XmlPatchPayload } from '../../../src/compareMerge/xml/xmlPatch';
 import { hashXmlText } from '../../../src/compareMerge/xml/xmlPatch';
 import { hashText } from '../../../src/compareMerge/bsl/bslRoutineLogicalScanner';
+import {
+  capturedFileWriteHash,
+  validateCapturedFileWriteContract,
+  verifyCapturedFileWriteWitnesses,
+} from '../../../src/compareMerge/merge/capturedFileWrite';
+import { buildMergeMutationPlan } from '../../../src/compareMerge/merge/mergeMutationPlan';
+import { cloneMergeOperation, MISSING_TARGET_HASH } from '../../../src/compareMerge/merge/mergePreview';
+import {
+  buildRootObjectConfigurationContent,
+  buildRootObjectConfigurationContentBatch,
+  type RootObjectConfigurationMutation,
+} from '../../../src/services/configurationXmlUpdater';
 
 function makePatch(overrides: Partial<XmlPatchPayload> & { filePath?: string; pointer: string }): XmlPatchPayload {
   return {
@@ -215,6 +229,40 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
       const del = makePatch({ kind: 'deleteNode', pointer: '/Form[0]/ChildItems[0]/Group[0]/InputField[0]' });
       assert.strictEqual(findXmlPatchConflict([move, del])?.code, 'MERGE_XML_OVERLAPPING_PATCH_TARGETS');
       assert.strictEqual(findXmlPatchConflict([del, move])?.code, 'MERGE_XML_OVERLAPPING_PATCH_TARGETS');
+    });
+
+    test('allows moveNode with nested descendant insertNode in either order and applies both cleanly', () => {
+      const move = makePatch({ kind: 'moveNode', pointer: '/Form[0]/ChildItems[0]/PictureDecoration[id%3D13]' });
+      const ins = makePatch({ kind: 'insertNode', pointer: '/Form[0]/ChildItems[0]/PictureDecoration[id%3D13]/Title[0]' });
+      assert.strictEqual(findXmlPatchConflict([move, ins]), undefined);
+      assert.strictEqual(findXmlPatchConflict([ins, move]), undefined);
+
+      const source = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"><Attributes/><Commands/><ChildItems>' +
+        '<PictureDecoration name="Pic" id="13"/><Button name="Btn" id="14"/></ChildItems></Form>';
+      const expectedHash = hashXmlText(source);
+      const res = applySelectedXmlPatches(source, [
+        {
+          kind: 'moveNode',
+          target: { filePath: 'file:///left/Form.xml', pointer: '/Form[0]/ChildItems[0]/PictureDecoration[id%3D13]', displayPath: 'Pic' },
+          destinationParent: { filePath: 'file:///left/Form.xml', pointer: '/Form[0]/ChildItems[0]', displayPath: 'ChildItems' },
+          insertPosition: 'append',
+          expectedOldHash: expectedHash,
+          newHash: expectedHash,
+          semanticKind: 'formXml',
+        },
+        {
+          kind: 'insertNode',
+          target: { filePath: 'file:///left/Form.xml', pointer: '/Form[0]/ChildItems[0]/PictureDecoration[id%3D13]/Title[0]', displayPath: 'Title' },
+          replacementXml: '<Title>NewTitle</Title>',
+          expectedOldHash: expectedHash,
+          newHash: expectedHash,
+          semanticKind: 'formXml',
+        },
+      ]);
+      assert.strictEqual(res.ok, true, res.ok ? undefined : res.message);
+      if (res.ok) {
+        assert.match(res.source, /<Button[^>]*\/>.*<PictureDecoration[^>]*>.*<Title>NewTitle<\/Title>.*<\/PictureDecoration>/s);
+      }
     });
 
     test('allows same pointer in two different files', () => {
@@ -934,6 +982,683 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
       cmp.workspace.approvePreview(p2.preview.previewId);
       const exec2 = await cmp.workspace.executeApprovedPreview(p2.preview.previewId);
       assert.strictEqual(exec2.ok, true);
+    });
+  });
+
+  suite('Wave 1: large-merge performance optimizations', () => {
+    test('buildRootObjectConfigurationContentBatch matches sequential mutations and handles add/rename/remove/empty', () => {
+      const baseXml = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">',
+        '  <Configuration uuid="11111111-1111-1111-1111-111111111111">',
+        '    <Properties><Name>Test</Name></Properties>',
+        '    <ChildObjects>',
+        '      <Catalog>KeepMe</Catalog>',
+        '      <Catalog>RenameMe</Catalog>',
+        '      <Catalog>RemoveMe</Catalog>',
+        '    </ChildObjects>',
+        '  </Configuration>',
+        '</MetaDataObject>',
+      ].join('\n');
+
+      const mutations: RootObjectConfigurationMutation[] = [
+        ...Array.from({ length: 200 }, (_, i) => ({
+          type: 'add' as const,
+          rootTag: i % 2 === 0 ? 'Catalog' : 'Document',
+          objectName: `Added_${i}`,
+        })),
+        { type: 'rename', rootTag: 'Catalog', objectName: 'RenameMe', newName: 'RenamedMe' },
+        { type: 'remove', rootTag: 'Catalog', objectName: 'RemoveMe' },
+      ];
+
+      let sequential = baseXml;
+      for (const m of mutations) {
+        sequential = buildRootObjectConfigurationContent(sequential, m);
+      }
+      const batched = buildRootObjectConfigurationContentBatch(baseXml, mutations);
+      assert.strictEqual(batched, sequential);
+
+      // Removing last object removes ChildObjects; adding to XML without ChildObjects creates it
+      const emptyBase = baseXml.replace(/    <ChildObjects>[\s\S]*?<\/ChildObjects>\n/, '');
+      const addedToEmpty = buildRootObjectConfigurationContentBatch(emptyBase, [
+        { type: 'add', rootTag: 'Catalog', objectName: 'First' },
+      ]);
+      assert.ok(addedToEmpty.includes('<Catalog>First</Catalog>'));
+      const removedAll = buildRootObjectConfigurationContentBatch(addedToEmpty, [
+        { type: 'remove', rootTag: 'Catalog', objectName: 'First' },
+      ]);
+      assert.ok(!removedAll.includes('<ChildObjects'));
+
+      assert.throws(
+        () => buildRootObjectConfigurationContentBatch('', [{ type: 'add', rootTag: 'Catalog', objectName: 'X' }]),
+        /empty or invalid/,
+      );
+      assert.throws(
+        () => buildRootObjectConfigurationContentBatch(emptyBase, [{ type: 'rename', rootTag: 'Catalog', objectName: 'Missing', newName: 'Y' }]),
+        /not registered/,
+      );
+    });
+
+    test('capturedFileWriteHash matches strict canonical base64 semantics across edge cases', () => {
+      const sha256 = (value: Buffer): string => createHash('sha256').update(value).digest('hex');
+      const buf = Buffer.from('Hello, Привет, 1C! \x00\xff\xfe', 'utf8');
+      const canonical = buf.toString('base64');
+      assert.strictEqual(capturedFileWriteHash(canonical), sha256(buf));
+      assert.strictEqual(capturedFileWriteHash(''), sha256(Buffer.alloc(0)));
+      // Non-empty valid 1-byte and 2-byte padding cases
+      assert.strictEqual(capturedFileWriteHash(Buffer.from([0xab]).toString('base64')), sha256(Buffer.from([0xab])));
+      assert.strictEqual(capturedFileWriteHash(Buffer.from([0xab, 0xcd]).toString('base64')), sha256(Buffer.from([0xab, 0xcd])));
+      // Non-canonical trailing padding bits must be rejected
+      assert.strictEqual(capturedFileWriteHash('AB=='), undefined); // 'B' has non-zero trailing bits for 2-char ==
+      assert.strictEqual(capturedFileWriteHash('AAB='), undefined); // 'B' has non-zero trailing bits for 3-char =
+      // Whitespace, missing padding, invalid chars
+      assert.strictEqual(capturedFileWriteHash(` ${canonical}`), undefined);
+      assert.strictEqual(capturedFileWriteHash(`${canonical}\n`), undefined);
+      assert.strictEqual(capturedFileWriteHash(Buffer.from([0xab]).toString('base64').replace(/=+$/, '')), undefined);
+      assert.strictEqual(capturedFileWriteHash('not!base64=='), undefined);
+      assert.strictEqual(capturedFileWriteHash('AA='), undefined);
+      assert.strictEqual(capturedFileWriteHash('A==='), undefined);
+      assert.strictEqual(capturedFileWriteHash('===='), undefined);
+      assert.strictEqual(capturedFileWriteHash('A=AA'), undefined);
+
+      // Contract validation rejects mismatched newHash and accepts valid canonical payload
+      const okContract = validateCapturedFileWriteContract({
+        targetUri: 'file:///left/a.txt',
+        expectedOldHash: 'a'.repeat(64),
+        newHash: capturedFileWriteHash(canonical),
+        previewPath: 'a.txt',
+        previewEffect: 'replace',
+        fileWrite: {
+          contentBase64: canonical,
+          witnesses: [{ sourceId: 'right-source', relativePath: 'a.txt', expectedHash: 'b'.repeat(64), kind: 'file' }],
+        },
+      }, new Set(['right-source']));
+      assert.deepStrictEqual(okContract, []);
+
+      const badPadding = validateCapturedFileWriteContract({
+        targetUri: 'file:///left/a.txt',
+        expectedOldHash: 'a'.repeat(64),
+        newHash: 'b'.repeat(64),
+        previewPath: 'a.txt',
+        previewEffect: 'replace',
+        fileWrite: {
+          contentBase64: 'AB==',
+          witnesses: [],
+        },
+      });
+      assert.ok(badPadding.some((msg) => msg.includes('canonical base64')));
+    });
+
+    test('capturedFileWriteHash validates multi-MB base64 payloads without stack overflow', () => {
+      const sha256 = (value: Buffer): string => createHash('sha256').update(value).digest('hex');
+      const baseSize = 12 * 1024 * 1024;
+      for (const extra of [0, 1, 2]) {
+        const buf = Buffer.alloc(baseSize + extra, 0x5a);
+        const encoded = buf.toString('base64');
+        assert.strictEqual(capturedFileWriteHash(encoded), sha256(buf), `valid ${buf.length}-byte buffer failed`);
+      }
+      const valid16Mb = Buffer.alloc(baseSize, 0x5a).toString('base64');
+      const mid = valid16Mb.length >> 1;
+      for (const badChar of ['=', ' ', '\u0100']) {
+        const corrupted = valid16Mb.slice(0, mid) + badChar + valid16Mb.slice(mid + 1);
+        assert.strictEqual(capturedFileWriteHash(corrupted), undefined, `corrupted char ${JSON.stringify(badChar)} must fail`);
+      }
+      assert.strictEqual(capturedFileWriteHash(valid16Mb.slice(0, -4) + 'AB=='), undefined);
+      assert.strictEqual(capturedFileWriteHash(valid16Mb.slice(0, -4) + 'AAB='), undefined);
+      assert.strictEqual(capturedFileWriteHash(valid16Mb.slice(0, -4) + '===='), undefined);
+      assert.strictEqual(capturedFileWriteHash(valid16Mb.slice(0, -4) + 'A==='), undefined);
+      assert.strictEqual(capturedFileWriteHash(valid16Mb.slice(0, -4) + 'A=AA'), undefined);
+    });
+
+    test('cloneMergeOperation reuses frozen availableMetadataReferences without copying', () => {
+      const refs = Object.freeze(Array.from({ length: 1000 }, (_, i) => `Catalog.Item${i}`));
+      const op = {
+        operationId: 'xml:1:node',
+        kind: 'xmlNodeReplace' as const,
+        sourceId: 'right-source',
+        snapshotId: 'snap-1',
+        nodeId: 'node-1',
+        xmlPatch: makePatch({ pointer: '/MetaDataObject[0]/Catalog[0]' }),
+      };
+      (op.xmlPatch as XmlPatchPayload).semanticContext = { availableMetadataReferences: refs };
+      const cloned = cloneMergeOperation(op);
+      assert.strictEqual(cloned.xmlPatch?.semanticContext?.availableMetadataReferences, refs);
+    });
+
+    test('validateMergePreflight handles 2,000+ operations in linear time and catches mismatches', () => {
+      const leftRoot = '/virtual/left';
+      const rightRoot = '/virtual/right';
+      const session = makeSession(leftRoot, rightRoot);
+      const count = 2000;
+      const candidates: MergeCandidate[] = Array.from({ length: count }, (_, i) => {
+        const fileUri = pathToFileURL(path.resolve(leftRoot, `Catalogs/Obj${i}.xml`)).toString();
+        const rightUri = pathToFileURL(path.resolve(rightRoot, `Catalogs/Obj${i}.xml`)).toString();
+        return {
+          kind: 'fileCopy' as const,
+          sourceId: 'right-source',
+          snapshotId: 'snap-1',
+          nodeId: `node-${i}`,
+          targetUri: fileUri,
+          expectedOldHash: 'a'.repeat(64),
+          newHash: 'b'.repeat(64),
+          fileOperation: {
+            kind: 'fileCopy' as const,
+            sourcePath: rightUri,
+            targetPath: fileUri,
+            expectedOldHash: 'a'.repeat(64),
+            sourceHash: 'b'.repeat(64),
+            destructive: false,
+          },
+        };
+      });
+      const currentTargetHashes = Object.fromEntries(candidates.map((c) => [c.targetUri!, c.expectedOldHash!]));
+      const prev = createMergePreview({
+        session,
+        previewId: 'bulk-preflight',
+        targetSourceId: 'left-source',
+        snapshotIds: { left: 'snap-left', right: 'snap-1' },
+        createdAt: '2026-12-24T00:00:00.000Z',
+        candidates,
+        currentTargetHashes,
+      });
+      assert.strictEqual(prev.ok, true);
+      if (!prev.ok) { return; }
+      session.approvePreview('bulk-preflight');
+      const backupPlan: BackupPlan = {
+        previewId: 'bulk-preflight',
+        strategy: 'copyBeforeWrite',
+        items: prev.preview.operations.map((op, i) => ({
+          operationId: op.operationId,
+          targetUri: op.targetUri!,
+          expectedOldHash: op.expectedOldHash!,
+          backupUri: `file:///backups/${i}.bak`,
+        })),
+      };
+      const rollbackPlan = {
+        previewId: 'bulk-preflight',
+        strategy: 'restoreBackups' as const,
+        items: prev.preview.operations.map((op, i) => ({
+          operationId: op.operationId,
+          targetUri: op.targetUri!,
+          backupUri: `file:///backups/${i}.bak`,
+          restoreHash: op.expectedOldHash!,
+        })),
+      };
+      const t0 = performance.now();
+      const preflight = validateMergePreflight({
+        session,
+        previewId: 'bulk-preflight',
+        approvedPreviewId: 'bulk-preflight',
+        currentTargetHashes,
+        backupPlan,
+        rollbackPlan,
+      });
+      const dt = performance.now() - t0;
+      assert.strictEqual(preflight.ok, true);
+      assert.ok(dt < 500, `validateMergePreflight took ${dt.toFixed(1)}ms for ${count} ops (expected O(N) < 500ms)`);
+
+      // Mismatch detection must still work
+      const brokenBackup = {
+        ...backupPlan,
+        items: backupPlan.items.map((item, i) => (i === 1500 ? { ...item, expectedOldHash: 'f'.repeat(64) } : item)),
+      };
+      const bad = validateMergePreflight({
+        session,
+        previewId: 'bulk-preflight',
+        approvedPreviewId: 'bulk-preflight',
+        currentTargetHashes,
+        backupPlan: brokenBackup,
+        rollbackPlan,
+      });
+      assert.strictEqual(bad.ok, false);
+      assert.ok(bad.diagnostics.some((d) => d.code === 'MERGE_BACKUP_PLAN_INCOMPLETE'));
+    });
+
+    test('verifyCapturedFileWriteWitnesses deduplicates shared witnesses across operations and catches contradictions', async () => {
+      const leftRoot = await makeTempDir('wit-dedup-left-');
+      const rightRoot = await makeTempDir('wit-dedup-right-');
+      const session = makeSession(leftRoot, rightRoot);
+      const sharedContent = '<Shared>ok</Shared>';
+      await fs.writeFile(path.join(rightRoot, 'Configuration.xml'), sharedContent, 'utf8');
+      const sharedHash = hashText(sharedContent);
+
+      const operations = Array.from({ length: 40 }, (_, i) => ({
+        operationId: `op-${i}`,
+        kind: 'fileWrite' as const,
+        sourceId: 'right-source',
+        snapshotId: 'snap-1',
+        nodeId: `node-${i}`,
+        targetUri: pathToFileURL(path.join(leftRoot, `File${i}.xml`)).toString(),
+        expectedOldHash: 'missing',
+        newHash: capturedFileWriteHash(Buffer.from(`<F>${i}</F>`).toString('base64'))!,
+        fileWrite: {
+          contentBase64: Buffer.from(`<F>${i}</F>`).toString('base64'),
+          witnesses: [{ sourceId: 'right-source', relativePath: 'Configuration.xml', expectedHash: sharedHash, kind: 'file' as const }],
+        },
+      }));
+
+      let readCount = 0;
+      const fsPromisesCjs = require('fs/promises') as typeof fs;
+      const origOpen = fsPromisesCjs.open;
+      const origReadFile = fsPromisesCjs.readFile;
+      fsPromisesCjs.open = (async (p: any, ...args: any[]) => {
+        if (typeof p === 'string' && p.endsWith('Configuration.xml')) { readCount += 1; }
+        return (origOpen as any).call(fsPromisesCjs, p, ...args);
+      }) as typeof fs.open;
+      fsPromisesCjs.readFile = (async (p: any, ...args: any[]) => {
+        if (typeof p === 'string' && p.endsWith('Configuration.xml')) { readCount += 1; }
+        return (origReadFile as any).call(fsPromisesCjs, p, ...args);
+      }) as typeof fs.readFile;
+      try {
+        const res = await verifyCapturedFileWriteWitnesses(operations, session, 'left-source');
+        assert.strictEqual(res.failures.length, 0);
+        assert.strictEqual(readCount, 1, `expected shared Configuration.xml witness to be read once, got ${readCount}`);
+      } finally {
+        fsPromisesCjs.open = origOpen;
+        fsPromisesCjs.readFile = origReadFile;
+      }
+
+      // Contradictory witness across two different operations must fail closed
+      const conflictingOps = [
+        operations[0]!,
+        {
+          ...operations[1]!,
+          fileWrite: {
+            ...operations[1]!.fileWrite,
+            witnesses: [{ sourceId: 'right-source', relativePath: 'Configuration.xml', expectedHash: '0'.repeat(64), kind: 'file' as const }],
+          },
+        },
+      ];
+      const conflictRes = await verifyCapturedFileWriteWitnesses(conflictingOps, session, 'left-source');
+      assert.ok(conflictRes.failures.length > 0, 'contradictory witnesses across operations must fail');
+    });
+
+    test('buildMergeMutationPlan deduplicates nested ensureDirectory steps with Set lookup', () => {
+      const rootPath = path.resolve('/virtual/root');
+      const actions = Array.from({ length: 100 }, (_, i) => {
+        const targetPath = path.join(rootPath, 'Catalogs', `Obj${i}`, 'Forms', 'Main', 'Ext', 'Form.xml');
+        return {
+          targetPath,
+          targetUri: pathToFileURL(targetPath).toString(),
+          operations: [{ operationId: `op-${i}`, kind: 'fileWrite' as const, sourceId: 'right-source', snapshotId: 'snap-1', nodeId: `n-${i}` }],
+          before: { state: 'missing' as const },
+          kind: 'writeFile' as const,
+          contentBase64: Buffer.from('<Form/>').toString('base64'),
+          backupPaths: [],
+        };
+      });
+      const plan = buildMergeMutationPlan(rootPath, actions);
+      const ensured = plan.steps.filter((s) => s.type === 'ensureDirectory').map((s) => s.targetPath.toLowerCase());
+      assert.strictEqual(ensured.length, new Set(ensured).size, 'ensureDirectory steps must be deduplicated');
+      // Shared Catalogs dir must appear exactly once
+      assert.strictEqual(ensured.filter((d) => d === path.join(rootPath, 'Catalogs').toLowerCase()).length, 1);
+    });
+
+    test('PreviewStore preserves frozen primitive arrays while cloning mutable arrays and frozen object arrays', () => {
+      const session = CompareSession.create({
+        sessionId: 'preview-store-frozen-test',
+        createdAt: '2026-12-25T10:00:00.000Z',
+        sources: [
+          { sourceId: 'left-source', side: 'left', kind: 'workspace', displayName: 'Left', rootUri: 'file:///left', writable: true },
+          { sourceId: 'right-source', side: 'right', kind: 'file', displayName: 'Right', rootUri: 'file:///right', writable: false },
+        ],
+      });
+      session.registerSnapshot({
+        snapshotId: 'snap-left', sourceId: 'left-source', snapshotRoot: 'file:///left', origin: 'file:///left',
+        createdAt: '2026-12-25T10:00:00.000Z', retentionUntil: '2026-12-25T12:00:00.000Z',
+        sourceRevision: 'l', readOnly: false, cleanupPolicy: 'manual', contentHash: 'l',
+      });
+      session.registerSnapshot({
+        snapshotId: 'snap-right', sourceId: 'right-source', snapshotRoot: 'file:///right', origin: 'file:///right',
+        createdAt: '2026-12-25T10:00:00.000Z', retentionUntil: '2026-12-25T12:00:00.000Z',
+        sourceRevision: 'r', readOnly: true, cleanupPolicy: 'manual', contentHash: 'r',
+      });
+
+      const frozenRefs = Object.freeze(['Catalog.A', 'Catalog.B', 1, true, null]);
+      const frozenObjs = Object.freeze([{ mutable: 'orig' }]);
+      const mutableArr = ['x', 'y'];
+
+      const created = session.createPreview({
+        previewId: 'prev-frozen',
+        targetSourceId: 'left-source',
+        snapshotIds: { left: 'snap-left', right: 'snap-right' },
+        createdAt: '2026-12-25T10:00:00.000Z',
+        summary: 'test',
+        payload: { frozenRefs, frozenObjs, mutableArr },
+      });
+
+      const p1 = created.payload as { frozenRefs: readonly unknown[]; frozenObjs: Array<{ mutable: string }>; mutableArr: string[] };
+      assert.strictEqual(p1.frozenRefs, frozenRefs, 'createPreview must reuse frozen primitive array reference');
+      assert.strictEqual(Object.isFrozen(p1.frozenRefs), true);
+      p1.frozenObjs[0]!.mutable = 'tampered';
+      p1.mutableArr.push('z');
+
+      const approved = session.approvePreview('prev-frozen');
+      const p2 = approved.payload as typeof p1;
+      assert.strictEqual(p2.frozenRefs, frozenRefs, 'approvePreview must reuse frozen primitive array reference');
+      assert.strictEqual(p2.frozenObjs[0]!.mutable, 'orig', 'frozen array with mutable object must be deep-cloned');
+      assert.deepStrictEqual(p2.mutableArr, ['x', 'y'], 'non-frozen array must be cloned');
+
+      const execPreview = session.requireExecutablePreview('prev-frozen');
+      assert.strictEqual((execPreview.payload as typeof p1).frozenRefs, frozenRefs);
+
+      assert.strictEqual(session.canExecutePreview('prev-frozen'), true);
+      assert.strictEqual(session.getPreviewTargetSourceId('prev-frozen'), 'left-source');
+      assert.strictEqual(session.getPreviewTargetSourceId('missing-preview'), undefined);
+
+      const executed = session.markPreviewExecuted('prev-frozen');
+      assert.strictEqual((executed.payload as typeof p1).frozenRefs, frozenRefs);
+    });
+
+    test('createMergePreview + approvePreview + validateMergePreflight preserve frozen 25k availableMetadataReferences across 2,000 XML ops', () => {
+      const session = CompareSession.create({
+        sessionId: 'preflight-frozen-scale',
+        createdAt: '2026-12-25T10:00:00.000Z',
+        sources: [
+          { sourceId: 'left-source', side: 'left', kind: 'workspace', displayName: 'Left', rootUri: 'file:///left', writable: true },
+          { sourceId: 'right-source', side: 'right', kind: 'file', displayName: 'Right', rootUri: 'file:///right', writable: false },
+        ],
+      });
+      session.registerSnapshot({
+        snapshotId: 'snap-left', sourceId: 'left-source', snapshotRoot: 'file:///left', origin: 'file:///left',
+        createdAt: '2026-12-25T10:00:00.000Z', retentionUntil: '2026-12-25T12:00:00.000Z',
+        sourceRevision: 'l', readOnly: false, cleanupPolicy: 'manual', contentHash: 'l',
+      });
+      session.registerSnapshot({
+        snapshotId: 'snap-right', sourceId: 'right-source', snapshotRoot: 'file:///right', origin: 'file:///right',
+        createdAt: '2026-12-25T10:00:00.000Z', retentionUntil: '2026-12-25T12:00:00.000Z',
+        sourceRevision: 'r', readOnly: true, cleanupPolicy: 'manual', contentHash: 'r',
+      });
+      const refs = Object.freeze(Array.from({ length: 25000 }, (_, i) => `Catalog.Obj${i}`));
+      const oldHash = 'a'.repeat(64);
+      const newHash = 'b'.repeat(64);
+      const currentTargetHashes: Record<string, string> = {};
+      const candidates: MergeCandidate[] = Array.from({ length: 2000 }, (_, i) => {
+        const targetUri = `file:///left/Catalogs/Obj${i}.xml`;
+        currentTargetHashes[targetUri] = oldHash;
+        const xmlPatch = makePatch({
+          filePath: targetUri,
+          pointer: '/MetaDataObject[0]/Catalog[0]/Properties[0]/Comment[0]',
+          expectedOldHash: oldHash,
+          newHash,
+          replacementXml: '<Comment>New</Comment>',
+        });
+        xmlPatch.semanticContext = { availableMetadataReferences: refs };
+        return {
+          kind: 'xmlNodeReplace',
+          sourceId: 'right-source',
+          snapshotId: 'snap-right',
+          nodeId: `node-${i}`,
+          targetUri,
+          expectedOldHash: oldHash,
+          newHash,
+          xmlPatch,
+        };
+      });
+      const previewRes = createMergePreview({
+        session,
+        previewId: 'prev-frozen-scale',
+        targetSourceId: 'left-source',
+        snapshotIds: { left: 'snap-left', right: 'snap-right' },
+        createdAt: '2026-12-25T10:00:00.000Z',
+        candidates,
+        currentTargetHashes,
+      });
+      assert.strictEqual(previewRes.ok, true);
+      if (!previewRes.ok) { return; }
+      assert.strictEqual(previewRes.preview.operations[0]!.xmlPatch?.semanticContext?.availableMetadataReferences, refs);
+      session.approvePreview('prev-frozen-scale');
+      const backupPlan: BackupPlan = {
+        previewId: 'prev-frozen-scale',
+        strategy: 'copyBeforeWrite',
+        items: previewRes.preview.operations.map((op) => ({
+          operationId: op.operationId,
+          targetUri: op.targetUri!,
+          backupUri: `file:///backups/${encodeURIComponent(op.operationId)}.bak`,
+          expectedOldHash: op.expectedOldHash!,
+        })),
+      };
+      const rollbackPlan = {
+        previewId: 'prev-frozen-scale',
+        strategy: 'restoreBackups' as const,
+        items: backupPlan.items.map((item) => ({
+          operationId: item.operationId,
+          targetUri: item.targetUri,
+          backupUri: item.backupUri,
+          restoreHash: item.expectedOldHash,
+        })),
+      };
+      const preflight = validateMergePreflight({
+        session,
+        previewId: 'prev-frozen-scale',
+        approvedPreviewId: 'prev-frozen-scale',
+        currentTargetHashes,
+        backupPlan,
+        rollbackPlan,
+      });
+      assert.strictEqual(preflight.ok, true);
+      assert.strictEqual(preflight.operations[0]!.xmlPatch?.semanticContext?.availableMetadataReferences, refs);
+      assert.strictEqual(preflight.operations[1999]!.xmlPatch?.semanticContext?.availableMetadataReferences, refs);
+    });
+
+    test('validateMergePreflight and verifyCapturedFileWriteWitnesses never read session.state', async () => {
+      const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cdt-session-state-hotloop-'));
+      try {
+        const leftRoot = path.join(tmp, 'left');
+        const rightRoot = path.join(tmp, 'right');
+        await fs.mkdir(leftRoot, { recursive: true });
+        await fs.mkdir(rightRoot, { recursive: true });
+        const witnessBytes = Buffer.from('<MetaDataObject/>', 'utf8');
+        const witnessHash = createHash('sha256').update(witnessBytes).digest('hex');
+        await fs.writeFile(path.join(rightRoot, 'Configuration.xml'), witnessBytes);
+
+        const session = makeSession(leftRoot, rightRoot);
+        const xmlPayload = '<Comment>New</Comment>';
+        const fileBytes = Buffer.from('hello world', 'utf8');
+        const fileBase64 = fileBytes.toString('base64');
+        const fileHash = createHash('sha256').update(fileBytes).digest('hex');
+        const oldHash = 'a'.repeat(64);
+        const newHash = 'b'.repeat(64);
+        const currentTargetHashes: Record<string, string> = {};
+        const candidates: MergeCandidate[] = [];
+
+        for (let i = 0; i < 50; i += 1) {
+          const xmlUri = pathToFileURL(path.join(leftRoot, `Cat${i}.xml`)).toString();
+          currentTargetHashes[xmlUri] = oldHash;
+          const xmlPatch = makePatch({
+            filePath: xmlUri,
+            pointer: '/MetaDataObject[0]/Catalog[0]/Properties[0]/Comment[0]',
+            expectedOldHash: oldHash,
+            newHash,
+            replacementXml: xmlPayload,
+            semanticKind: 'metadataXml',
+          });
+          xmlPatch.sourceWitnesses = [{ sourceId: 'right-source', relativePath: 'Configuration.xml', expectedHash: witnessHash, kind: 'file' }];
+          candidates.push({
+            kind: 'xmlNodeReplace',
+            sourceId: 'right-source',
+            snapshotId: 'snap-1',
+            nodeId: `xml-${i}`,
+            targetUri: xmlUri,
+            expectedOldHash: oldHash,
+            newHash,
+            xmlPatch,
+          });
+
+          const fileUri = pathToFileURL(path.join(leftRoot, `File${i}.txt`)).toString();
+          currentTargetHashes[fileUri] = MISSING_TARGET_HASH;
+          candidates.push({
+            kind: 'fileWrite',
+            sourceId: 'right-source',
+            snapshotId: 'snap-1',
+            nodeId: `fw-${i}`,
+            targetUri: fileUri,
+            expectedOldHash: MISSING_TARGET_HASH,
+            newHash: fileHash,
+            previewPath: `File${i}.txt`,
+            previewEffect: 'create',
+            fileWrite: {
+              contentBase64: fileBase64,
+              witnesses: [{ sourceId: 'right-source', relativePath: 'Configuration.xml', expectedHash: witnessHash, kind: 'file' }],
+            },
+          });
+        }
+
+        const previewRes = createMergePreview({
+          session,
+          previewId: 'prev-no-state',
+          targetSourceId: 'left-source',
+          snapshotIds: { left: 'snap-left', right: 'snap-1' },
+          createdAt: '2026-12-25T10:00:00.000Z',
+          candidates,
+          currentTargetHashes,
+        });
+        assert.strictEqual(previewRes.ok, true, JSON.stringify(!previewRes.ok ? previewRes.diagnostics : []));
+        if (!previewRes.ok) { return; }
+        session.approvePreview('prev-no-state');
+
+        const backupPlan: BackupPlan = {
+          previewId: 'prev-no-state',
+          strategy: 'copyBeforeWrite',
+          items: previewRes.preview.operations.map((op) => ({
+            operationId: op.operationId,
+            targetUri: op.targetUri!,
+            backupUri: pathToFileURL(path.join(tmp, `${encodeURIComponent(op.operationId)}.bak`)).toString(),
+            expectedOldHash: op.expectedOldHash!,
+          })),
+        };
+        const rollbackPlan = {
+          previewId: 'prev-no-state',
+          strategy: 'restoreBackups' as const,
+          items: backupPlan.items.map((item) => ({
+            operationId: item.operationId,
+            targetUri: item.targetUri,
+            backupUri: item.backupUri,
+            restoreHash: item.expectedOldHash,
+          })),
+        };
+
+        // Spy on session.state getter — must NEVER be read by validateMergePreflight or verifyCapturedFileWriteWitnesses
+        const origDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(session), 'state')!;
+        let stateReads = 0;
+        Object.defineProperty(session, 'state', {
+          configurable: true,
+          get() {
+            stateReads += 1;
+            return origDesc.get!.call(this);
+          },
+        });
+        try {
+          const preflight = validateMergePreflight({
+            session,
+            previewId: 'prev-no-state',
+            approvedPreviewId: 'prev-no-state',
+            currentTargetHashes,
+            backupPlan,
+            rollbackPlan,
+          });
+          assert.strictEqual(preflight.ok, true);
+          assert.strictEqual(stateReads, 0, `validateMergePreflight must not read session.state (got ${stateReads})`);
+
+          const witnessRes = await verifyCapturedFileWriteWitnesses(preflight.operations, session, 'left-source');
+          assert.strictEqual(witnessRes.failures.length, 0);
+          assert.strictEqual(stateReads, 0, `verifyCapturedFileWriteWitnesses must not read session.state (got ${stateReads})`);
+
+          const sources = session.getSources();
+          sources[0]!.displayName = 'tampered';
+          assert.strictEqual(session.getSources()[0]!.displayName, 'left');
+          const snapshots = session.getSnapshots();
+          snapshots[0]!.contentHash = 'tampered';
+          assert.strictEqual(session.getSnapshots()[0]!.contentHash, 'left-hash');
+          const sourceIds = session.getSourceIds();
+          sourceIds.add('injected');
+          assert.strictEqual(session.getSourceIds().has('injected'), false);
+          assert.strictEqual(stateReads, 0, 'lightweight accessors must not read session.state');
+        } finally {
+          delete (session as unknown as { state?: unknown }).state;
+        }
+      } finally {
+        await fs.rm(tmp, { recursive: true, force: true });
+      }
+    });
+
+    test('select-all merge copies rightOnly parent and nested Subsystems cleanly without MERGE_OVERLAPPING_TARGETS', async () => {
+      const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cdt-nested-subsystem-merge-'));
+      try {
+        const leftRoot = path.join(tmp, 'left');
+        const rightRoot = path.join(tmp, 'right');
+        const backupsRoot = path.join(tmp, 'backups');
+        const writeXml = async (root: string, rel: string, content: string): Promise<void> => {
+          const full = path.join(root, rel);
+          await fs.mkdir(path.dirname(full), { recursive: true });
+          await fs.writeFile(full, content, 'utf8');
+        };
+        const cfgXml = (subs: readonly string[]): string =>
+          '<?xml version="1.0" encoding="UTF-8"?>\n' +
+          '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">' +
+          '<Configuration uuid="11111111-1111-1111-1111-111111111111">' +
+          '<Properties><Name>TestCfg</Name></Properties>' +
+          `<ChildObjects>${subs.map((s) => `<Subsystem>${s}</Subsystem>`).join('')}</ChildObjects>` +
+          '</Configuration></MetaDataObject>\n';
+        const subXml = (name: string, uuid: string, children: readonly string[] = []): string =>
+          '<?xml version="1.0" encoding="UTF-8"?>\n' +
+          '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">' +
+          `<Subsystem uuid="${uuid}">` +
+          `<Properties><Name>${name}</Name><Content/></Properties>` +
+          `<ChildObjects>${children.map((c) => `<Subsystem>${c}</Subsystem>`).join('')}</ChildObjects>` +
+          '</Subsystem></MetaDataObject>\n';
+
+        await writeXml(leftRoot, 'Configuration.xml', cfgXml(['Shared']));
+        await writeXml(leftRoot, 'Subsystems/Shared.xml', subXml('Shared', '22222222-2222-2222-2222-222222222222'));
+
+        await writeXml(rightRoot, 'Configuration.xml', cfgXml(['Shared', 'Parent']));
+        await writeXml(rightRoot, 'Subsystems/Shared.xml', subXml('Shared', '22222222-2222-2222-2222-222222222222', ['AddedChild']));
+        await writeXml(rightRoot, 'Subsystems/Shared/Subsystems/AddedChild.xml', subXml('AddedChild', '33333333-3333-3333-3333-333333333333', ['AddedGrandChild']));
+        await writeXml(rightRoot, 'Subsystems/Shared/Subsystems/AddedChild/Subsystems/AddedGrandChild.xml', subXml('AddedGrandChild', '44444444-4444-4444-4444-444444444444'));
+
+        await writeXml(rightRoot, 'Subsystems/Parent.xml', subXml('Parent', '55555555-5555-5555-5555-555555555555', ['Child', 'Leaf']));
+        await writeXml(rightRoot, 'Subsystems/Parent/Subsystems/Child.xml', subXml('Child', '66666666-6666-6666-6666-666666666666', ['GrandChild']));
+        await writeXml(rightRoot, 'Subsystems/Parent/Subsystems/Child/Subsystems/GrandChild.xml', subXml('GrandChild', '77777777-7777-7777-7777-777777777777'));
+        await writeXml(rightRoot, 'Subsystems/Parent/Subsystems/Leaf.xml', subXml('Leaf', '88888888-8888-8888-8888-888888888888'));
+
+        const compare = await buildConfigurationCompare({
+          leftRootPath: leftRoot,
+          rightRootPath: rightRoot,
+          backupRootPath: backupsRoot,
+        });
+        const ws = compare.workspace;
+        const execIds = ws.listMergeableNodeIds();
+        const summary = summarizeCanonicalSelection(ws.payload.root, execIds);
+        const del = new Set(summary.deletionNodeIds);
+        const rep = new Set(summary.replacementNodeIds);
+        const uiSelectAllIds = execIds.filter((id) => !del.has(id) && !rep.has(id));
+
+        const previewRes = await ws.createPreviewForNodeIds(uiSelectAllIds);
+        assert.strictEqual(previewRes.ok, true, JSON.stringify(!previewRes.ok ? previewRes.diagnostics : []));
+        if (!previewRes.ok) { return; }
+
+        const approveRes = ws.approvePreview(previewRes.preview.previewId);
+        assert.strictEqual(approveRes.ok, true);
+
+        const execRes = await ws.executeApprovedPreview(previewRes.preview.previewId, {
+          destructiveConfirmed: true,
+          refreshAfterExecute: false,
+        });
+        assert.strictEqual(execRes.ok, true, JSON.stringify(execRes.result?.failed ?? execRes.diagnostics));
+        assert.strictEqual(execRes.result?.failed.length, 0);
+
+        for (const rel of [
+          'Subsystems/Parent.xml',
+          'Subsystems/Parent/Subsystems/Child.xml',
+          'Subsystems/Parent/Subsystems/Child/Subsystems/GrandChild.xml',
+          'Subsystems/Parent/Subsystems/Leaf.xml',
+          'Subsystems/Shared/Subsystems/AddedChild/Subsystems/AddedGrandChild.xml',
+        ]) {
+          await fs.access(path.join(leftRoot, rel));
+        }
+      } finally {
+        await fs.rm(tmp, { recursive: true, force: true });
+      }
     });
   });
 });

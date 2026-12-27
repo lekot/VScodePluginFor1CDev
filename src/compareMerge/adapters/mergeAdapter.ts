@@ -136,6 +136,8 @@ export interface AdapterCompareInput {
     configurationName?: string;
     ownerDescriptorVersions?: { target: string; incoming: string };
   };
+  /** Root-level metadata references that exist in source and can be copied into target. */
+  addableMetadataReferences?: readonly string[];
   /** Captured descriptor dependencies for metadata references outside the left inventory. */
   semanticMetadataReferenceWitnesses?: readonly {
     qualifiedName: string;

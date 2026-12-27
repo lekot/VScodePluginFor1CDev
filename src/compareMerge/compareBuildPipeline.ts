@@ -4,7 +4,7 @@ import type { CompareCancellationToken } from './compareCancellation';
 import { throwIfCompareCancelled } from './compareCancellation';
 import type { ConfigurationInventory } from './inventory/configurationInventory';
 import type { CompareSession } from './domain/compareSession';
-import type { MetadataIdentityMatch } from './domain/compareContracts';
+import type { MetadataIdentity, MetadataIdentityMatch } from './domain/compareContracts';
 import type { CompareJoinStrategy, MetadataObjectMatch, AdapterCompareResult } from './adapters/mergeAdapter';
 import { fileObjectAdapter } from './adapters/fileObjectAdapter';
 import { ambiguousArtifactPairResult, findArtifactPairs } from './adapters/artifactPairing';
@@ -15,7 +15,8 @@ import { createLinkedDesignerCompareLookup } from './linkedDesignerContext';
 import {
   type LinkedDesignerPackageReference,
   type LinkedFormModuleSnapshot,
-} from './linkedDesignerMaterializer';
+  type LinkedRootObjectCopyRecipe,
+} from './linkedDesignerTypes';
 import { findInventoryObjectByDescriptor, metadataIdentityToObjectUnit } from './metadataObjectLookup';
 
 export const COMPARE_PROGRESS_MIN_INTERVAL_MS = 100;
@@ -134,6 +135,7 @@ export async function buildAdapterCompareResults(input: {
   concurrency: number;
   readTextFile?: (filePath: string) => Promise<string>;
   linkedDesignerPackages: readonly LinkedDesignerPackageReference[];
+  wholeObjectCopies?: ReadonlyMap<string, LinkedRootObjectCopyRecipe>;
   linkedModules: readonly LinkedFormModuleSnapshot[];
   eventRoutineDependencies: Map<string, {
     moduleId: string;
@@ -145,11 +147,24 @@ export async function buildAdapterCompareResults(input: {
   onProgress?: (completed: number, total: number, results: readonly AdapterCompareResult[]) => void;
 }): Promise<AdapterCompareResult[]> {
   throwIfCompareCancelled(input.cancellation);
-  const metadataReferenceContext = await buildMetadataReferenceContext({
+  const baseMetadataReferenceContext = await buildMetadataReferenceContext({
     inventory: input.leftInventory,
     sourceId: input.targetSourceId,
     readTextFile: input.readTextFile,
   });
+  const addableMetadataReferences = baseMetadataReferenceContext.availableMetadataReferences === undefined
+    ? undefined
+    : Object.freeze([...new Set([
+        ...[...(input.wholeObjectCopies?.values() ?? [])]
+          .filter((recipe) => recipe.action === 'copy')
+          .map((recipe) => `${recipe.rootRegistration.rootTag}.${recipe.rootRegistration.objectName}`),
+        ...input.linkedDesignerPackages
+          .filter((recipe) => recipe.action === 'copy' && recipe.rootRegistration)
+          .map((recipe) => `${recipe.rootRegistration!.rootTag}.${recipe.rootRegistration!.objectName}`),
+      ])]);
+  const metadataReferenceContext = addableMetadataReferences
+    ? { ...baseMetadataReferenceContext, addableMetadataReferences }
+    : baseMetadataReferenceContext;
   const linkedLookup = createLinkedDesignerCompareLookup({
     leftInventory: input.leftInventory,
     rightInventory: input.rightInventory,
@@ -220,6 +235,8 @@ function buildMetadataObjectMatches(input: {
   rightInventory: ConfigurationInventory;
   metadata: ReturnType<typeof matchMetadataIdentities>;
 }): MetadataObjectMatch[] {
+  const unmatchedLeft = filterSubsumedNestedSubsystems(input.metadata.unmatchedLeft);
+  const unmatchedRight = filterSubsumedNestedSubsystems(input.metadata.unmatchedRight);
   const matches: MetadataObjectMatch[] = [
     ...input.metadata.matches.map((identity: MetadataIdentityMatch) => ({
       left: findInventoryObjectByDescriptor(input.leftInventory, identity.left.filePath),
@@ -228,13 +245,13 @@ function buildMetadataObjectMatches(input: {
       leftIdentity: identity.left,
       rightIdentity: identity.right,
     })),
-    ...input.metadata.unmatchedLeft.map((identity) => ({
+    ...unmatchedLeft.map((identity) => ({
       left:
         findInventoryObjectByDescriptor(input.leftInventory, identity.filePath) ??
         (input.strategy === 'full' ? metadataIdentityToObjectUnit(identity) : undefined),
       leftIdentity: identity,
     })),
-    ...input.metadata.unmatchedRight.map((identity) => ({
+    ...unmatchedRight.map((identity) => ({
       right:
         findInventoryObjectByDescriptor(input.rightInventory, identity.filePath) ??
         (input.strategy === 'full' ? metadataIdentityToObjectUnit(identity) : undefined),
@@ -243,6 +260,31 @@ function buildMetadataObjectMatches(input: {
   ];
 
   return matches.filter((match) => match.left || match.right);
+}
+
+function filterSubsumedNestedSubsystems(identities: readonly MetadataIdentity[]): MetadataIdentity[] {
+  const subsystemKeys = new Set<string>();
+  for (const identity of identities) {
+    if (identity.metadataType === 'Subsystem') {
+      subsystemKeys.add(identity.qualifiedName.normalize('NFC').toLocaleLowerCase('en-US'));
+    }
+  }
+  if (subsystemKeys.size === 0) {
+    return [...identities];
+  }
+  return identities.filter((identity) => {
+    if (identity.metadataType !== 'Subsystem') {
+      return true;
+    }
+    const parts = identity.qualifiedName.split('.');
+    for (let len = 2; len < parts.length; len += 2) {
+      const ancestor = parts.slice(0, len).join('.').normalize('NFC').toLocaleLowerCase('en-US');
+      if (subsystemKeys.has(ancestor)) {
+        return false;
+      }
+    }
+    return true;
+  });
 }
 
 export function createCompareProgressThrottle(

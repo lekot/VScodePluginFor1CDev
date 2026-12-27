@@ -70,7 +70,7 @@ export function buildMergeMutationPlan(
     : { type: 'assertDirectory', targetPath: assertion.targetPath, expected: { ...assertion.expected } });
   const applied: MergeMutationPlanResult['applied'][number][] = [];
   const backupPaths: string[] = [];
-  const ensuredDirectories: string[] = [];
+  const ensuredDirectories = new Set<string>();
 
   for (const action of actions) {
     ensureParents(rootPath, action.targetPath, steps, ensuredDirectories);
@@ -147,7 +147,7 @@ function ensureParents(
   rootPath: string,
   targetPath: string,
   steps: MutationStep[],
-  ensuredDirectories: string[],
+  ensuredDirectories: Set<string>,
 ): void {
   const parents: string[] = [];
   let cursor = path.dirname(targetPath);
@@ -168,7 +168,7 @@ function appendDirectory(
   targetRoot: string,
   directory: MergeSnapshotDirectory,
   steps: MutationStep[],
-  ensuredDirectories: string[],
+  ensuredDirectories: Set<string>,
 ): void {
   ensureDirectory(targetRoot, steps, ensuredDirectories);
   for (const entry of directory.children) {
@@ -201,11 +201,12 @@ function requireCapturedContent(
 function ensureDirectory(
   directoryPath: string,
   steps: MutationStep[],
-  ensuredDirectories: string[],
+  ensuredDirectories: Set<string>,
 ): void {
-  if (ensuredDirectories.some((existing) => isSamePath(existing, directoryPath))) {
+  const key = normalizeMergeComparePath(directoryPath);
+  if (ensuredDirectories.has(key)) {
     return;
   }
-  ensuredDirectories.push(directoryPath);
+  ensuredDirectories.add(key);
   steps.push({ type: 'ensureDirectory', targetPath: directoryPath });
 }

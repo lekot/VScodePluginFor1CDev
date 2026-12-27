@@ -17,7 +17,7 @@ import { isCanonicalWitnessRelativePath } from './merge/capturedFileWrite';
 
 export function currentSnapshotIds(session: CompareSession): Readonly<Partial<Record<CompareSide, string>>> {
   const snapshotIds: Partial<Record<CompareSide, string>> = {};
-  for (const source of session.state.sources) {
+  for (const source of session.getSources()) {
     if (source.role !== 'base' && source.snapshotId) {
       snapshotIds[source.side] = source.snapshotId;
     }

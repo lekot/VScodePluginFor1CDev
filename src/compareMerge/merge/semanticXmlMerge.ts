@@ -155,8 +155,9 @@ function isMoveWithDescendantScalarEdit(
   move: XmlPatchPayload,
   descendant: XmlPatchPayload,
 ): boolean {
-  return move.kind === 'moveNode' && descendant.kind === 'replaceNode' &&
-    isXmlPointerAncestor(move.target.pointer, descendant.target.pointer);
+  return move.kind === 'moveNode'
+    && (descendant.kind === 'replaceNode' || descendant.kind === 'insertNode')
+    && isXmlPointerAncestor(move.target.pointer, descendant.target.pointer);
 }
 
 function orderXmlPatches(patches: readonly XmlPatchPayload[]): XmlPatchPayload[] {

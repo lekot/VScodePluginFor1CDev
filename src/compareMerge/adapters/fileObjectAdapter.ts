@@ -87,12 +87,11 @@ function compareFileArtifacts(
     return [];
   }
 
-  const isManualRename = input.match.identity?.matchKind === 'manual' &&
-    input.match.left.qualifiedName !== input.match.right.qualifiedName;
-  const leftArtifacts = isManualRename
+  const isRenamedMatch = input.match.left.qualifiedName !== input.match.right.qualifiedName;
+  const leftArtifacts = isRenamedMatch
     ? fileArtifactsByOwnerRelative(input.leftInventory, input.match.left)
     : fileArtifactsFor(input.leftInventory, input.match.left);
-  const rightArtifacts = isManualRename
+  const rightArtifacts = isRenamedMatch
     ? fileArtifactsByOwnerRelative(input.rightInventory, input.match.right)
     : fileArtifactsFor(input.rightInventory, input.match.right);
   const relativePaths = [...new Set([...leftArtifacts.keys(), ...rightArtifacts.keys()])].sort(compareCodeUnits);
@@ -120,11 +119,11 @@ function compareFileArtifacts(
     }
 
     const targetPath = left?.filePath ?? (
-      isManualRename
+      isRenamedMatch
         ? path.join(input.match.left.containerPath, relativePath)
         : targetArtifactPath(input, relativePath)
     );
-    const displayRelativePath = isManualRename
+    const displayRelativePath = isRenamedMatch
       ? path.relative(input.leftInventory.rootPath, targetPath).replace(/\\/g, '/')
       : relativePath;
     const operation: FileOperationPayload =

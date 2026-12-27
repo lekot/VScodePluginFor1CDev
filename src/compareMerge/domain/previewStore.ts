@@ -55,7 +55,7 @@ export class PreviewStore {
   }
 
   canExecutePreview(previewId: string, guard: PreviewGuard): boolean {
-    const preview = this.getPreview(previewId);
+    const preview = this.previews.get(previewId);
     if (!preview || preview.approvalState !== 'approved') {
       return false;
     }
@@ -66,6 +66,10 @@ export class PreviewStore {
     } catch {
       return false;
     }
+  }
+
+  getPreviewTargetSourceId(previewId: string): string | undefined {
+    return this.previews.get(previewId)?.targetSourceId;
   }
 
   requireExecutablePreview(previewId: string, guard: PreviewGuard): ComparePreview {
@@ -133,12 +137,34 @@ export function cloneComparePreview(preview: ComparePreview): ComparePreview {
   };
 }
 
+const verifiedFrozenPrimitiveArrays = new WeakSet<readonly unknown[]>();
+
+function isFrozenPrimitiveArray(value: readonly unknown[]): boolean {
+  if (!Object.isFrozen(value)) {
+    return false;
+  }
+  if (verifiedFrozenPrimitiveArrays.has(value)) {
+    return true;
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    const item = value[i];
+    if (item !== null && (typeof item === 'object' || typeof item === 'function')) {
+      return false;
+    }
+  }
+  verifiedFrozenPrimitiveArrays.add(value);
+  return true;
+}
+
 function clonePreviewPayload(payload: unknown): unknown {
   if (payload === undefined || payload === null || typeof payload !== 'object') {
     return payload;
   }
 
   if (Array.isArray(payload)) {
+    if (isFrozenPrimitiveArray(payload)) {
+      return payload;
+    }
     return payload.map(clonePreviewPayload);
   }
 

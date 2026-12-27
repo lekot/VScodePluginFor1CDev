@@ -5,8 +5,9 @@ import { fileURLToPath } from 'url';
 
 import type { CompareSession } from '../domain/compareSession';
 import type { CompareMessage } from '../domain/compareContracts';
+import { mapLimit } from '../compareBuildPipeline';
 import type { CapturedFileWritePayload, MergeCandidate, MergeFileWitness, MergeOperation } from './mergePreview';
-import type { BackupPlan } from './mergePlanner';
+import type { BackupPlan, BackupPlanItem } from './mergePlanner';
 import {
   assertJournalNamespace,
   assertNoSymlinkSegments,
@@ -54,19 +55,59 @@ export interface MergeFileWitnessFailure extends FileWriteResolutionFailure {
 export interface MergeFileWitnessCheckResult {
   readonly failures: readonly MergeFileWitnessFailure[];
   readonly targetAssertions: readonly MergeWitnessAssertion[];
+  readonly verifiedFileWriteHashes?: ReadonlyMap<string, string>;
 }
 
 type MergeWitnessAssertion = Extract<MutationStep, { readonly type: 'assertFile' | 'assertDirectory' }>;
 
+const BASE64_CHAR_TABLE = new Uint8Array(128);
+for (let c = 65; c <= 90; c += 1) {BASE64_CHAR_TABLE[c] = 1;} // A-Z
+for (let c = 97; c <= 122; c += 1) {BASE64_CHAR_TABLE[c] = 1;} // a-z
+for (let c = 48; c <= 57; c += 1) {BASE64_CHAR_TABLE[c] = 1;} // 0-9
+BASE64_CHAR_TABLE[43] = 1; // +
+BASE64_CHAR_TABLE[47] = 1; // /
+const BASE64_PAD2_CHARS = 'AQgw';
+const BASE64_PAD1_CHARS = 'AEIMQUYcgkosw048';
+const WITNESS_CHECK_CONCURRENCY = 16;
+
+function isCanonicalBase64(value: string): boolean {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const len = value.length;
+  if (len === 0) {
+    return true;
+  }
+  if ((len & 3) !== 0) {
+    return false;
+  }
+  let dataEnd = len;
+  if (value.charCodeAt(len - 1) === 61 /* '=' */) {
+    dataEnd -= 1;
+    if (value.charCodeAt(len - 2) === 61 /* '=' */) {
+      dataEnd -= 1;
+      if (!BASE64_PAD2_CHARS.includes(value[len - 3]!)) {
+        return false;
+      }
+    } else if (!BASE64_PAD1_CHARS.includes(value[len - 2]!)) {
+      return false;
+    }
+  }
+  for (let i = 0; i < dataEnd; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 128 || BASE64_CHAR_TABLE[code] !== 1) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Returns a SHA-256 digest for canonical captured base64, or undefined for invalid input. */
 export function capturedFileWriteHash(contentBase64: string): string | undefined {
-  if (typeof contentBase64 !== 'string') {
+  if (!isCanonicalBase64(contentBase64)) {
     return undefined;
   }
   const bytes = Buffer.from(contentBase64, 'base64');
-  if (bytes.toString('base64') !== contentBase64) {
-    return undefined;
-  }
   return createHash('sha256').update(bytes).digest('hex');
 }
 
@@ -153,10 +194,16 @@ export function validateCapturedFileWriteContract(
     failures.push('File-write expected old hash is malformed.');
   }
   const payload = candidate.fileWrite as CapturedFileWritePayload | undefined;
-  failures.push(...validateCapturedFileWritePayload(payload, sourceIds));
-  const payloadHash = payload && typeof payload.contentBase64 === 'string'
-    ? capturedFileWriteHash(payload.contentBase64)
-    : undefined;
+  let payloadHash: string | undefined;
+  if (!isRecord(payload) || typeof payload.contentBase64 !== 'string' || !Array.isArray(payload.witnesses)) {
+    failures.push('Captured file-write payload is missing captured bytes or witnesses.');
+  } else {
+    payloadHash = capturedFileWriteHash(payload.contentBase64);
+    if (payloadHash === undefined) {
+      failures.push('Captured file-write content is not canonical base64.');
+    }
+    failures.push(...validateMergeFileWitnesses(payload.witnesses, sourceIds));
+  }
   if (!payloadHash || payloadHash !== candidate.newHash) {
     failures.push('File-write new hash must match the SHA-256 hash of captured bytes.');
   }
@@ -190,7 +237,7 @@ export function validateCapturedFileWriteOperation(
   session?: CompareSession,
 ): CompareMessage[] {
   const sourceIds = session
-    ? new Set(session.state.sources.map((source) => source.sourceId))
+    ? session.getSourceIds()
     : undefined;
   return validateCapturedFileWriteContract(candidate, sourceIds).map((message) => compareMessage({
     severity: 'error',
@@ -207,44 +254,53 @@ export async function verifyCapturedFileWriteWitnesses(
   operations: readonly MergeOperation[],
   session: CompareSession,
   targetSourceId: string,
+  cachedFileWriteHashes?: ReadonlyMap<string, string>,
 ): Promise<MergeFileWitnessCheckResult> {
-  const sourceIds = new Set(session.state.sources.map((source) => source.sourceId));
+  const sourceIds = session.getSourceIds();
   const failures: MergeFileWitnessFailure[] = [];
   const targetAssertions = new Map<string, MergeWitnessAssertion>();
+  const verifiedFileWriteHashes = new Map<string, string>();
+  const uniqueEntries = new Map<string, { witness: MergeFileWitness; operations: MergeOperation[] }>();
+  const conflictOps = new Set<MergeOperation>();
 
   for (const operation of operations) {
     const witnesses: MergeFileWitness[] = [];
     if (operation.sourceWitnesses !== undefined) {
       const failuresForOperation = validateMergeFileWitnesses(operation.sourceWitnesses, sourceIds);
       if (failuresForOperation.length > 0) {
-        failures.push({
-          operation,
-          code: 'MERGE_SOURCE_WITNESS_INVALID',
-          message: failuresForOperation[0]!,
-        });
+        failures.push({ operation, code: 'MERGE_SOURCE_WITNESS_INVALID', message: failuresForOperation[0]! });
         continue;
       }
       witnesses.push(...operation.sourceWitnesses);
     }
     if (operation.kind === 'fileWrite') {
-      const payloadFailures = validateCapturedFileWritePayload(operation.fileWrite, sourceIds);
-      if (payloadFailures.length > 0) {
-        failures.push({
-          operation,
-          code: 'MERGE_FILE_WRITE_PAYLOAD_INVALID',
-          message: payloadFailures[0]!,
-        });
+      const payload = operation.fileWrite;
+      const cachedHash = cachedFileWriteHashes?.get(operation.operationId);
+      const skipHash = Boolean(cachedHash && payload && cachedHash === operation.newHash);
+      if (!isRecord(payload) || typeof payload.contentBase64 !== 'string' || !Array.isArray(payload.witnesses)) {
+        failures.push({ operation, code: 'MERGE_FILE_WRITE_PAYLOAD_INVALID', message: 'Captured file-write payload is missing captured bytes or witnesses.' });
         continue;
       }
-      witnesses.push(...operation.fileWrite!.witnesses);
+      if (!skipHash) {
+        const computed = capturedFileWriteHash(payload.contentBase64);
+        if (computed === undefined) {
+          failures.push({ operation, code: 'MERGE_FILE_WRITE_PAYLOAD_INVALID', message: 'Captured file-write content is not canonical base64.' });
+          continue;
+        }
+        verifiedFileWriteHashes.set(operation.operationId, computed);
+      } else {
+        verifiedFileWriteHashes.set(operation.operationId, cachedHash!);
+      }
+      const witnessFailures = validateMergeFileWitnesses(payload.witnesses, sourceIds);
+      if (witnessFailures.length > 0) {
+        failures.push({ operation, code: 'MERGE_FILE_WRITE_PAYLOAD_INVALID', message: witnessFailures[0]! });
+        continue;
+      }
+      witnesses.push(...payload.witnesses);
     } else if (isXmlOperation(operation.kind) && operation.xmlPatch?.sourceWitnesses) {
       const witnessFailures = validateMergeFileWitnesses(operation.xmlPatch.sourceWitnesses, sourceIds);
       if (witnessFailures.length > 0) {
-        failures.push({
-          operation,
-          code: 'MERGE_XML_SOURCE_WITNESS_INVALID',
-          message: witnessFailures[0]!,
-        });
+        failures.push({ operation, code: 'MERGE_XML_SOURCE_WITNESS_INVALID', message: witnessFailures[0]! });
         continue;
       }
       witnesses.push(...operation.xmlPatch.sourceWitnesses);
@@ -259,39 +315,74 @@ export async function verifyCapturedFileWriteWitnesses(
       continue;
     }
 
-    const uniqueWitnesses = new Map<string, MergeFileWitness>();
+    const opSeen = new Set<string>();
     for (const witness of witnesses) {
       const normalizedPath = path.normalize(witness.relativePath).replace(/\\/g, '/');
       const key = `${witness.sourceId}\0${process.platform === 'win32' ? normalizedPath.toLocaleLowerCase() : normalizedPath}`;
-      uniqueWitnesses.set(key, witness);
+      if (opSeen.has(key)) {
+        continue;
+      }
+      opSeen.add(key);
+      const existing = uniqueEntries.get(key);
+      if (existing) {
+        if (
+          existing.witness.expectedHash !== witness.expectedHash ||
+          (existing.witness.kind ?? 'file') !== (witness.kind ?? 'file')
+        ) {
+          if (!conflictOps.has(operation)) {
+            conflictOps.add(operation);
+            failures.push({
+              operation,
+              code: 'MERGE_WITNESS_CONFLICT',
+              message: 'Approved file writes contain conflicting guards for the same source path.',
+            });
+          }
+          continue;
+        }
+        existing.operations.push(operation);
+      } else {
+        uniqueEntries.set(key, { witness, operations: [operation] });
+      }
     }
-    for (const witness of uniqueWitnesses.values()) {
-      const checked = await checkWitness(session, witness);
-      if ('failure' in checked) {
-        failures.push({ operation, ...checked.failure });
-        continue;
-      }
-      if (witness.sourceId !== targetSourceId) {
-        continue;
-      }
+  }
 
-      const assertion = assertionForWitness(witness, checked.targetPath, checked.snapshot);
-      const resolvedTargetPath = path.resolve(checked.targetPath);
-      const key = process.platform === 'win32' ? resolvedTargetPath.toLocaleLowerCase() : resolvedTargetPath;
-      const existing = targetAssertions.get(key);
-      if (existing && !sameAssertion(existing, assertion)) {
+  const entries = [...uniqueEntries.values()];
+  const checkedResults = await mapLimit(
+    entries,
+    WITNESS_CHECK_CONCURRENCY,
+    async (entry) => checkWitness(session, entry.witness),
+  );
+
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]!;
+    const checked = checkedResults[index]!;
+    if ('failure' in checked) {
+      for (const operation of entry.operations) {
+        failures.push({ operation, ...checked.failure });
+      }
+      continue;
+    }
+    if (entry.witness.sourceId !== targetSourceId) {
+      continue;
+    }
+    const assertion = assertionForWitness(entry.witness, checked.targetPath, checked.snapshot);
+    const resolvedTargetPath = path.resolve(checked.targetPath);
+    const key = process.platform === 'win32' ? resolvedTargetPath.toLocaleLowerCase() : resolvedTargetPath;
+    const existing = targetAssertions.get(key);
+    if (existing && !sameAssertion(existing, assertion)) {
+      for (const operation of entry.operations) {
         failures.push({
           operation,
           code: 'MERGE_WITNESS_CONFLICT',
           message: 'Approved file writes contain conflicting guards for the same target path.',
         });
-        continue;
       }
-      targetAssertions.set(key, assertion);
+      continue;
     }
+    targetAssertions.set(key, assertion);
   }
 
-  return { failures, targetAssertions: [...targetAssertions.values()] };
+  return { failures, targetAssertions: [...targetAssertions.values()], verifiedFileWriteHashes };
 }
 
 function isXmlOperation(kind: MergeOperation['kind']): boolean {
@@ -303,6 +394,7 @@ export async function resolveCapturedFileWriteOperation(
   backupPlan: BackupPlan,
   rootUri: string,
   targetPath: string | undefined,
+  backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
 ): Promise<FileWriteResolution<CapturedFileWriteResolution>> {
   const payload = operation.fileWrite;
   if (!payload || !operation.targetUri || !operation.expectedOldHash || !operation.newHash || !targetPath) {
@@ -312,7 +404,7 @@ export async function resolveCapturedFileWriteOperation(
   if (contentHash === undefined || contentHash !== operation.newHash) {
     return { failure: { code: 'MERGE_FILE_WRITE_HASH_MISMATCH', message: 'Captured bytes do not match the approved file-write hash.' } };
   }
-  const backupPath = backupPathFor(operation, backupPlan);
+  const backupPath = backupPathFor(operation, backupPlan, backupItemsByOperationId);
   if (!backupPath) {
     return { failure: { code: 'MERGE_BACKUP_PLAN_INCOMPLETE', message: 'Backup plan is missing for captured file write.' } };
   }
@@ -342,6 +434,7 @@ export async function resolveCapturedFileCopyOperation(
   rootUri: string,
   sourceRootUri: string | undefined,
   canonicalTargetPath: string | undefined,
+  backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
 ): Promise<FileWriteResolution<CapturedFileCopyResolution>> {
   const payload = operation.fileOperation;
   if (
@@ -350,7 +443,7 @@ export async function resolveCapturedFileCopyOperation(
   ) {
     return { failure: { code: 'MERGE_TARGET_GUARD_MISSING', message: 'File copy operation is incomplete.' } };
   }
-  const backupPath = backupPathFor(operation, backupPlan);
+  const backupPath = backupPathFor(operation, backupPlan, backupItemsByOperationId);
   if (!backupPath) {
     return { failure: { code: 'MERGE_BACKUP_PLAN_INCOMPLETE', message: 'Backup plan is missing for operation.' } };
   }
@@ -412,8 +505,7 @@ async function checkWitness(
   session: CompareSession,
   witness: MergeFileWitness,
 ): Promise<{ targetPath: string; snapshot: MergePathSnapshot } | { failure: FileWriteResolutionFailure }> {
-  const state = session.state;
-  const source = state.sources.find((item) => item.sourceId === witness.sourceId);
+  const source = session.getSources().find((item) => item.sourceId === witness.sourceId);
   if (!source) {
     return { failure: { code: 'MERGE_WITNESS_SOURCE_MISSING', message: 'A file-write witness source is not part of the current compare session.' } };
   }
@@ -509,8 +601,13 @@ export function isCanonicalWitnessRelativePath(relativePath: string, _kind: 'fil
   );
 }
 
-function backupPathFor(operation: MergeOperation, backupPlan: BackupPlan): string | undefined {
-  const backup = backupPlan.items.find((item) => item.operationId === operation.operationId);
+function backupPathFor(
+  operation: MergeOperation,
+  backupPlan: BackupPlan,
+  backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
+): string | undefined {
+  const backup = backupItemsByOperationId?.get(operation.operationId)
+    ?? backupPlan.items.find((item) => item.operationId === operation.operationId);
   const backupPath = backup ? uriToPath(backup.backupUri) : undefined;
   if (
     !backup || !backupPath || backup.targetUri !== operation.targetUri ||

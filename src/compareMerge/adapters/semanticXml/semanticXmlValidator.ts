@@ -18,7 +18,12 @@ import {
   knownRootPropertyReferencesInXml,
   metadataReferenceFromType,
 } from './semanticXmlMetadataReferences';
-import { DESCRIPTOR_OBJECT_NAMES, isSupportedOneCXmlNamespace, metadataChildNameScope } from './semanticXmlPolicy';
+import {
+  classifyFormCommandReference,
+  DESCRIPTOR_OBJECT_NAMES,
+  isSupportedOneCXmlNamespace,
+  metadataChildNameScope,
+} from './semanticXmlPolicy';
 import { roleRightsDiagnostics } from './semanticXmlRights';
 import { dcsDiagnostics } from './semanticXmlDcs';
 import { xdtoDiagnostics } from './semanticXmlXdto';
@@ -531,11 +536,17 @@ function formReferenceDiagnostics(
       }
     } else if (element.localName === 'CommandName') {
       const value = textContent(element).trim();
-      if (!value || value === '0' || value.startsWith('Form.StandardCommand.')) {
+      const ref = classifyFormCommandReference(value);
+      if (ref.kind === 'none' || ref.kind === 'standard' || ref.kind === 'external') {
         return;
       }
-      const command = value.startsWith('Form.Command.') ? value.slice('Form.Command.'.length) : value;
-      if (!commands.has(normalizeReferenceValue(command)) && !commands.has(normalizeReferenceValue(value))) {
+      if (ref.kind === 'itemStandard') {
+        if (!elements.has(normalizeReferenceValue(ref.itemName))) {
+          diagnostics.push(diagnostic('XML_FORM_ELEMENT_REFERENCE', `Команда формы «${value}» ссылается на отсутствующий элемент формы «${ref.itemName}».`, element));
+        }
+        return;
+      }
+      if (!commands.has(normalizeReferenceValue(ref.commandName)) && !commands.has(normalizeReferenceValue(value))) {
         diagnostics.push(diagnostic('XML_FORM_COMMAND_REFERENCE', `Команда формы «${value}» не найдена в списке команд.`, element));
       }
     } else if (element.localName === 'ElementRef' || element.localName === 'ElementName') {

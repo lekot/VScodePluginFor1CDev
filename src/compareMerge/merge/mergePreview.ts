@@ -303,7 +303,9 @@ export function cloneMergeOperation(operation: MergeOperation): MergeOperation {
                     }
                   : undefined,
                 availableMetadataReferences: operation.xmlPatch.semanticContext.availableMetadataReferences
-                  ? [...operation.xmlPatch.semanticContext.availableMetadataReferences]
+                  ? (Object.isFrozen(operation.xmlPatch.semanticContext.availableMetadataReferences)
+                      ? operation.xmlPatch.semanticContext.availableMetadataReferences
+                      : [...operation.xmlPatch.semanticContext.availableMetadataReferences])
                   : undefined,
                 configurationName: operation.xmlPatch.semanticContext.configurationName,
                 ownerDescriptorVersions: operation.xmlPatch.semanticContext.ownerDescriptorVersions

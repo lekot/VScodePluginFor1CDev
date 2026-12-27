@@ -142,11 +142,28 @@ suite('Compare merge mutation engine (#264)', () => {
     const journalRoot = path.join(canonicalRoot, '.cdt-journal');
     const leasePath = path.join(journalRoot, '.root-lease.json');
     const originalRename = fsPromises.rename;
+    const originalOpen = fsPromises.open;
     let targetWriteApplied = false;
     let appliedStepRecorded = false;
     let leaseRemoved = false;
 
     try {
+      fsPromises.open = (async (filePath: Parameters<typeof fsPromises.open>[0], ...args: any[]) => {
+        const handle = await (originalOpen as any)(filePath, ...args);
+        if (path.basename(String(filePath)) === 'progress.log') {
+          const origWrite = handle.write.bind(handle);
+          handle.write = (async (data: any, ...writeArgs: any[]) => {
+            const writeResult = await (origWrite as any)(data, ...writeArgs);
+            if (targetWriteApplied && !leaseRemoved) {
+              appliedStepRecorded = true;
+              await fs.rm(leasePath, { force: true });
+              leaseRemoved = true;
+            }
+            return writeResult;
+          }) as typeof handle.write;
+        }
+        return handle;
+      }) as typeof fsPromises.open;
       fsPromises.rename = async (sourcePath: string, targetPath: string) => {
         const resolvedTarget = path.resolve(String(targetPath));
         if (resolvedTarget === path.resolve(canonicalTarget) && !targetWriteApplied) {
@@ -154,27 +171,6 @@ suite('Compare merge mutation engine (#264)', () => {
           targetWriteApplied = true;
           return;
         }
-
-        if (targetWriteApplied && path.basename(resolvedTarget) === 'journal.json') {
-          const pendingJournal = JSON.parse(await fs.readFile(String(sourcePath), 'utf8')) as {
-            state?: string;
-            appliedSteps?: number;
-            plan?: { steps?: Array<{ type?: string }> };
-          };
-          const result = await originalRename(sourcePath, targetPath);
-          const lastAppliedStep = pendingJournal.plan?.steps?.[(pendingJournal.appliedSteps ?? 0) - 1];
-          if (
-            pendingJournal.state === 'applying'
-            && lastAppliedStep?.type === 'writeFile'
-            && !leaseRemoved
-          ) {
-            appliedStepRecorded = true;
-            await fs.rm(leasePath, { force: true });
-            leaseRemoved = true;
-          }
-          return result;
-        }
-
         return originalRename(sourcePath, targetPath);
       };
 
@@ -195,8 +191,11 @@ suite('Compare merge mutation engine (#264)', () => {
         plan?: { steps?: Array<{ type?: string }> };
       };
       assert.strictEqual(journal.state, 'applying');
-      assert.strictEqual(journal.plan?.steps?.[(journal.appliedSteps ?? 0) - 1]?.type, 'writeFile');
-      assert.ok((journal.appliedSteps ?? 0) > 0);
+      const progressRaw = await fs.readFile(path.join(operationPath, 'progress.log'), 'utf8');
+      const recordedSteps = progressRaw.trim().split('\n').filter(Boolean).map(Number);
+      const lastRecorded = recordedSteps[recordedSteps.length - 1] ?? 0;
+      assert.ok(lastRecorded > 0);
+      assert.strictEqual(journal.plan?.steps?.[lastRecorded - 1]?.type, 'writeFile');
 
       // Model the process death boundary: the durable journal remains, its owner heartbeat is stale,
       // and the standard configuration recovery path replays its recorded snapshot.
@@ -213,6 +212,7 @@ suite('Compare merge mutation engine (#264)', () => {
         (error as { code?: unknown }).code === 'ENOENT'
       );
     } finally {
+      fsPromises.open = originalOpen;
       fsPromises.rename = originalRename;
     }
   });

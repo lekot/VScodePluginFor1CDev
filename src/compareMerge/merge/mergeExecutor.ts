@@ -5,9 +5,8 @@ import { parseBslRoutines } from '../../bsl/routineRangeProvider';
 import type { BslRoutineInfo, BslTextRange } from '../../bsl/bslRoutineTypes';
 import { captureBslRoutineSpan } from '../linkedDesignerRoutineSpan';
 import { validateBslRoutineLogicalMergePlan } from '../bsl/bslRoutineMergeExecutorGuard';
-import {
-  hashText,
-} from '../bsl/bslRoutineLogicalScanner';
+import { hashText } from '../bsl/bslRoutineLogicalScanner';
+import { mapLimit } from '../compareBuildPipeline';
 import {
   detectOptionalEol,
   offsetRangeFor,
@@ -285,27 +284,25 @@ export async function executeBslMergePreview(
     return result;
   }
 
-  const backupItemsByOperationId = new Map(
-    trustedPreflight.backupPlan.items.map((item) => [item.operationId, item])
-  );
+  const backupItemsByOperationId = new Map(trustedPreflight.backupPlan.items.map((item) => [item.operationId, item]));
   const xmlTargetCache = new Map<string, CachedXmlTarget>();
-  for (const operation of trustedOperations) {
-    const sourceRootUri = sourceRootUriFor(input.session, operation.sourceId, operation.snapshotId);
-    const resolved = await resolveOperation(
-      operation,
-      trustedPreflight.backupPlan,
-      canonicalRootUri,
-      capturedCanonicalRoot,
-      sourceRootUri,
-      backupItemsByOperationId,
-      xmlTargetCache,
-    );
-    if ('failure' in resolved) {
-      result.failed.push(resolved.failure);
-      continue;
+  const resolvedByIndex = new Array<{ resolved: ResolvedOperation } | { failure: MergeExecutionOperationResult }>(trustedOperations.length);
+  const parallelIndexes: number[] = [];
+  for (let i = 0; i < trustedOperations.length; i += 1) {
+    const op = trustedOperations[i]!;
+    if (op.kind === 'xmlNodeReplace' || op.kind === 'xmlNodeInsert' || op.kind === 'xmlNodeDelete' || op.kind === 'xmlNodeMove') {
+      resolvedByIndex[i] = await resolveOperation(op, trustedPreflight.backupPlan, canonicalRootUri, capturedCanonicalRoot, sourceRootUriFor(input.session, op.sourceId, op.snapshotId), backupItemsByOperationId, xmlTargetCache);
+    } else {
+      parallelIndexes.push(i);
     }
-
-    resolvedOperations.push(resolved.resolved);
+  }
+  const parallelResults = await mapLimit(parallelIndexes, 16, (i) => {
+    const op = trustedOperations[i]!;
+    return resolveOperation(op, trustedPreflight.backupPlan, canonicalRootUri, capturedCanonicalRoot, sourceRootUriFor(input.session, op.sourceId, op.snapshotId), backupItemsByOperationId, xmlTargetCache);
+  });
+  for (let j = 0; j < parallelIndexes.length; j += 1) { resolvedByIndex[parallelIndexes[j]!] = parallelResults[j]!; }
+  for (const resolved of resolvedByIndex) {
+    if ('failure' in resolved) { result.failed.push(resolved.failure); } else { resolvedOperations.push(resolved.resolved); }
   }
 
   if (result.failed.length > 0) {
@@ -331,7 +328,7 @@ export async function executeBslMergePreview(
     return result;
   }
 
-  const rightRootUri = input.session.state.sources.find((source) => source.side === 'right')?.rootUri;
+  const rightRootUri = input.session.getSources().find((source) => source.side === 'right')?.rootUri;
   const rightRootPath = rightRootUri ? uriToPath(rightRootUri) : undefined;
   if (!rightRootPath) {
     result.failed.push(failureForPreview(
@@ -369,11 +366,7 @@ export async function executeBslMergePreview(
         );
       }
 
-      const witnessCheck = await verifyCapturedFileWriteWitnesses(
-        trustedOperations,
-        input.session,
-        trustedPreview.targetSourceId,
-      );
+      const witnessCheck = await verifyCapturedFileWriteWitnesses(trustedOperations, input.session, trustedPreview.targetSourceId, initialWitnessCheck.verifiedFileWriteHashes);
       if (witnessCheck.failures.length > 0) {
         throw new MutationPlanError(
           'PLAN_CONFLICT',
@@ -611,19 +604,19 @@ async function resolveOperation(
     return resolveXmlOperation(operation, backupPlan, rootUri, canonicalTargetPath, backupItemsByOperationId, xmlTargetCache);
   }
   if (operation.kind === 'fileCopy') {
-    return resolveFileCopyOperation(operation, backupPlan, rootUri, sourceRootUri, canonicalTargetPath);
+    return resolveFileCopyOperation(operation, backupPlan, rootUri, sourceRootUri, canonicalTargetPath, backupItemsByOperationId);
   }
   if (operation.kind === 'fileWrite') {
-    const resolution = await resolveCapturedFileWriteOperation(operation, backupPlan, rootUri, canonicalTargetPath);
+    const resolution = await resolveCapturedFileWriteOperation(operation, backupPlan, rootUri, canonicalTargetPath, backupItemsByOperationId);
     return 'failure' in resolution
       ? { failure: failure(operation, resolution.failure.code, resolution.failure.message) }
       : { resolved: { type: 'fileWrite', operation, ...resolution.resolved } };
   }
   if (operation.kind === 'fileDelete') {
-    return resolveFileDeleteOperation(operation, backupPlan, rootUri, canonicalTargetPath);
+    return resolveFileDeleteOperation(operation, backupPlan, rootUri, canonicalTargetPath, backupItemsByOperationId);
   }
   if (operation.kind === 'folderCopy' || operation.kind === 'folderDelete') {
-    return resolveFolderOperation(operation, backupPlan, rootUri, sourceRootUri, canonicalTargetPath);
+    return resolveFolderOperation(operation, backupPlan, rootUri, sourceRootUri, canonicalTargetPath, backupItemsByOperationId);
   }
 
   return {
@@ -916,17 +909,10 @@ async function resolveFileCopyOperation(
   rootUri: string,
   sourceRootUri: string | undefined,
   canonicalTargetPath?: string,
+  backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
 ): Promise<{ resolved: ResolvedFileCopyOperation } | { failure: MergeExecutionOperationResult }> {
-  const resolution = await resolveCapturedFileCopyOperation(
-    operation,
-    backupPlan,
-    rootUri,
-    sourceRootUri,
-    canonicalTargetPath,
-  );
-  return 'failure' in resolution
-    ? { failure: failure(operation, resolution.failure.code, resolution.failure.message) }
-    : { resolved: { type: 'fileCopy', operation, ...resolution.resolved } };
+  const resolution = await resolveCapturedFileCopyOperation(operation, backupPlan, rootUri, sourceRootUri, canonicalTargetPath, backupItemsByOperationId);
+  return 'failure' in resolution ? { failure: failure(operation, resolution.failure.code, resolution.failure.message) } : { resolved: { type: 'fileCopy', operation, ...resolution.resolved } };
 }
 
 async function resolveFileDeleteOperation(
@@ -934,6 +920,7 @@ async function resolveFileDeleteOperation(
   backupPlan: BackupPlan,
   rootUri: string,
   canonicalTargetPath?: string,
+  backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
 ): Promise<{ resolved: ResolvedFileDeleteOperation } | { failure: MergeExecutionOperationResult }> {
   if (!operation.targetUri || !operation.expectedOldHash) {
     return {
@@ -941,7 +928,7 @@ async function resolveFileDeleteOperation(
     };
   }
 
-  const backup = backupItemFor(operation, backupPlan);
+  const backup = backupItemFor(operation, backupPlan, backupItemsByOperationId);
   const targetPath = canonicalTargetPath ?? uriToPath(operation.targetUri);
   if (!backup || !targetPath) {
     return {
@@ -987,6 +974,7 @@ async function resolveFolderOperation(
   rootUri: string,
   sourceRootUri: string | undefined,
   canonicalTargetPath?: string,
+  backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
 ): Promise<{ resolved: ResolvedFolderOperation } | { failure: MergeExecutionOperationResult }> {
   const payload = operation.fileOperation;
   if (!payload || !operation.targetUri || !operation.expectedOldHash) {
@@ -995,7 +983,7 @@ async function resolveFolderOperation(
     };
   }
 
-  const backup = backupItemFor(operation, backupPlan);
+  const backup = backupItemFor(operation, backupPlan, backupItemsByOperationId);
   const targetPath = canonicalTargetPath ?? uriToPath(operation.targetUri);
   const sourcePath = payload.sourcePath ? uriToPath(payload.sourcePath) ?? payload.sourcePath : undefined;
   if (!backup || !targetPath) {
@@ -1472,7 +1460,7 @@ function failureForPreview(
 }
 
 function targetRootUriFor(session: CompareSession, targetSourceId: string): string | undefined {
-  return session.state.sources.find((source) => source.sourceId === targetSourceId)?.rootUri;
+  return session.getSources().find((source) => source.sourceId === targetSourceId)?.rootUri;
 }
 
 function sourceRootUriFor(
@@ -1480,10 +1468,9 @@ function sourceRootUriFor(
   sourceId: string,
   snapshotId: string
 ): string | undefined {
-  const state = session.state;
   return (
-    state.snapshots.find((snapshot) => snapshot.snapshotId === snapshotId)?.snapshotRoot ??
-    state.sources.find((source) => source.sourceId === sourceId)?.rootUri
+    session.getSnapshots().find((snapshot) => snapshot.snapshotId === snapshotId)?.snapshotRoot ??
+    session.getSources().find((source) => source.sourceId === sourceId)?.rootUri
   );
 }
 

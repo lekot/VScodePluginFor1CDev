@@ -636,6 +636,7 @@ async function buildConfigurationCompareState(
       concurrency: limits.adapterReadConcurrency,
       readTextFile: input.io?.readTextFile,
       linkedDesignerPackages: linkedDesignerIndex.packageReferences,
+      wholeObjectCopies: linkedDesignerIndex.wholeObjectCopiesByNodeId,
       linkedModules,
       eventRoutineDependencies,
       defaultFormDependencies,

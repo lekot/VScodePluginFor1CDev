@@ -14,6 +14,7 @@ import { composeXmlCandidates } from './linkedDesignerXmlMaterializer';
 import { validateFinalLinkedDesignerState } from './linkedDesignerValidation';
 import { namespaceUriForName } from './adapters/semanticXml/semanticXmlIdentity';
 import { blocked, normalizeAbsolutePath, normalizePath, stripHash, uniqueWitnesses } from './linkedDesignerUtils';
+import { mapLimit } from './compareBuildPipeline';
 import { formXmlReferencesHandler } from './linkedDesignerContext';
 import { materializeLinkedTemplateTypeTransition } from './linkedDesignerTemplateTransitions';
 import { resolveSelectedLinkedDesignerPackages } from './linkedDesignerPackageHydration';
@@ -41,7 +42,7 @@ export async function materializeLinkedDesignerSelection(
   const selectedCandidates: MergeCandidate[] = [];
   const rootMutations: RootObjectConfigurationMutation[] = [];
   const selectedRootProperties: ConfigurationRootPropertySelection[] = [];
-  const sourceRoots = new Set(input.session.state.sources.map((source) => source.sourceId));
+  const sourceRoots = input.session.getSourceIds();
 
   if (nodeIds.length === 0) {return { ok: false, diagnostics: [blocked('Выберите хотя бы одно поддерживаемое изменение.', input.sourceId)] };}
   const rootSelections = input.rootProperties
@@ -67,6 +68,27 @@ export async function materializeLinkedDesignerSelection(
     });
     if (resolved.diagnostics.length > 0) {return { ok: false, diagnostics: [...resolved.diagnostics] };}
     for (const [nodeId, recipe] of resolved.recipesByNodeId) {selectedReferenceRecipes.set(nodeId, recipe);}
+  }
+  const wholeObjectTasks: Array<{ nodeId: string; recipe: LinkedRootObjectCopyRecipe }> = [];
+  for (const nodeId of nodeIds) {
+    const wholeObjectCopy = input.wholeObjectCopiesByNodeId?.get(nodeId);
+    if (wholeObjectCopy
+      && !input.rootProperties?.selectionsByNodeId.get(nodeId)
+      && !isConfigurationRootPropertiesNodeId(nodeId)
+      && !input.templateTypeTransitionsByNodeId?.get(nodeId)
+      && !(selectedReferenceRecipes.get(nodeId) ?? input.packagesByNodeId?.get(nodeId))
+      && !input.fileWritesByNodeId?.get(nodeId)) {
+      wholeObjectTasks.push({ nodeId, recipe: wholeObjectCopy });
+    }
+  }
+  const wholeObjectResults = await mapLimit(
+    wholeObjectTasks,
+    16,
+    (task) => materializeWholeObjectCopy(input, task.recipe),
+  );
+  const wholeObjectResultByNodeId = new Map<string, Awaited<ReturnType<typeof materializeWholeObjectCopy>>>();
+  for (let index = 0; index < wholeObjectTasks.length; index += 1) {
+    wholeObjectResultByNodeId.set(wholeObjectTasks[index]!.nodeId, wholeObjectResults[index]!);
   }
   for (const nodeId of nodeIds) {
     const rootSelection = input.rootProperties?.selectionsByNodeId.get(nodeId);
@@ -151,7 +173,7 @@ export async function materializeLinkedDesignerSelection(
 
     const wholeObjectCopy = input.wholeObjectCopiesByNodeId?.get(nodeId);
     if (wholeObjectCopy) {
-      const materialized = await materializeWholeObjectCopy(input, wholeObjectCopy);
+      const materialized = wholeObjectResultByNodeId.get(nodeId) ?? await materializeWholeObjectCopy(input, wholeObjectCopy);
       if ('diagnostic' in materialized) {
         diagnostics.push(materialized.diagnostic);
       } else {
@@ -302,6 +324,39 @@ export async function materializeLinkedDesignerSelection(
       selectedCandidates[candidateIndex] = {
         ...candidate,
         sourceWitnesses: uniqueWitnesses([...(candidate.sourceWitnesses ?? []), witness]),
+      };
+    }
+  }
+  const addedMetadataReferences = rootMutations
+    .filter((mutation) => mutation.type === 'add')
+    .map((mutation) => `${mutation.rootTag}.${mutation.objectName}`);
+  if (addedMetadataReferences.length > 0) {
+    const augmentedRefsCache = new Map<readonly string[], readonly string[]>();
+    const rootTargetWitness: MergeFileWitness | undefined = input.rootConfiguration
+      ? { sourceId: input.targetSourceId, relativePath: 'Configuration.xml', expectedHash: input.rootConfiguration.targetHash, kind: 'file' }
+      : undefined;
+    for (let index = 0; index < selectedCandidates.length; index += 1) {
+      const candidate = selectedCandidates[index]!;
+      const baseRefs = candidate.xmlPatch?.semanticContext?.availableMetadataReferences;
+      if (!candidate.xmlPatch || !candidate.xmlPatch.semanticContext || baseRefs === undefined) {continue;}
+      let augmented = augmentedRefsCache.get(baseRefs);
+      if (!augmented) {
+        augmented = Object.freeze([...new Set([...baseRefs, ...addedMetadataReferences])]);
+        augmentedRefsCache.set(baseRefs, augmented);
+      }
+      const nextWitnesses = rootTargetWitness
+        ? uniqueWitnesses([...(candidate.sourceWitnesses ?? []), rootTargetWitness])
+        : candidate.sourceWitnesses;
+      selectedCandidates[index] = {
+        ...candidate,
+        ...(nextWitnesses ? { sourceWitnesses: nextWitnesses } : {}),
+        xmlPatch: {
+          ...candidate.xmlPatch,
+          semanticContext: {
+            ...candidate.xmlPatch.semanticContext,
+            availableMetadataReferences: augmented,
+          },
+        },
       };
     }
   }
@@ -543,7 +598,8 @@ async function verifyLinkedCandidateWitnesses(
     [input.targetSourceId, input.targetRootPath],
     [input.sourceId, input.sourceRootPath],
   ]);
-  const sourceIds = new Set(input.session.state.sources.map((source) => source.sourceId));
+  const sourceIds = input.session.getSourceIds();
+  const uniqueByKey = new Map<string, { witness: MergeFileWitness; nodeId: string }>();
   for (const candidate of candidates) {
     const witnesses = [
       ...(candidate.sourceWitnesses ?? []),
@@ -555,29 +611,42 @@ async function verifyLinkedCandidateWitnesses(
     if (validation.length > 0) {
       return [blocked(`Невозможно проверить связанные файлы перед preview: ${validation[0]}`, input.sourceId, candidate.nodeId)];
     }
-    const unique = new Map<string, MergeFileWitness>();
     for (const witness of witnesses) {
-      unique.set(`${witness.sourceId}\0${normalizePath(witness.relativePath)}`, witness);
-    }
-    for (const witness of unique.values()) {
-      const root = roots.get(witness.sourceId);
-      if (!root) {
-        return [blocked('Связанный файл относится к источнику вне текущего Designer compare.', witness.sourceId, candidate.nodeId)];
-      }
-      try {
-        const absolute = path.resolve(root, ...witness.relativePath.split(/[\\/]/u));
-        const bounded = await assertPathWithinRoot(root, absolute);
-        await assertNoSymlinkSegments(bounded.canonicalRoot, bounded.canonicalTarget);
-        const snapshot = await captureMergePath(bounded.canonicalTarget, { retainContent: false });
-        const actualHash = snapshot.state === 'missing' ? MISSING_TARGET_HASH : mergeSnapshotHash(snapshot);
-        if (actualHash !== stripHash(witness.expectedHash)
-          || (snapshot.state !== 'missing' && (witness.kind ?? 'file') !== snapshot.type)) {
-          return [blocked(`Связанный файл ${witness.relativePath} изменился после сравнения. Повторите сравнение.`, witness.sourceId, candidate.nodeId)];
+      const key = `${witness.sourceId}\0${normalizePath(witness.relativePath)}`;
+      const existing = uniqueByKey.get(key);
+      if (existing) {
+        if (stripHash(existing.witness.expectedHash) !== stripHash(witness.expectedHash)
+          || (existing.witness.kind ?? 'file') !== (witness.kind ?? 'file')) {
+          return [blocked(`Связанный файл ${witness.relativePath} содержит противоречивые хэши перед preview.`, witness.sourceId, candidate.nodeId)];
         }
-      } catch {
-        return [blocked(`Связанный файл ${witness.relativePath} нельзя безопасно проверить перед preview.`, witness.sourceId, candidate.nodeId)];
+      } else {
+        uniqueByKey.set(key, { witness, nodeId: candidate.nodeId });
       }
     }
+  }
+  const entries = [...uniqueByKey.values()];
+  const checkResults = await mapLimit(entries, 16, async ({ witness, nodeId }): Promise<CompareMessage | undefined> => {
+    const root = roots.get(witness.sourceId);
+    if (!root) {
+      return blocked('Связанный файл относится к источнику вне текущего Designer compare.', witness.sourceId, nodeId);
+    }
+    try {
+      const absolute = path.resolve(root, ...witness.relativePath.split(/[\\/]/u));
+      const bounded = await assertPathWithinRoot(root, absolute);
+      await assertNoSymlinkSegments(bounded.canonicalRoot, bounded.canonicalTarget);
+      const snapshot = await captureMergePath(bounded.canonicalTarget, { retainContent: false });
+      const actualHash = snapshot.state === 'missing' ? MISSING_TARGET_HASH : mergeSnapshotHash(snapshot);
+      if (actualHash !== stripHash(witness.expectedHash)
+        || (snapshot.state !== 'missing' && (witness.kind ?? 'file') !== snapshot.type)) {
+        return blocked(`Связанный файл ${witness.relativePath} изменился после сравнения. Повторите сравнение.`, witness.sourceId, nodeId);
+      }
+    } catch {
+      return blocked(`Связанный файл ${witness.relativePath} нельзя безопасно проверить перед preview.`, witness.sourceId, nodeId);
+    }
+    return undefined;
+  });
+  for (const error of checkResults) {
+    if (error) {return [error];}
   }
   return [];
 }

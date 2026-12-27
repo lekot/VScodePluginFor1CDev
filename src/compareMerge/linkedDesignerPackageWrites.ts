@@ -1,7 +1,7 @@
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 
-import { buildRootObjectConfigurationContent, type RootObjectConfigurationMutation } from '../services/configurationXmlUpdater';
+import { buildRootObjectConfigurationContentBatch, type RootObjectConfigurationMutation } from '../services/configurationXmlUpdater';
 import { captureMergePath, mergeSnapshotHash } from './merge/mergeSnapshot';
 import { MISSING_TARGET_HASH, type MergeCandidate, type MergeFileWitness } from './merge/mergePreview';
 import { rootRegistrationIsAvailable } from './linkedDesignerPackageIndex';
@@ -77,17 +77,26 @@ export async function materializeRootConfigurationWrite(
     return { diagnostic: blocked('Целевой Configuration.xml изменился после сравнения.', input.targetSourceId) };
   }
   const content = Buffer.from(current.contentBase64, 'base64');
-  let next = content.toString('utf8');
+  const recipesByKey = new Map<string, LinkedDesignerPackageRecipe | LinkedRootObjectCopyRecipe>();
+  for (const candidate of recipes) {
+    const reg = candidate.rootRegistration;
+    if (!reg) {continue;}
+    const key = `${reg.rootTag}\0${reg.objectName}`;
+    if (!recipesByKey.has(key)) {
+      recipesByKey.set(key, candidate);
+    }
+  }
   for (const mutation of mutations) {
-    const recipe = recipes.find((candidate) => candidate.rootRegistration?.rootTag === mutation.rootTag && candidate.rootRegistration.objectName === mutation.objectName);
+    const recipe = recipesByKey.get(`${mutation.rootTag}\0${mutation.objectName}`);
     if (!recipe || !rootRegistrationIsAvailable(recipe, snapshot)) {
       return { diagnostic: blocked(`Регистрация ${mutation.rootTag}.${mutation.objectName} не подтверждена обеими версиями Configuration.xml.`, input.sourceId, recipe?.registrationNodeId) };
     }
-    try {
-      next = buildRootObjectConfigurationContent(next, mutation);
-    } catch (error) {
-      return { diagnostic: blocked(error instanceof Error ? error.message : String(error), input.sourceId, recipe.registrationNodeId) };
-    }
+  }
+  let next: string;
+  try {
+    next = buildRootObjectConfigurationContentBatch(content.toString('utf8'), mutations);
+  } catch (error) {
+    return { diagnostic: blocked(error instanceof Error ? error.message : String(error), input.sourceId, recipes.find((r) => r.rootRegistration)?.registrationNodeId) };
   }
   const sourceWitness: MergeFileWitness = {
     sourceId: input.sourceId,
