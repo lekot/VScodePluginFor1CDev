@@ -620,6 +620,7 @@ async function compareArtifact(input: {
     kind: input.kind,
     targetRelativePath: input.targetRelativePath,
     sourceRelativePath: input.sourceRelativePath,
+    rows: input.input.rows,
   });
   const compareInput: AdapterCompareInput = {
     strategy: 'full',
@@ -632,6 +633,7 @@ async function compareArtifact(input: {
       right: path.join(sourceRoot, input.sourceRelativePath),
     },
     semanticValidationContext: metadataContext.validationContext,
+    addableMetadataReferences: metadataContext.addableMetadataReferences,
     semanticMetadataReferenceWitnesses: metadataContext.referenceWitnesses,
     semanticContextWitnesses: descriptorArtifact
       ? [...metadataContext.contextWitnesses, ...descriptorArtifact.recipe.requiredWitnesses, ...descriptorArtifact.dependencyWitnesses]

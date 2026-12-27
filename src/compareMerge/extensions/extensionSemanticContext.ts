@@ -12,8 +12,29 @@ const MDCLASSES_NAMESPACE = 'http://v8.1c.ru/8.3/MDClasses';
 
 export interface ExtensionSemanticReferenceContext {
   readonly validationContext: AdapterCompareInput['semanticValidationContext'];
+  readonly addableMetadataReferences?: readonly string[];
   readonly referenceWitnesses: NonNullable<AdapterCompareInput['semanticMetadataReferenceWitnesses']>;
   readonly contextWitnesses: NonNullable<AdapterCompareInput['semanticContextWitnesses']>;
+}
+
+const addableExtensionReferencesCache = new WeakMap<readonly ExtensionTransferRow[], readonly string[]>();
+
+/** Collects deduplicated qualified names of mergeable right-only incoming extension objects. */
+export function collectAddableExtensionMetadataReferences(
+  rows: readonly ExtensionTransferRow[],
+): readonly string[] {
+  const cached = addableExtensionReferencesCache.get(rows);
+  if (cached) {return cached;}
+  const unique = new Map<string, string>();
+  for (const row of rows) {
+    if (!row.mergeable || row.target || !row.incoming) {continue;}
+    const qualifiedName = row.incoming.qualifiedName;
+    const key = qualifiedName.normalize('NFC').toLowerCase();
+    if (!unique.has(key)) {unique.set(key, qualifiedName);}
+  }
+  const frozen = Object.freeze([...unique.values()]);
+  addableExtensionReferencesCache.set(rows, frozen);
+  return frozen;
 }
 
 interface DescriptorVersionCapture {
@@ -30,6 +51,7 @@ export async function buildExtensionSemanticReferenceContext(input: {
   readonly kind: ExtensionSemanticSelection['kind'];
   readonly targetRelativePath: string;
   readonly sourceRelativePath: string;
+  readonly rows?: readonly ExtensionTransferRow[];
 }): Promise<ExtensionSemanticReferenceContext> {
   const { row, kind } = input;
   const target = row.targetRoot;
@@ -84,14 +106,18 @@ export async function buildExtensionSemanticReferenceContext(input: {
     }
   }
 
+  const validationContext = target.hasConfigurationXml && target.configurationHash
+    ? {
+      availableMetadataReferences: [...references.values()],
+      ...(target.configurationName ? { configurationName: target.configurationName } : {}),
+      ...(ownerDescriptorVersions ? { ownerDescriptorVersions } : {}),
+    }
+    : undefined;
   return {
-    validationContext: target.hasConfigurationXml && target.configurationHash
-      ? {
-        availableMetadataReferences: [...references.values()],
-        ...(target.configurationName ? { configurationName: target.configurationName } : {}),
-        ...(ownerDescriptorVersions ? { ownerDescriptorVersions } : {}),
-      }
-      : undefined,
+    validationContext,
+    ...(validationContext && input.rows
+      ? { addableMetadataReferences: collectAddableExtensionMetadataReferences(input.rows) }
+      : {}),
     referenceWitnesses,
     contextWitnesses,
   };

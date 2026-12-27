@@ -10,6 +10,11 @@ import {
 } from '../../../src/compareMerge/configurationCompareService';
 import { tryBuildExtensionCompareState } from '../../../src/compareMerge/extensions/extensionCompare';
 import { indexExtensionMetadataRoot, probeExtensionMetadataRoot } from '../../../src/compareMerge/extensions/extensionMetadataIndex';
+import {
+  buildExtensionSemanticReferenceContext,
+  collectAddableExtensionMetadataReferences,
+} from '../../../src/compareMerge/extensions/extensionSemanticContext';
+import type { ExtensionTransferRow } from '../../../src/compareMerge/extensions/extensionTransfer';
 import { captureMergePath } from '../../../src/compareMerge/merge/mergeSnapshot';
 import type { CompareTreeNode } from '../../../src/compareMerge/compareTreeTypes';
 import {
@@ -249,6 +254,67 @@ suite('Extension compare validation', () => {
         }
       });
     }
+  });
+
+  test('collectAddableExtensionMetadataReferences includes only mergeable right-only incoming rows and keeps availableMetadataReferences clean', async () => {
+    const makeRoot = (overrides: Record<string, unknown>) => ({
+      rootPath: '/tmp/root',
+      sourceId: 'src',
+      hasConfigurationXml: true,
+      configurationHash: 'a'.repeat(64),
+      configurationName: 'Ext',
+      objects: [],
+      ...overrides,
+    });
+    const makeObj = (qualifiedName: string, name: string) => ({
+      qualifiedName,
+      name,
+      metadataType: qualifiedName.split('.')[0],
+      descriptorRelativePath: `${qualifiedName}.xml`,
+      descriptorHash: 'b'.repeat(64),
+    });
+    const targetRoot = makeRoot({ sourceId: 'target-src', objects: [makeObj('Catalog.Existing', 'Existing')] });
+    const incomingRoot = makeRoot({ sourceId: 'incoming-src' });
+    const makeRow = (overrides: Partial<ExtensionTransferRow>): ExtensionTransferRow => ({
+      id: 'row',
+      qualifiedName: 'Catalog.Default',
+      status: 'rightOnly',
+      targetRoot: targetRoot as unknown as ExtensionTransferRow['targetRoot'],
+      incomingRoot: incomingRoot as unknown as ExtensionTransferRow['incomingRoot'],
+      mergeable: true,
+      ...overrides,
+    });
+
+    const rows: readonly ExtensionTransferRow[] = [
+      makeRow({ id: '1', action: 'full-copy', mergeable: true, incoming: makeObj('Catalog.ExtFull', 'ExtFull') as unknown as ExtensionTransferRow['incoming'] }),
+      makeRow({ id: '2', action: 'borrow-shell', mergeable: true, incoming: makeObj('Catalog.ExtBorrow', 'ExtBorrow') as unknown as ExtensionTransferRow['incoming'] }),
+      makeRow({ id: '3', action: 'adopted-cfe-copy', mergeable: true, incoming: makeObj('Catalog.ExtAdopted', 'ExtAdopted') as unknown as ExtensionTransferRow['incoming'] }),
+      makeRow({ id: '4', action: 'full-copy', mergeable: true, incoming: makeObj('catalog.extfull', 'extfull') as unknown as ExtensionTransferRow['incoming'] }),
+      makeRow({ id: '5', action: 'full-copy', mergeable: false, incoming: makeObj('Catalog.Blocked', 'Blocked') as unknown as ExtensionTransferRow['incoming'] }),
+      makeRow({
+        id: '6',
+        action: 'overlay-adopted',
+        status: 'changed',
+        mergeable: true,
+        target: makeObj('Catalog.Paired', 'Paired') as unknown as ExtensionTransferRow['target'],
+        incoming: makeObj('Catalog.Paired', 'Paired') as unknown as ExtensionTransferRow['incoming'],
+      }),
+    ];
+
+    const addable = collectAddableExtensionMetadataReferences(rows);
+    assert.strictEqual(Object.isFrozen(addable), true);
+    assert.deepStrictEqual(addable, ['Catalog.ExtFull', 'Catalog.ExtBorrow', 'Catalog.ExtAdopted']);
+    assert.strictEqual(collectAddableExtensionMetadataReferences(rows), addable, 'cached per rows array reference');
+
+    const context = await buildExtensionSemanticReferenceContext({
+      row: rows[0]!,
+      kind: 'roleRightsXml',
+      targetRelativePath: 'Roles/R/Ext/Rights.xml',
+      sourceRelativePath: 'Roles/R/Ext/Rights.xml',
+      rows,
+    });
+    assert.deepStrictEqual(context.addableMetadataReferences, ['Catalog.ExtFull', 'Catalog.ExtBorrow', 'Catalog.ExtAdopted']);
+    assert.deepStrictEqual(context.validationContext?.availableMetadataReferences, ['Catalog.Existing']);
   });
 
   test('binds reusable root evidence to its canonical root and refreshes it when Configuration.xml changes', async () => {

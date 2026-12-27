@@ -180,11 +180,8 @@ export async function runBoundedChecks(
   let firstErrorIndex = Number.POSITIVE_INFINITY;
   let firstError: unknown;
   const worker = async (): Promise<void> => {
-    while (true) {
+    while (nextIndex < checks.length && nextIndex < firstErrorIndex) {
       const index = nextIndex;
-      if (index >= checks.length || index >= firstErrorIndex) {
-        return;
-      }
       nextIndex += 1;
       try {
         await checks[index]!();
