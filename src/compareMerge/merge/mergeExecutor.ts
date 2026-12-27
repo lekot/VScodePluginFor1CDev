@@ -291,14 +291,14 @@ export async function executeBslMergePreview(
   for (let i = 0; i < trustedOperations.length; i += 1) {
     const op = trustedOperations[i]!;
     if (op.kind === 'xmlNodeReplace' || op.kind === 'xmlNodeInsert' || op.kind === 'xmlNodeDelete' || op.kind === 'xmlNodeMove') {
-      resolvedByIndex[i] = await resolveOperation(op, trustedPreflight.backupPlan, canonicalRootUri, capturedCanonicalRoot, sourceRootUriFor(input.session, op.sourceId, op.snapshotId), backupItemsByOperationId, xmlTargetCache);
+      resolvedByIndex[i] = await resolveOperation(op, trustedPreflight.backupPlan, canonicalRootUri, capturedCanonicalRoot, sourceRootUriFor(input.session, op.sourceId, op.snapshotId), backupItemsByOperationId, xmlTargetCache, initialWitnessCheck.verifiedFileWriteHashes);
     } else {
       parallelIndexes.push(i);
     }
   }
   const parallelResults = await mapLimit(parallelIndexes, 16, (i) => {
     const op = trustedOperations[i]!;
-    return resolveOperation(op, trustedPreflight.backupPlan, canonicalRootUri, capturedCanonicalRoot, sourceRootUriFor(input.session, op.sourceId, op.snapshotId), backupItemsByOperationId, xmlTargetCache);
+    return resolveOperation(op, trustedPreflight.backupPlan, canonicalRootUri, capturedCanonicalRoot, sourceRootUriFor(input.session, op.sourceId, op.snapshotId), backupItemsByOperationId, xmlTargetCache, initialWitnessCheck.verifiedFileWriteHashes);
   });
   for (let j = 0; j < parallelIndexes.length; j += 1) { resolvedByIndex[parallelIndexes[j]!] = parallelResults[j]!; }
   for (const resolved of resolvedByIndex) {
@@ -580,7 +580,7 @@ async function resolveOperation(
   canonicalRootPath: string,
   sourceRootUri: string | undefined,
   backupItemsByOperationId: ReadonlyMap<string, BackupPlanItem>,
-  xmlTargetCache: Map<string, CachedXmlTarget>,
+  xmlTargetCache: Map<string, CachedXmlTarget>, verifiedFileWriteHashes?: ReadonlyMap<string, string>,
 ): Promise<{ resolved: ResolvedOperation } | { failure: MergeExecutionOperationResult }> {
   let canonicalTargetPath: string | undefined;
   if (operation.targetUri) {
@@ -607,7 +607,7 @@ async function resolveOperation(
     return resolveFileCopyOperation(operation, backupPlan, rootUri, sourceRootUri, canonicalTargetPath, backupItemsByOperationId);
   }
   if (operation.kind === 'fileWrite') {
-    const resolution = await resolveCapturedFileWriteOperation(operation, backupPlan, rootUri, canonicalTargetPath, backupItemsByOperationId);
+    const resolution = await resolveCapturedFileWriteOperation(operation, backupPlan, rootUri, canonicalTargetPath, backupItemsByOperationId, verifiedFileWriteHashes);
     return 'failure' in resolution
       ? { failure: failure(operation, resolution.failure.code, resolution.failure.message) }
       : { resolved: { type: 'fileWrite', operation, ...resolution.resolved } };

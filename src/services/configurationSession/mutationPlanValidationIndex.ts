@@ -167,24 +167,26 @@ export class MutationPlanValidationIndex {
   }
 }
 
-/** Runs read-only async checks with bounded concurrency and rethrows the lowest-index failure. */
-export async function runBoundedChecks(
-  checks: readonly (() => Promise<void>)[],
+/** Maps items through an async callback with bounded concurrency, preserving order and lowest-index error. */
+export async function mapBounded<T, R>(
+  items: readonly T[],
   concurrency: number,
-): Promise<void> {
-  if (checks.length === 0) {
-    return;
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) {
+    return [];
   }
-  const limit = Math.max(1, Math.min(concurrency, checks.length));
+  const results = new Array<R>(items.length);
+  const limit = Math.max(1, Math.min(concurrency, items.length));
   let nextIndex = 0;
   let firstErrorIndex = Number.POSITIVE_INFINITY;
   let firstError: unknown;
   const worker = async (): Promise<void> => {
-    while (nextIndex < checks.length && nextIndex < firstErrorIndex) {
+    while (nextIndex < items.length && nextIndex < firstErrorIndex) {
       const index = nextIndex;
       nextIndex += 1;
       try {
-        await checks[index]!();
+        results[index] = await fn(items[index]!, index);
       } catch (error) {
         if (index < firstErrorIndex) {
           firstErrorIndex = index;
@@ -197,6 +199,15 @@ export async function runBoundedChecks(
   if (firstErrorIndex < Number.POSITIVE_INFINITY) {
     throw firstError;
   }
+  return results;
+}
+
+/** Runs read-only async checks with bounded concurrency and rethrows the lowest-index failure. */
+export async function runBoundedChecks(
+  checks: readonly (() => Promise<void>)[],
+  concurrency: number,
+): Promise<void> {
+  await mapBounded(checks, concurrency, (check) => check());
 }
 
 export interface PlanValidationCallbacks {
