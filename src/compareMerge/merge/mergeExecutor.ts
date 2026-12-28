@@ -1021,7 +1021,7 @@ async function resolveFolderOperation(
     if (sourceBoundaryFailure) { return { failure: failure(operation, sourceBoundaryFailure.code, sourceBoundaryFailure.message) }; }
     let capturedSource: MergePathSnapshot;
     try {
-      capturedSource = await captureMergePath(sourcePath);
+      capturedSource = await captureMergePath(sourcePath, { concurrency: 8 });
     } catch (error) {
       return { failure: failure(operation, 'MERGE_SOURCE_HASH_MISMATCH', `Failed to capture source folder: ${errorMessage(error)}`) };
     }

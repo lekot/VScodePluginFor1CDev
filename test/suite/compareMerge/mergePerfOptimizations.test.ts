@@ -1857,16 +1857,25 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
         const name = `f-${String(i).padStart(2, '0')}.xml`;
         await fs.writeFile(path.join(dir, i % 3 === 0 ? 'sub' : '', name), `<Item id="${i}"/>`, 'utf8');
       }
-      const retained = await captureMergePath(dir, { retainContent: true });
-      const hashOnly = await captureMergePath(dir, { retainContent: false });
+      const baseline = await captureMergePath(dir);
+      const retained = await captureMergePath(dir, { retainContent: true, concurrency: 8 });
+      const hashOnly = await captureMergePath(dir, { retainContent: false, concurrency: 8 });
+      assert.strictEqual(baseline.state, 'directory');
       assert.strictEqual(retained.state, 'directory');
       assert.strictEqual(hashOnly.state, 'directory');
-      if (retained.state !== 'directory' || hashOnly.state !== 'directory') { return; }
+      if (baseline.state !== 'directory' || retained.state !== 'directory' || hashOnly.state !== 'directory') { return; }
       assert.strictEqual(retained.type, 'directory');
       assert.strictEqual(hashOnly.type, 'directory');
-      if (retained.type !== 'directory' || hashOnly.type !== 'directory') { return; }
+      assert.strictEqual(baseline.type, 'directory');
+      if (retained.type !== 'directory' || hashOnly.type !== 'directory' || baseline.type !== 'directory') { return; }
+      assert.strictEqual(retained.mergeHash, baseline.mergeHash);
+      assert.strictEqual(retained.mutationFingerprint, baseline.mutationFingerprint);
       assert.strictEqual(retained.mergeHash, hashOnly.mergeHash);
       assert.strictEqual(retained.mutationFingerprint, hashOnly.mutationFingerprint);
+      assert.deepStrictEqual(
+        retained.children.map((c) => c.relativePath),
+        baseline.children.map((c) => c.relativePath),
+      );
       assert.deepStrictEqual(
         retained.children.map((c) => c.relativePath),
         hashOnly.children.map((c) => c.relativePath),
@@ -1877,11 +1886,11 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
       await fs.mkdir(outside, { recursive: true });
       await fs.symlink(outside, path.join(dir, 'sub', 'bad-link'), process.platform === 'win32' ? 'junction' : 'dir');
       await assert.rejects(
-        captureMergePath(dir, { retainContent: true }),
+        captureMergePath(dir, { retainContent: true, concurrency: 8 }),
         /symbolic link/i,
       );
       await assert.rejects(
-        captureMergePath(dir, { retainContent: false }),
+        captureMergePath(dir, { retainContent: false, concurrency: 8 }),
         /symbolic link/i,
       );
     } finally {
