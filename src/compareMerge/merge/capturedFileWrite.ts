@@ -16,10 +16,28 @@ import {
   isPathInside,
   isSamePath,
   PathBoundaryError,
+  revalidateTargetUnderCanonicalRoot,
 } from '../../services/configurationSession/pathBoundary';
 import type { MutationStep } from '../../services/configurationSession/mutationPlan';
 import { captureMergePath, mergeSnapshotHash, mutationFingerprint, type MergePathSnapshot } from './mergeSnapshot';
 import { compareMessage, MISSING_TARGET_HASH } from './mergePreview';
+
+export interface MergePathBoundaryContext {
+  readonly canonicalRoot: string;
+  readonly canonicalJournalRoot: string;
+  readonly verifiedNoSymlinkDirs: Set<string>;
+}
+
+export async function createMergePathBoundaryContext(rootPath: string): Promise<MergePathBoundaryContext> {
+  const { canonicalRoot, canonicalJournalRoot } = await assertJournalNamespace(rootPath);
+  return { canonicalRoot, canonicalJournalRoot, verifiedNoSymlinkDirs: new Set<string>() };
+}
+
+export interface MergeBoundaryOptions {
+  readonly targetAlreadyVerified?: boolean;
+  readonly sourceBoundaryContext?: MergePathBoundaryContext;
+  readonly targetBoundaryContext?: MergePathBoundaryContext;
+}
 
 export interface CapturedFileWriteResolution {
   readonly targetPath: string;
@@ -258,7 +276,7 @@ export async function verifyCapturedFileWriteWitnesses(
 ): Promise<MergeFileWitnessCheckResult> {
   const sourceIds = session.getSourceIds();
   const sourceById = new Map(session.getSources().map((item) => [item.sourceId, item]));
-  const rootJournalCache = new Map<string, Promise<{ canonicalRoot: string; canonicalJournalRoot: string }>>();
+  const rootJournalCache = new Map<string, Promise<MergePathBoundaryContext>>();
   const failures: MergeFileWitnessFailure[] = [];
   const targetAssertions = new Map<string, MergeWitnessAssertion>();
   const verifiedFileWriteHashes = new Map<string, string>();
@@ -403,6 +421,7 @@ export async function resolveCapturedFileWriteOperation(
   targetPath: string | undefined,
   backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
   verifiedFileWriteHashes?: ReadonlyMap<string, string>,
+  boundaryOptions?: MergeBoundaryOptions,
 ): Promise<FileWriteResolution<CapturedFileWriteResolution>> {
   const payload = operation.fileWrite;
   if (!payload || !operation.targetUri || !operation.expectedOldHash || !operation.newHash || !targetPath) {
@@ -419,9 +438,11 @@ export async function resolveCapturedFileWriteOperation(
   if (!backupPath) {
     return { failure: { code: 'MERGE_BACKUP_PLAN_INCOMPLETE', message: 'Backup plan is missing for captured file write.' } };
   }
-  const boundaryFailure = await ensureTargetInsideRootAllowMissing(rootUri, targetPath);
-  if (boundaryFailure) {
-    return { failure: boundaryFailure };
+  if (!boundaryOptions?.targetAlreadyVerified) {
+    const boundaryFailure = await ensureTargetInsideRootAllowMissing(rootUri, targetPath, boundaryOptions?.targetBoundaryContext);
+    if (boundaryFailure) {
+      return { failure: boundaryFailure };
+    }
   }
 
   let before: MergePathSnapshot;
@@ -446,6 +467,7 @@ export async function resolveCapturedFileCopyOperation(
   sourceRootUri: string | undefined,
   canonicalTargetPath: string | undefined,
   backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
+  boundaryOptions?: MergeBoundaryOptions,
 ): Promise<FileWriteResolution<CapturedFileCopyResolution>> {
   const payload = operation.fileOperation;
   if (
@@ -464,11 +486,13 @@ export async function resolveCapturedFileCopyOperation(
   if (!targetPath) {
     return { failure: { code: 'MERGE_TARGET_GUARD_MISSING', message: 'Target uri is not a file uri.' } };
   }
-  const boundaryFailure = await ensureTargetInsideRootAllowMissing(rootUri, targetPath);
-  if (boundaryFailure) {
-    return { failure: boundaryFailure };
+  if (!boundaryOptions?.targetAlreadyVerified) {
+    const boundaryFailure = await ensureTargetInsideRootAllowMissing(rootUri, targetPath, boundaryOptions?.targetBoundaryContext);
+    if (boundaryFailure) {
+      return { failure: boundaryFailure };
+    }
   }
-  const sourceBoundaryFailure = await ensureSourceInsideRoot(sourceRootUri, sourcePath, rootUri);
+  const sourceBoundaryFailure = await ensureSourceInsideRoot(sourceRootUri, sourcePath, rootUri, boundaryOptions?.sourceBoundaryContext, boundaryOptions?.targetBoundaryContext);
   if (sourceBoundaryFailure) {
     return { failure: sourceBoundaryFailure };
   }
@@ -514,7 +538,7 @@ export async function resolveCapturedFileCopyOperation(
 
 async function checkWitness(
   sourceById: ReadonlyMap<string, ReturnType<CompareSession['getSources']>[number]>,
-  rootJournalCache: Map<string, Promise<{ canonicalRoot: string; canonicalJournalRoot: string }>>,
+  rootJournalCache: Map<string, Promise<MergePathBoundaryContext>>,
   witness: MergeFileWitness,
 ): Promise<{ targetPath: string; snapshot: MergePathSnapshot } | { failure: FileWriteResolutionFailure }> {
   const source = sourceById.get(witness.sourceId);
@@ -527,22 +551,24 @@ async function checkWitness(
   }
 
   try {
-    let rootInfoPromise = rootJournalCache.get(witness.sourceId);
-    if (!rootInfoPromise) {
-      rootInfoPromise = assertJournalNamespace(rootPath);
-      rootJournalCache.set(witness.sourceId, rootInfoPromise);
+    let ctxPromise = rootJournalCache.get(witness.sourceId);
+    if (!ctxPromise) {
+      ctxPromise = createMergePathBoundaryContext(rootPath);
+      rootJournalCache.set(witness.sourceId, ctxPromise);
     }
-    const { canonicalRoot, canonicalJournalRoot } = await rootInfoPromise;
+    const ctx = await ctxPromise;
     const absoluteWitnessPath = path.resolve(rootPath, ...witness.relativePath.split(/[\\/]/));
-    await assertNoRawSymlinkSegments(absoluteWitnessPath);
-    const { canonicalTarget } = await assertPathWithinRoot(rootPath, absoluteWitnessPath, canonicalRoot);
+    await assertNoRawSymlinkSegments(absoluteWitnessPath, ctx.verifiedNoSymlinkDirs);
+    const { canonicalTarget, targetStat } = await revalidateTargetUnderCanonicalRoot(rootPath, ctx.canonicalRoot, absoluteWitnessPath);
     if (
-      isPathInside(canonicalJournalRoot, canonicalTarget) ||
-      isPathInside(canonicalTarget, canonicalJournalRoot)
+      isPathInside(ctx.canonicalJournalRoot, canonicalTarget) ||
+      isPathInside(canonicalTarget, ctx.canonicalJournalRoot)
     ) {
       return { failure: { code: 'MERGE_WITNESS_JOURNAL_FORBIDDEN', message: 'File-write witness overlaps the mutation journal namespace.' } };
     }
-    await assertNoSymlinkSegments(canonicalRoot, canonicalTarget);
+    if (targetStat?.isSymbolicLink()) {
+      return { failure: { code: 'MERGE_WITNESS_READ_FAILED', message: 'A captured source or target witness could not be safely read.' } };
+    }
     const snapshot = await captureMergePath(canonicalTarget, { retainContent: false });
     const actualHash = snapshot.state === 'missing' ? MISSING_TARGET_HASH : mergeSnapshotHash(snapshot);
     if (actualHash !== witness.expectedHash) {
@@ -639,18 +665,22 @@ export async function ensureSourceInsideRoot(
   sourceRootUri: string | undefined,
   sourcePath: string,
   targetRootUri?: string,
+  sourceBoundaryContext?: MergePathBoundaryContext,
+  targetBoundaryContext?: MergePathBoundaryContext,
 ): Promise<FileWriteResolutionFailure | undefined> {
-  const candidateRootUris = [sourceRootUri, targetRootUri].filter((rootUri): rootUri is string => rootUri !== undefined);
-  if (candidateRootUris.length === 0) {
+  const candidates: Array<{ rootUri: string; context?: MergePathBoundaryContext }> = [];
+  if (sourceRootUri !== undefined) { candidates.push({ rootUri: sourceRootUri, context: sourceBoundaryContext }); }
+  if (targetRootUri !== undefined) { candidates.push({ rootUri: targetRootUri, context: targetBoundaryContext }); }
+  if (candidates.length === 0) {
     return { code: 'MERGE_SOURCE_ROOT_MISSING', message: 'Source root uri is not available for copy operation.' };
   }
   let lastMessage = 'Merge source path is outside all captured roots.';
-  for (const rootUri of candidateRootUris) {
+  for (const { rootUri, context } of candidates) {
     const rootPath = uriToPath(rootUri);
     if (!rootPath) {
       continue;
     }
-    const boundaryFailure = await validatePathBoundary(rootPath, sourcePath, true);
+    const boundaryFailure = await validatePathBoundary(rootPath, sourcePath, true, context);
     if (!boundaryFailure) {
       return undefined;
     }
@@ -662,20 +692,22 @@ export async function ensureSourceInsideRoot(
 export async function ensureTargetInsideRootAllowMissing(
   rootUri: string,
   targetPath: string,
+  context?: MergePathBoundaryContext,
 ): Promise<FileWriteResolutionFailure | undefined> {
   const rootPath = uriToPath(rootUri);
   if (!rootPath) {
     return { code: 'MERGE_TARGET_ROOT_MISSING', message: 'Left configuration root uri is not a file uri.' };
   }
-  return validatePathBoundary(rootPath, targetPath, false);
+  return validatePathBoundary(rootPath, targetPath, false, context);
 }
 
 async function validatePathBoundary(
   rootPath: string,
   targetPath: string,
   allowRootTarget: boolean,
+  context?: MergePathBoundaryContext,
 ): Promise<FileWriteResolutionFailure | undefined> {
-  const resolved = await resolvePathBoundary(rootPath, targetPath, allowRootTarget);
+  const resolved = await resolvePathBoundary(rootPath, targetPath, allowRootTarget, context);
   return 'failure' in resolved ? resolved.failure : undefined;
 }
 
@@ -683,11 +715,37 @@ export async function resolveMergePathBoundary(
   rootPath: string,
   targetPath: string,
   allowRootTarget: boolean,
+  context?: MergePathBoundaryContext,
 ): Promise<
   | { canonicalRoot: string; canonicalTarget: string }
   | { failure: FileWriteResolutionFailure }
 > {
   try {
+    if (context) {
+      await assertNoRawSymlinkSegments(targetPath, context.verifiedNoSymlinkDirs);
+      let validated: { canonicalTarget: string; targetStat?: import('fs').Stats };
+      try {
+        validated = await revalidateTargetUnderCanonicalRoot(rootPath, context.canonicalRoot, targetPath);
+      } catch (err) {
+        if (!(err instanceof PathBoundaryError) || err.code !== 'PATH_OUTSIDE_ROOT') { throw err; }
+        const resolved = await canonicalizePathWithMissingSuffix(targetPath);
+        validated = await revalidateTargetUnderCanonicalRoot(context.canonicalRoot, context.canonicalRoot, resolved);
+      }
+      const { canonicalTarget, targetStat } = validated;
+      if (!allowRootTarget && isSamePath(context.canonicalRoot, canonicalTarget)) {
+        return { failure: { code: 'MERGE_TARGET_ROOT_FORBIDDEN', message: 'Merge target cannot be the configuration root.' } };
+      }
+      if (
+        isPathInside(context.canonicalJournalRoot, canonicalTarget) ||
+        isPathInside(canonicalTarget, context.canonicalJournalRoot)
+      ) {
+        return { failure: { code: 'MERGE_JOURNAL_NAMESPACE_FORBIDDEN', message: 'Merge path overlaps the configuration journal namespace.' } };
+      }
+      if (targetStat?.isSymbolicLink()) {
+        return { failure: { code: 'MERGE_LINK_UNSUPPORTED', message: 'Merge does not accept symbolic link targets or sources.' } };
+      }
+      return { canonicalRoot: context.canonicalRoot, canonicalTarget };
+    }
     const canonicalRoot = await fs.realpath(rootPath);
     await assertNoRawSymlinkSegments(targetPath);
     const candidatePath = await canonicalizePathWithMissingSuffix(targetPath);
@@ -729,27 +787,41 @@ async function resolvePathBoundary(
   rootPath: string,
   targetPath: string,
   allowRootTarget: boolean,
+  context?: MergePathBoundaryContext,
 ): Promise<
   | { canonicalRoot: string; canonicalTarget: string }
   | { failure: FileWriteResolutionFailure }
 > {
-  return resolveMergePathBoundary(rootPath, targetPath, allowRootTarget);
+  return resolveMergePathBoundary(rootPath, targetPath, allowRootTarget, context);
 }
 
-export async function assertNoRawSymlinkSegments(targetPath: string): Promise<void> {
+export async function assertNoRawSymlinkSegments(
+  targetPath: string,
+  verifiedDirs?: Set<string>,
+): Promise<void> {
   const absolutePath = path.resolve(targetPath);
   const parsed = path.parse(absolutePath);
   const segments = path.relative(parsed.root, absolutePath).split(path.sep).filter(Boolean);
   let cursor = parsed.root;
   for (let index = 0; index < segments.length; index += 1) {
     cursor = path.join(cursor, segments[index]!);
+    const isParentSegment = index < segments.length - 1;
+    const cacheKey = isParentSegment
+      ? (process.platform === 'win32' ? cursor.toLowerCase() : cursor)
+      : undefined;
+    if (cacheKey && verifiedDirs?.has(cacheKey)) {
+      continue;
+    }
     try {
       const stat = await fs.lstat(cursor);
       if (stat.isSymbolicLink()) {
         throw new Error(`Merge path contains a symbolic link: ${cursor}`);
       }
-      if (index < segments.length - 1 && !stat.isDirectory()) {
+      if (isParentSegment && !stat.isDirectory()) {
         throw new Error(`Merge path contains a non-directory parent: ${cursor}`);
+      }
+      if (cacheKey && stat.isDirectory()) {
+        verifiedDirs?.add(cacheKey);
       }
     } catch (error) {
       if (isNotFoundError(error)) {

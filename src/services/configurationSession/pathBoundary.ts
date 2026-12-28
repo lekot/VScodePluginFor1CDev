@@ -197,6 +197,69 @@ async function canonicalizeTargetFrom(
   }
 }
 
+/**
+ * Single-pass target validation under an already-canonicalized root using `lstat`
+ * per existing segment. Only falls back to `realpath` if the leaf itself is a symlink.
+ */
+export async function revalidateTargetUnderCanonicalRoot(
+  rootPath: string,
+  canonicalRoot: string,
+  targetPath: string,
+): Promise<{ canonicalTarget: string; targetStat?: fs.Stats }> {
+  const absoluteRoot = path.resolve(rootPath);
+  const absoluteTarget = path.resolve(targetPath);
+  assertLexicallyInside(absoluteRoot, absoluteTarget);
+  const relativeTarget = path.relative(absoluteRoot, absoluteTarget);
+  if (relativeTarget === '') {
+    try {
+      const stat = await fs.promises.lstat(canonicalRoot);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        throw new PathBoundaryError('PATH_OUTSIDE_ROOT', `Корень конфигурации недопустим: ${canonicalRoot}`, targetPath);
+      }
+      return { canonicalTarget: canonicalRoot, targetStat: stat };
+    } catch (error) {
+      if (error instanceof PathBoundaryError) { throw error; }
+      throw new PathBoundaryError('PATH_UNAVAILABLE', `Не удалось проверить корень: ${errorMessage(error)}`, targetPath);
+    }
+  }
+  const candidateTarget = path.join(canonicalRoot, relativeTarget);
+  if (!isPathInside(canonicalRoot, candidateTarget)) {
+    throw new PathBoundaryError('PATH_OUTSIDE_ROOT', `Путь выходит за границы конфигурации: ${targetPath}`, targetPath);
+  }
+  const relativeParent = path.relative(canonicalRoot, path.dirname(candidateTarget));
+  let cursor = canonicalRoot;
+  const segments = relativeParent === '' ? [] : relativeParent.split(path.sep);
+  for (const segment of segments) {
+    cursor = path.join(cursor, segment);
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.lstat(cursor);
+    } catch (error) {
+      if (isMissingError(error)) {
+        return { canonicalTarget: candidateTarget };
+      }
+      throw new PathBoundaryError('PATH_UNAVAILABLE', `Unable to verify target parent ${cursor}: ${errorMessage(error)}`, candidateTarget);
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new PathBoundaryError('PATH_OUTSIDE_ROOT', `Target path contains a non-directory or symbolic-link segment: ${cursor}`, candidateTarget);
+    }
+  }
+  try {
+    const targetStat = await fs.promises.lstat(candidateTarget);
+    if (targetStat.isSymbolicLink()) {
+      const resolved = await assertPathWithinRoot(rootPath, targetPath, canonicalRoot);
+      return { canonicalTarget: resolved.canonicalTarget, targetStat };
+    }
+    return { canonicalTarget: candidateTarget, targetStat };
+  } catch (error) {
+    if (error instanceof PathBoundaryError) { throw error; }
+    if (isMissingError(error)) {
+      return { canonicalTarget: candidateTarget };
+    }
+    throw new PathBoundaryError('PATH_UNAVAILABLE', `Unable to verify target ${candidateTarget}: ${errorMessage(error)}`, candidateTarget);
+  }
+}
+
 export function assertLexicallyInside(rootPath: string, targetPath: string): void {
   if (!isPathInside(rootPath, targetPath)) {
     throw new PathBoundaryError(

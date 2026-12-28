@@ -7,6 +7,7 @@ import {
   calculateDirectoryFingerprintFromEntries,
   type DirectoryFingerprintEntry,
 } from '../../services/configurationSession/mutationPlan';
+import { mapBounded } from '../../services/configurationSession/mutationPlanValidationIndex';
 import { throwIfCompareCancelled, type CompareCancellationToken } from '../compareCancellation';
 import { probeXmlRootExpandedName } from '../xml/xmlRootProbe';
 
@@ -47,6 +48,7 @@ export async function captureMergePath(
     readonly retainContent?: boolean;
     readonly probeXmlRootNames?: boolean;
     readonly cancellation?: CompareCancellationToken;
+    readonly concurrency?: number;
   } = {},
 ): Promise<MergePathSnapshot> {
   let stat: Awaited<ReturnType<typeof fs.lstat>>;
@@ -75,7 +77,7 @@ export async function captureMergePath(
     throw new Error(`Merge snapshot refuses special filesystem entries: ${filePath}`);
   }
 
-  return captureDirectory(filePath, '', options.retainContent !== false, options.probeXmlRootNames === true, options.cancellation);
+  return captureDirectory(filePath, '', options.retainContent !== false, options.probeXmlRootNames === true, options.cancellation, options.concurrency);
 }
 
 /** Hash format matches the established compare/merge folder-preview algorithm. */
@@ -112,6 +114,7 @@ async function captureDirectory(
   retainContent: boolean,
   probeXmlRootNames: boolean,
   cancellation?: CompareCancellationToken,
+  concurrency?: number,
 ): Promise<MergeSnapshotDirectory> {
   throwIfCompareCancelled(cancellation);
   let entries: Dirent[];
@@ -124,8 +127,8 @@ async function captureDirectory(
   throwIfCompareCancelled(cancellation);
   const sortedEntries = entries.sort((left, right) => left.name.localeCompare(right.name));
   const captured = retainContent
-    ? await captureRetainedDirectoryEntries(directoryPath, relativePath, sortedEntries, probeXmlRootNames, cancellation)
-    : await captureHashOnlyDirectoryEntries(directoryPath, relativePath, sortedEntries, probeXmlRootNames, cancellation);
+    ? await captureRetainedDirectoryEntries(directoryPath, relativePath, sortedEntries, probeXmlRootNames, cancellation, concurrency)
+    : await captureHashOnlyDirectoryEntries(directoryPath, relativePath, sortedEntries, probeXmlRootNames, cancellation, concurrency);
 
   const mergeParts = captured.map((entry) => entry.type === 'file'
     ? `file:${basename(entry.relativePath)}:${entry.hash}`
@@ -149,7 +152,26 @@ async function captureRetainedDirectoryEntries(
   entries: readonly Dirent[],
   probeXmlRootNames: boolean,
   cancellation?: CompareCancellationToken,
+  concurrency?: number,
 ): Promise<MergeSnapshotEntry[]> {
+  if (cancellation === undefined && concurrency !== undefined && concurrency > 1 && entries.length > 1) {
+    for (const entry of entries) {
+      const entryPath = path.join(directoryPath, entry.name);
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Merge snapshot refuses symbolic links: ${entryPath}`);
+      }
+      if (!entry.isDirectory() && !entry.isFile()) {
+        throw new Error(`Merge snapshot refuses special filesystem entries: ${entryPath}`);
+      }
+    }
+    return mapBounded<Dirent, MergeSnapshotEntry>(entries, concurrency, (entry): Promise<MergeSnapshotEntry> => {
+      const entryPath = path.join(directoryPath, entry.name);
+      const childRelativePath = relativePath ? path.join(relativePath, entry.name) : entry.name;
+      return entry.isDirectory()
+        ? captureDirectory(entryPath, childRelativePath, true, probeXmlRootNames, undefined, concurrency)
+        : captureRetainedFile(entryPath, childRelativePath, probeXmlRootNames, undefined);
+    });
+  }
   const captured: MergeSnapshotEntry[] = [];
   for (const entry of entries) {
     throwIfCompareCancelled(cancellation);
@@ -159,7 +181,7 @@ async function captureRetainedDirectoryEntries(
       throw new Error(`Merge snapshot refuses symbolic links: ${entryPath}`);
     }
     if (entry.isDirectory()) {
-      captured.push(await captureDirectory(entryPath, childRelativePath, true, probeXmlRootNames, cancellation));
+      captured.push(await captureDirectory(entryPath, childRelativePath, true, probeXmlRootNames, cancellation, concurrency));
       throwIfCompareCancelled(cancellation);
       continue;
     }
@@ -178,8 +200,10 @@ async function captureHashOnlyDirectoryEntries(
   entries: readonly Dirent[],
   probeXmlRootNames: boolean,
   cancellation?: CompareCancellationToken,
+  concurrency?: number,
 ): Promise<MergeSnapshotEntry[]> {
   const captured: MergeSnapshotEntry[] = [];
+  const batchSize = cancellation === undefined && concurrency !== undefined && concurrency > 2 ? concurrency : 2;
   let index = 0;
   while (index < entries.length) {
     throwIfCompareCancelled(cancellation);
@@ -190,13 +214,13 @@ async function captureHashOnlyDirectoryEntries(
       throw new Error(`Merge snapshot refuses symbolic links: ${entryPath}`);
     }
     if (entry.isDirectory()) {
-      captured.push(await captureDirectory(entryPath, childRelativePath, false, probeXmlRootNames, cancellation));
+      captured.push(await captureDirectory(entryPath, childRelativePath, false, probeXmlRootNames, cancellation, concurrency));
       throwIfCompareCancelled(cancellation);
       index += 1;
       continue;
     }
     if (entry.isFile()) {
-      const batch = collectAdjacentFileBatch(directoryPath, relativePath, entries, index);
+      const batch = collectAdjacentFileBatch(directoryPath, relativePath, entries, index, batchSize);
       captured.push(...await captureHashOnlyBatch(batch.files, probeXmlRootNames, cancellation));
       index = batch.nextIndex;
       continue;
@@ -211,10 +235,11 @@ function collectAdjacentFileBatch(
   relativePath: string,
   entries: readonly Dirent[],
   startIndex: number,
+  maxBatchSize: number,
 ): { readonly files: SnapshotFilePath[]; readonly nextIndex: number } {
   const files: SnapshotFilePath[] = [];
   let index = startIndex;
-  while (index < entries.length && files.length < 2 && entries[index]!.isFile()) {
+  while (index < entries.length && files.length < maxBatchSize && entries[index]!.isFile()) {
     const entry = entries[index]!;
     files.push({
       filePath: path.join(directoryPath, entry.name),

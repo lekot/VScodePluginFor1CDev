@@ -42,12 +42,15 @@ import {
 } from './mergeMutationPlan';
 import { captureMergePath, mergeSnapshotHash, type MergePathSnapshot, type MergeSnapshotDirectory } from './mergeSnapshot';
 import {
+  createMergePathBoundaryContext,
   ensureSourceInsideRoot,
   ensureTargetInsideRootAllowMissing,
   resolveCapturedFileCopyOperation,
   resolveCapturedFileWriteOperation,
   resolveMergePathBoundary,
   verifyCapturedFileWriteWitnesses,
+  type MergeBoundaryOptions,
+  type MergePathBoundaryContext,
 } from './capturedFileWrite';
 import { applySelectedXmlPatches } from './semanticXmlMerge';
 import {
@@ -286,19 +289,26 @@ export async function executeBslMergePreview(
 
   const backupItemsByOperationId = new Map(trustedPreflight.backupPlan.items.map((item) => [item.operationId, item]));
   const xmlTargetCache = new Map<string, CachedXmlTarget>();
+  const targetBoundaryContext = await createMergePathBoundaryContext(capturedCanonicalRoot);
+  const sourceBoundaryContexts = new Map<string, Promise<MergePathBoundaryContext>>();
+  const getSourceBoundary = (sourceRootUri?: string): Promise<MergePathBoundaryContext> | undefined => {
+    const srcRoot = sourceRootUri ? uriToPath(sourceRootUri) : undefined;
+    return srcRoot ? (sourceBoundaryContexts.get(srcRoot) ?? sourceBoundaryContexts.set(srcRoot, createMergePathBoundaryContext(srcRoot)).get(srcRoot)) : undefined;
+  };
   const resolvedByIndex = new Array<{ resolved: ResolvedOperation } | { failure: MergeExecutionOperationResult }>(trustedOperations.length);
   const parallelIndexes: number[] = [];
   for (let i = 0; i < trustedOperations.length; i += 1) {
     const op = trustedOperations[i]!;
     if (op.kind === 'xmlNodeReplace' || op.kind === 'xmlNodeInsert' || op.kind === 'xmlNodeDelete' || op.kind === 'xmlNodeMove') {
-      resolvedByIndex[i] = await resolveOperation(op, trustedPreflight.backupPlan, canonicalRootUri, capturedCanonicalRoot, sourceRootUriFor(input.session, op.sourceId, op.snapshotId), backupItemsByOperationId, xmlTargetCache, initialWitnessCheck.verifiedFileWriteHashes);
+      resolvedByIndex[i] = await resolveOperation(op, trustedPreflight.backupPlan, canonicalRootUri, capturedCanonicalRoot, sourceRootUriFor(input.session, op.sourceId, op.snapshotId), backupItemsByOperationId, xmlTargetCache, initialWitnessCheck.verifiedFileWriteHashes, targetBoundaryContext);
     } else {
       parallelIndexes.push(i);
     }
   }
-  const parallelResults = await mapLimit(parallelIndexes, 16, (i) => {
+  const parallelResults = await mapLimit(parallelIndexes, 16, async (i) => {
     const op = trustedOperations[i]!;
-    return resolveOperation(op, trustedPreflight.backupPlan, canonicalRootUri, capturedCanonicalRoot, sourceRootUriFor(input.session, op.sourceId, op.snapshotId), backupItemsByOperationId, xmlTargetCache, initialWitnessCheck.verifiedFileWriteHashes);
+    const sUri = sourceRootUriFor(input.session, op.sourceId, op.snapshotId);
+    return resolveOperation(op, trustedPreflight.backupPlan, canonicalRootUri, capturedCanonicalRoot, sUri, backupItemsByOperationId, xmlTargetCache, initialWitnessCheck.verifiedFileWriteHashes, targetBoundaryContext, await getSourceBoundary(sUri));
   });
   for (let j = 0; j < parallelIndexes.length; j += 1) { resolvedByIndex[parallelIndexes[j]!] = parallelResults[j]!; }
   for (const resolved of resolvedByIndex) {
@@ -581,6 +591,7 @@ async function resolveOperation(
   sourceRootUri: string | undefined,
   backupItemsByOperationId: ReadonlyMap<string, BackupPlanItem>,
   xmlTargetCache: Map<string, CachedXmlTarget>, verifiedFileWriteHashes?: ReadonlyMap<string, string>,
+  targetBoundaryContext?: MergePathBoundaryContext, sourceBoundaryContext?: MergePathBoundaryContext,
 ): Promise<{ resolved: ResolvedOperation } | { failure: MergeExecutionOperationResult }> {
   let canonicalTargetPath: string | undefined;
   if (operation.targetUri) {
@@ -588,12 +599,13 @@ async function resolveOperation(
     if (!targetPath) {
       return { failure: failure(operation, 'MERGE_TARGET_GUARD_MISSING', 'Target uri is not a local file uri.') };
     }
-    const targetBoundary = await resolveMergePathBoundary(canonicalRootPath, targetPath, false);
+    const targetBoundary = await resolveMergePathBoundary(canonicalRootPath, targetPath, false, targetBoundaryContext);
     if ('failure' in targetBoundary) {
       return { failure: failure(operation, targetBoundary.failure.code, targetBoundary.failure.message) };
     }
     canonicalTargetPath = targetBoundary.canonicalTarget;
   }
+  const boundaryOptions: MergeBoundaryOptions | undefined = canonicalTargetPath ? { targetAlreadyVerified: true, sourceBoundaryContext, targetBoundaryContext } : undefined;
   if (operation.kind === 'bslLogicalRoutineMerge') {
     return resolveLogicalOperation(operation, backupPlan, rootUri, canonicalTargetPath, backupItemsByOperationId);
   }
@@ -604,19 +616,19 @@ async function resolveOperation(
     return resolveXmlOperation(operation, backupPlan, rootUri, canonicalTargetPath, backupItemsByOperationId, xmlTargetCache);
   }
   if (operation.kind === 'fileCopy') {
-    return resolveFileCopyOperation(operation, backupPlan, rootUri, sourceRootUri, canonicalTargetPath, backupItemsByOperationId);
+    return resolveFileCopyOperation(operation, backupPlan, rootUri, sourceRootUri, canonicalTargetPath, backupItemsByOperationId, boundaryOptions);
   }
   if (operation.kind === 'fileWrite') {
-    const resolution = await resolveCapturedFileWriteOperation(operation, backupPlan, rootUri, canonicalTargetPath, backupItemsByOperationId, verifiedFileWriteHashes);
+    const resolution = await resolveCapturedFileWriteOperation(operation, backupPlan, rootUri, canonicalTargetPath, backupItemsByOperationId, verifiedFileWriteHashes, boundaryOptions);
     return 'failure' in resolution
       ? { failure: failure(operation, resolution.failure.code, resolution.failure.message) }
       : { resolved: { type: 'fileWrite', operation, ...resolution.resolved } };
   }
   if (operation.kind === 'fileDelete') {
-    return resolveFileDeleteOperation(operation, backupPlan, rootUri, canonicalTargetPath, backupItemsByOperationId);
+    return resolveFileDeleteOperation(operation, backupPlan, rootUri, canonicalTargetPath, backupItemsByOperationId, boundaryOptions);
   }
   if (operation.kind === 'folderCopy' || operation.kind === 'folderDelete') {
-    return resolveFolderOperation(operation, backupPlan, rootUri, sourceRootUri, canonicalTargetPath, backupItemsByOperationId);
+    return resolveFolderOperation(operation, backupPlan, rootUri, sourceRootUri, canonicalTargetPath, backupItemsByOperationId, boundaryOptions);
   }
 
   return {
@@ -904,23 +916,16 @@ async function resolveBslRoutineOperation(
 }
 
 async function resolveFileCopyOperation(
-  operation: MergeOperation,
-  backupPlan: BackupPlan,
-  rootUri: string,
-  sourceRootUri: string | undefined,
-  canonicalTargetPath?: string,
-  backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
+  operation: MergeOperation, backupPlan: BackupPlan, rootUri: string, sourceRootUri: string | undefined,
+  canonicalTargetPath?: string, backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>, boundaryOptions?: MergeBoundaryOptions,
 ): Promise<{ resolved: ResolvedFileCopyOperation } | { failure: MergeExecutionOperationResult }> {
-  const resolution = await resolveCapturedFileCopyOperation(operation, backupPlan, rootUri, sourceRootUri, canonicalTargetPath, backupItemsByOperationId);
+  const resolution = await resolveCapturedFileCopyOperation(operation, backupPlan, rootUri, sourceRootUri, canonicalTargetPath, backupItemsByOperationId, boundaryOptions);
   return 'failure' in resolution ? { failure: failure(operation, resolution.failure.code, resolution.failure.message) } : { resolved: { type: 'fileCopy', operation, ...resolution.resolved } };
 }
 
 async function resolveFileDeleteOperation(
-  operation: MergeOperation,
-  backupPlan: BackupPlan,
-  rootUri: string,
-  canonicalTargetPath?: string,
-  backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
+  operation: MergeOperation, backupPlan: BackupPlan, rootUri: string,
+  canonicalTargetPath?: string, backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>, boundaryOptions?: MergeBoundaryOptions,
 ): Promise<{ resolved: ResolvedFileDeleteOperation } | { failure: MergeExecutionOperationResult }> {
   if (!operation.targetUri || !operation.expectedOldHash) {
     return {
@@ -936,9 +941,9 @@ async function resolveFileDeleteOperation(
     };
   }
 
-  const boundaryFailure = await ensureTargetInsideRootAllowMissing(rootUri, targetPath);
-  if (boundaryFailure) {
-    return { failure: failure(operation, boundaryFailure.code, boundaryFailure.message) };
+  if (!boundaryOptions?.targetAlreadyVerified) {
+    const boundaryFailure = await ensureTargetInsideRootAllowMissing(rootUri, targetPath, boundaryOptions?.targetBoundaryContext);
+    if (boundaryFailure) { return { failure: failure(operation, boundaryFailure.code, boundaryFailure.message) }; }
   }
 
   let before: MergePathSnapshot;
@@ -969,12 +974,8 @@ async function resolveFileDeleteOperation(
 }
 
 async function resolveFolderOperation(
-  operation: MergeOperation,
-  backupPlan: BackupPlan,
-  rootUri: string,
-  sourceRootUri: string | undefined,
-  canonicalTargetPath?: string,
-  backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>,
+  operation: MergeOperation, backupPlan: BackupPlan, rootUri: string, sourceRootUri: string | undefined,
+  canonicalTargetPath?: string, backupItemsByOperationId?: ReadonlyMap<string, BackupPlanItem>, boundaryOptions?: MergeBoundaryOptions,
 ): Promise<{ resolved: ResolvedFolderOperation } | { failure: MergeExecutionOperationResult }> {
   const payload = operation.fileOperation;
   if (!payload || !operation.targetUri || !operation.expectedOldHash) {
@@ -992,9 +993,9 @@ async function resolveFolderOperation(
     };
   }
 
-  const boundaryFailure = await ensureTargetInsideRootAllowMissing(rootUri, targetPath);
-  if (boundaryFailure) {
-    return { failure: failure(operation, boundaryFailure.code, boundaryFailure.message) };
+  if (!boundaryOptions?.targetAlreadyVerified) {
+    const boundaryFailure = await ensureTargetInsideRootAllowMissing(rootUri, targetPath, boundaryOptions?.targetBoundaryContext);
+    if (boundaryFailure) { return { failure: failure(operation, boundaryFailure.code, boundaryFailure.message) }; }
   }
 
   let before: MergePathSnapshot;
@@ -1016,13 +1017,11 @@ async function resolveFolderOperation(
         failure: failure(operation, 'MERGE_FILE_OPERATION_SOURCE_MISSING', 'Folder copy source is missing.'),
       };
     }
-    const sourceBoundaryFailure = await ensureSourceInsideRoot(sourceRootUri, sourcePath, rootUri);
-    if (sourceBoundaryFailure) {
-      return { failure: failure(operation, sourceBoundaryFailure.code, sourceBoundaryFailure.message) };
-    }
+    const sourceBoundaryFailure = await ensureSourceInsideRoot(sourceRootUri, sourcePath, rootUri, boundaryOptions?.sourceBoundaryContext, boundaryOptions?.targetBoundaryContext);
+    if (sourceBoundaryFailure) { return { failure: failure(operation, sourceBoundaryFailure.code, sourceBoundaryFailure.message) }; }
     let capturedSource: MergePathSnapshot;
     try {
-      capturedSource = await captureMergePath(sourcePath);
+      capturedSource = await captureMergePath(sourcePath, { concurrency: 8 });
     } catch (error) {
       return { failure: failure(operation, 'MERGE_SOURCE_HASH_MISMATCH', `Failed to capture source folder: ${errorMessage(error)}`) };
     }
