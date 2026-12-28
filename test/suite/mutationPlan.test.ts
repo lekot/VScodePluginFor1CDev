@@ -21,7 +21,9 @@ import {
   canonicalizePathWithMissingSuffix,
   isSamePath,
   PathBoundaryError,
+  revalidateTargetUnderCanonicalRoot,
 } from '../../src/services/configurationSession/pathBoundary';
+import { validatePlanTargetPaths } from '../../src/services/configurationSession/mutationPlanJournal';
 
 function collectChildOutput(child: ChildProcess): Promise<{ code: number | null; stdout: string; stderr: string }> {
   let stdout = '';
@@ -5434,5 +5436,78 @@ suite('MutationPlanExecutor', () => {
     } finally {
       await fs.promises.rm(outsideRoot, { recursive: true, force: true });
     }
+  });
+
+  test('revalidateTargetUnderCanonicalRoot and validatePlanTargetPaths cover root, non-directory parent, missing ancestor, symlink leaf, and error branches', async () => {
+    const canonicalRoot = await fs.promises.realpath(tempDir);
+
+    // 1. targetPath === rootPath returns canonicalRoot and stat
+    const rootRes = await revalidateTargetUnderCanonicalRoot(tempDir, canonicalRoot, tempDir);
+    assert.strictEqual(rootRes.canonicalTarget, canonicalRoot);
+    assert.ok(rootRes.targetStat?.isDirectory());
+
+    // 2. Non-directory canonicalRoot fails with PATH_OUTSIDE_ROOT; missing canonicalRoot fails with PATH_UNAVAILABLE
+    const regularRoot = path.join(tempDir, 'not-a-dir.txt');
+    await fs.promises.writeFile(regularRoot, 'x', 'utf8');
+    const canonicalRegularRoot = await fs.promises.realpath(regularRoot);
+    await assert.rejects(
+      revalidateTargetUnderCanonicalRoot(regularRoot, canonicalRegularRoot, regularRoot),
+      (err: unknown) => err instanceof PathBoundaryError && err.code === 'PATH_OUTSIDE_ROOT',
+    );
+    await assert.rejects(
+      revalidateTargetUnderCanonicalRoot(path.join(tempDir, 'missing-root'), path.join(canonicalRoot, 'missing-root'), path.join(tempDir, 'missing-root')),
+      (err: unknown) => err instanceof PathBoundaryError && err.code === 'PATH_UNAVAILABLE',
+    );
+
+    // 3. Non-directory parent segment fails with PATH_OUTSIDE_ROOT
+    await assert.rejects(
+      revalidateTargetUnderCanonicalRoot(tempDir, canonicalRoot, path.join(regularRoot, 'child.xml')),
+      (err: unknown) => err instanceof PathBoundaryError && err.code === 'PATH_OUTSIDE_ROOT',
+    );
+
+    // 4. Missing intermediate parent stops cleanly on ENOENT without stat
+    const missingNested = path.join(tempDir, 'NoSuchDir', 'Deep', 'file.xml');
+    const missingRes = await revalidateTargetUnderCanonicalRoot(tempDir, canonicalRoot, missingNested);
+    assert.strictEqual(missingRes.targetStat, undefined);
+    assert.ok(missingRes.canonicalTarget.endsWith(path.join('NoSuchDir', 'Deep', 'file.xml')));
+
+    // 5. Symlink leaf inside root returns symlink stat; symlink leaf escaping root throws PATH_OUTSIDE_ROOT
+    const realInsideDir = path.join(tempDir, 'RealInside');
+    await fs.promises.mkdir(realInsideDir, { recursive: true });
+    const insideLink = path.join(tempDir, 'InsideLink');
+    await createDirectorySymlink(realInsideDir, insideLink);
+    const insideLinkRes = await revalidateTargetUnderCanonicalRoot(tempDir, canonicalRoot, insideLink);
+    assert.strictEqual(insideLinkRes.targetStat?.isSymbolicLink(), true);
+
+    const outsideRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cdt-rev-leaf-out-'));
+    try {
+      const outsideLink = path.join(tempDir, 'OutsideLeafLink');
+      await createDirectorySymlink(outsideRoot, outsideLink);
+      await assert.rejects(
+        revalidateTargetUnderCanonicalRoot(tempDir, canonicalRoot, outsideLink),
+        (err: unknown) => err instanceof PathBoundaryError && err.code === 'PATH_OUTSIDE_ROOT',
+      );
+    } finally {
+      await fs.promises.rm(outsideRoot, { recursive: true, force: true });
+    }
+
+    // 6. validatePlanTargetPaths error branches: empty kind, empty steps, unavailable root, journal target
+    const journalRoot = path.join(tempDir, '.cdt-journal');
+    await assert.rejects(
+      validatePlanTargetPaths(tempDir, journalRoot, { kind: '  ', steps: [{ type: 'ensureDirectory', targetPath: realInsideDir }], result: null }),
+      (err: unknown) => err instanceof MutationPlanError && err.code === 'PLAN_CONFLICT',
+    );
+    await assert.rejects(
+      validatePlanTargetPaths(tempDir, journalRoot, { kind: 'test.empty', steps: [], result: null }),
+      (err: unknown) => err instanceof MutationPlanError && err.code === 'PLAN_CONFLICT',
+    );
+    await assert.rejects(
+      validatePlanTargetPaths(path.join(tempDir, 'nonexistent-root-xyz'), journalRoot, { kind: 'test.badRoot', steps: [{ type: 'ensureDirectory', targetPath: realInsideDir }], result: null }),
+      (err: unknown) => err instanceof PathBoundaryError && err.code === 'PATH_UNAVAILABLE',
+    );
+    await assert.rejects(
+      validatePlanTargetPaths(tempDir, journalRoot, { kind: 'test.journalTarget', steps: [{ type: 'ensureDirectory', targetPath: path.join(journalRoot, 'sub') }], result: null }),
+      (err: unknown) => err instanceof MutationPlanError && err.code === 'PLAN_CONFLICT',
+    );
   });
 });

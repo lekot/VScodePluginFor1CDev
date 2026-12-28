@@ -153,9 +153,12 @@ export async function validatePlanTargetPaths(
   } catch (error) {
     throw new PathBoundaryError('PATH_UNAVAILABLE', `Не удалось канонизировать корень конфигурации: ${error instanceof Error ? error.message : String(error)}`, rootPath);
   }
+  const canonicalJournalRoot = isPathInside(rootPath, journalRoot)
+    ? path.join(canonicalRoot, path.relative(path.resolve(rootPath), path.resolve(journalRoot)))
+    : journalRoot;
   await runBoundedChecks(collectUniqueStepPaths(plan.steps).map((targetPath) => async () => {
     const { canonicalTarget } = await revalidateTargetUnderCanonicalRoot(rootPath, canonicalRoot, targetPath);
-    if (isPathInside(journalRoot, canonicalTarget)) {
+    if (isPathInside(canonicalJournalRoot, canonicalTarget)) {
       throw new MutationPlanError('PLAN_CONFLICT', 'Mutation plan cannot modify its own journal.');
     }
   }), 16);

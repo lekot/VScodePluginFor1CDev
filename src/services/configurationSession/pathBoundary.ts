@@ -252,6 +252,7 @@ export async function revalidateTargetUnderCanonicalRoot(
     }
     return { canonicalTarget: candidateTarget, targetStat };
   } catch (error) {
+    if (error instanceof PathBoundaryError) { throw error; }
     if (isMissingError(error)) {
       return { canonicalTarget: candidateTarget };
     }

@@ -26,8 +26,11 @@ import type { XmlPatchPayload } from '../../../src/compareMerge/xml/xmlPatch';
 import { hashXmlText } from '../../../src/compareMerge/xml/xmlPatch';
 import { hashText } from '../../../src/compareMerge/bsl/bslRoutineLogicalScanner';
 import {
+  assertNoRawSymlinkSegments,
   capturedFileWriteHash,
   createMergePathBoundaryContext,
+  ensureSourceInsideRoot,
+  ensureTargetInsideRootAllowMissing,
   resolveCapturedFileWriteOperation,
   resolveMergePathBoundary,
   validateCapturedFileWriteContract,
@@ -1843,6 +1846,35 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
       await fs.symlink(outsideDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
       const symRes = await resolveMergePathBoundary(root, path.join(linkDir, 'x.xml'), false, ctx);
       assert.ok('failure' in symRes);
+
+      // Root target forbidden vs allowed (root overlaps .cdt-journal when allowRootTarget is true)
+      const rootForbidden = await resolveMergePathBoundary(root, root, false, ctx);
+      assert.ok('failure' in rootForbidden && rootForbidden.failure.code === 'MERGE_TARGET_ROOT_FORBIDDEN');
+      const rootAllowed = await resolveMergePathBoundary(root, root, true, ctx);
+      assert.ok('failure' in rootAllowed && rootAllowed.failure.code === 'MERGE_JOURNAL_NAMESPACE_FORBIDDEN');
+
+      // Windows-alias fallback / non-directory parent / missing leaf in assertNoRawSymlinkSegments
+      const fileAsParent = path.join(root, 'Catalogs', 'file.xml');
+      await fs.writeFile(fileAsParent, '<F/>', 'utf8');
+      await assert.rejects(
+        assertNoRawSymlinkSegments(path.join(fileAsParent, 'child.xml'), ctx.verifiedNoSymlinkDirs),
+        /non-directory parent/i,
+      );
+      await assertNoRawSymlinkSegments(path.join(nested, 'missing-dir', 'missing.xml'), ctx.verifiedNoSymlinkDirs);
+
+      // ensureTargetInsideRootAllowMissing & ensureSourceInsideRoot with explicit context
+      assert.strictEqual(
+        await ensureTargetInsideRootAllowMissing(pathToFileURL(root).toString(), path.join(nested, 'ok.xml'), ctx),
+        undefined,
+      );
+      assert.strictEqual(
+        await ensureSourceInsideRoot(pathToFileURL(root).toString(), path.join(nested, 'ok.xml'), undefined, ctx),
+        undefined,
+      );
+      const srcOutside = await ensureSourceInsideRoot(pathToFileURL(root).toString(), path.join(outsideDir, 'no.xml'), undefined, ctx);
+      assert.ok(srcOutside?.code === 'MERGE_SOURCE_OUTSIDE_ROOT');
+      const srcMissing = await ensureSourceInsideRoot(undefined, path.join(nested, 'ok.xml'), undefined);
+      assert.ok(srcMissing?.code === 'MERGE_SOURCE_ROOT_MISSING');
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
@@ -1891,6 +1923,12 @@ suite('Merge preview and execute perf optimizations (#426)', () => {
       );
       await assert.rejects(
         captureMergePath(dir, { retainContent: false, concurrency: 8 }),
+        /symbolic link/i,
+      );
+      // Root-level symlink hits top-level pre-scan in captureRetainedDirectoryEntries with concurrency: 8
+      await fs.symlink(outside, path.join(dir, 'root-bad-link'), process.platform === 'win32' ? 'junction' : 'dir');
+      await assert.rejects(
+        captureMergePath(dir, { retainContent: true, concurrency: 8 }),
         /symbolic link/i,
       );
     } finally {
