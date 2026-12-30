@@ -85,8 +85,8 @@ suite('registerAgentCommands — debug commands registration', () => {
         // + listConfigurations + (8 forms commands + 1 formsOutputChannel) + 4 skd commands + 7 xdto commands + 6 support commands + 2 external processor commands
         // + 9 CFE project commands + roles.setRights + 3 static form commands + syntaxHelp
         // + taskManager disposal + 3 task commands + 8 repository commands + listChildren + resolveSourceAddress
-        // + 6 compare commands + compare registry disposal
-        assert.strictEqual(after - before, 109, `Ожидалось 109 подписок, получено ${after - before}`);
+        // + 6 compare commands + compare registry disposal + 1 distribution command
+        assert.strictEqual(after - before, 110, `Ожидалось 110 подписок, получено ${after - before}`);
     });
 
     test('debug-команды не регистрируются в package.json contributes (только programmatic)', () => {

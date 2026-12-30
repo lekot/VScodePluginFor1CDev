@@ -1,6 +1,9 @@
 import * as assert from 'assert';
 import {
+  buildConfiguratorCreateDistributionFilesArgs,
+  buildConfiguratorCreateInfobaseArgs,
   buildConfiguratorDumpExternalArgs,
+  buildConfiguratorLoadConfigAndUpdateDbArgs,
   buildConfiguratorLoadExternalArgs,
   buildConfiguratorMinimalDumpArgs,
   buildConfiguratorPartialApplyArgs,
@@ -186,6 +189,171 @@ suite('ConfiguratorBatchArgs', () => {
       'C:\\1C\\1cv8.exe',
       ...args.diagnosticArgs,
     ]);
+  });
+
+  test('createInfobase emits CREATEINFOBASE File connection string and validates unsafe characters', () => {
+    const args = buildConfiguratorCreateInfobaseArgs({
+      infobaseDirectory: 'C:\\Temp\\ib with spaces',
+      outputFilePath: 'C:\\Temp\\create.log',
+      platform: 'win32',
+    });
+
+    assert.strictEqual(args.operation, 'createInfobase');
+    assert.deepStrictEqual(args.executionArgs, [
+      'CREATEINFOBASE',
+      "File='C:\\Temp\\ib with spaces';",
+      '/DisableStartupDialogs',
+      '/DisableStartupMessages',
+      '/Out',
+      'C:\\Temp\\create.log',
+    ]);
+    assert.deepStrictEqual(args.diagnosticArgs, args.executionArgs);
+
+    for (const bad of ['', '   ', 'C:\\bad"quote', "C:\\bad'quote", 'C:\\bad;semi', 'C:\\bad\nline', 'C:\\bad\rline']) {
+      assert.throws(() => buildConfiguratorCreateInfobaseArgs({
+        infobaseDirectory: bad,
+        outputFilePath: 'C:\\Temp\\create.log',
+        platform: 'win32',
+      }));
+    }
+  });
+
+  test('loadConfigAndUpdateDb emits file target, credentials redaction, LoadConfigFromFiles and UpdateDBCfg', () => {
+    const args = buildConfiguratorLoadConfigAndUpdateDbArgs({
+      target: { type: 'file', filePath: 'C:\\Temp\\ib1' },
+      sourceDirectory: 'C:\\Repo\\Config',
+      outputFilePath: 'C:\\Temp\\load.log',
+      credentials: { user: 'Admin', password: 'pw!' },
+      platform: 'win32',
+    });
+
+    assert.strictEqual(args.operation, 'loadConfigAndUpdateDb');
+    assert.deepStrictEqual(args.executionArgs, [
+      'DESIGNER',
+      '/F',
+      'C:\\Temp\\ib1',
+      '/DisableStartupDialogs',
+      '/DisableStartupMessages',
+      '/Out',
+      'C:\\Temp\\load.log',
+      '/N',
+      'Admin',
+      '/P',
+      'pw!',
+      '/LoadConfigFromFiles',
+      'C:\\Repo\\Config',
+      '/UpdateDBCfg',
+    ]);
+    assert.strictEqual(args.diagnosticArgs[args.diagnosticArgs.indexOf('/P') + 1], '<redacted>');
+    assert.strictEqual(args.diagnosticArgs.includes('pw!'), false);
+
+    assert.throws(() => buildConfiguratorLoadConfigAndUpdateDbArgs({
+      target: { type: 'server', server: 'srv', database: 'db' } as unknown as { type: 'file'; filePath: string },
+      sourceDirectory: 'C:\\Repo\\Config',
+      outputFilePath: 'C:\\Temp\\load.log',
+    }));
+  });
+
+  test('createDistributionFiles supports cf-only, cfu-only, combined, multi -f/-v, WarningAsError, file and server targets', () => {
+    const cfOnly = buildConfiguratorCreateDistributionFilesArgs({
+      target: { type: 'file', filePath: 'C:\\Bases\\App' },
+      outputFilePath: 'C:\\Logs\\dist.log',
+      cfFilePath: 'C:\\Releases\\App_1.0.0.1.cf',
+      platform: 'win32',
+    });
+    assert.strictEqual(cfOnly.operation, 'createDistributionFiles');
+    assert.deepStrictEqual(cfOnly.executionArgs, [
+      'DESIGNER',
+      '/F',
+      'C:\\Bases\\App',
+      '/DisableStartupDialogs',
+      '/DisableStartupMessages',
+      '/Out',
+      'C:\\Logs\\dist.log',
+      '/CreateDistributionFiles',
+      '-cffile',
+      'C:\\Releases\\App_1.0.0.1.cf',
+    ]);
+
+    const cfuOnlyMulti = buildConfiguratorCreateDistributionFilesArgs({
+      target: { type: 'server', server: 'srv01:1541', database: 'AppProd' },
+      credentials: { user: 'ReleaseBot', password: 'top-secret-password' },
+      outputFilePath: 'C:\\Logs\\dist.log',
+      cfuFilePath: 'C:\\Releases\\App_1.0.0.3.cfu',
+      previousCfPaths: ['C:\\Releases\\v1.cf', 'C:\\Releases\\v2.cf'],
+      previousVersions: ['1.0.0.0'],
+      warningAsError: true,
+      platform: 'win32',
+    });
+    assert.deepStrictEqual(cfuOnlyMulti.executionArgs, [
+      'DESIGNER',
+      '/S',
+      'srv01:1541\\AppProd',
+      '/DisableStartupDialogs',
+      '/DisableStartupMessages',
+      '/Out',
+      'C:\\Logs\\dist.log',
+      '/N',
+      'ReleaseBot',
+      '/P',
+      'top-secret-password',
+      '/CreateDistributionFiles',
+      '-cfufile',
+      'C:\\Releases\\App_1.0.0.3.cfu',
+      '-f',
+      'C:\\Releases\\v1.cf',
+      '-f',
+      'C:\\Releases\\v2.cf',
+      '-v',
+      '1.0.0.0',
+      '-WarningAsError',
+    ]);
+    assert.strictEqual(cfuOnlyMulti.diagnosticArgs[cfuOnlyMulti.diagnosticArgs.indexOf('/P') + 1], '<redacted>');
+    assert.strictEqual(cfuOnlyMulti.diagnosticArgs.includes('top-secret-password'), false);
+
+    const combined = buildConfiguratorCreateDistributionFilesArgs({
+      target: { type: 'file', filePath: 'C:\\Bases\\App' },
+      outputFilePath: 'C:\\Logs\\dist.log',
+      cfFilePath: 'C:\\Releases\\v2.cf',
+      cfuFilePath: 'C:\\Releases\\v2.cfu',
+      previousCfPaths: ['C:\\Releases\\v1.cf'],
+      platform: 'win32',
+    });
+    assert.deepStrictEqual(combined.executionArgs.slice(7), [
+      '/CreateDistributionFiles',
+      '-cffile',
+      'C:\\Releases\\v2.cf',
+      '-cfufile',
+      'C:\\Releases\\v2.cfu',
+      '-f',
+      'C:\\Releases\\v1.cf',
+    ]);
+  });
+
+  test('createDistributionFiles rejects missing outputs, cfu without previous versions, and unsafe server targets', () => {
+    assert.throws(() => buildConfiguratorCreateDistributionFilesArgs({
+      target: { type: 'file', filePath: 'C:\\Bases\\App' },
+      outputFilePath: 'C:\\Logs\\dist.log',
+    }), /cfFilePath or cfuFilePath/iu);
+
+    assert.throws(() => buildConfiguratorCreateDistributionFilesArgs({
+      target: { type: 'file', filePath: 'C:\\Bases\\App' },
+      outputFilePath: 'C:\\Logs\\dist.log',
+      cfuFilePath: 'C:\\Releases\\v2.cfu',
+    }), /previous/iu);
+
+    for (const target of [
+      { type: 'server' as const, server: '', database: 'db' },
+      { type: 'server' as const, server: 'srv', database: '' },
+      { type: 'server' as const, server: 'srv\r\nInject', database: 'db' },
+      { type: 'server' as const, server: 'srv', database: 'db name\ninjected' },
+    ]) {
+      assert.throws(() => buildConfiguratorCreateDistributionFilesArgs({
+        target,
+        outputFilePath: 'C:\\Logs\\dist.log',
+        cfFilePath: 'C:\\Releases\\v1.cf',
+      }));
+    }
   });
 });
 

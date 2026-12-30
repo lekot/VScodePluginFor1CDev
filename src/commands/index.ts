@@ -8,6 +8,7 @@ import { registerEditorCommands } from './editorCommands';
 import { registerChartOfAccountsCommands } from './chartOfAccountsCommands';
 import { registerConfigurationCompareCommands } from './configurationCompareCommands';
 import { registerCfCommands } from './cfCommands';
+import { registerDistributionCommands } from './distributionCommands';
 import { registerFilterCommands } from './filterCommands';
 import {
   registerUtilityCommandsLeading,
@@ -19,6 +20,7 @@ import { registerConfigurationProjectCommands } from '../configurationProject/co
 import type { MetadataTreeFeatureLifecycle } from '../extension/metadataTreeLifecycle';
 import {
   type CfCommandsContext,
+  type DistributionCommandsContext,
   type ConfigurationCompareContext,
   type ConfigurationRepositoryContext,
   type EditorCommandsContext,
@@ -46,6 +48,7 @@ export interface RegisterAllCommandsArgs {
   readonly agentCommands: RegisterAgentCommandsDependencies;
   readonly featureContexts: {
     readonly cf: CfCommandsContext;
+    readonly distribution: DistributionCommandsContext;
     readonly chartOfAccounts: TreeWizardContext;
     readonly configurationCompare: ConfigurationCompareContext;
     readonly configurationRepository: ConfigurationRepositoryContext;
@@ -129,6 +132,7 @@ export async function registerAllCommands({
         state: featureContexts.configurationCompare,
       })),
       ...collectReturned(registerCfCommands({ state: featureContexts.cf })),
+      ...collectReturned(registerDistributionCommands({ state: featureContexts.distribution })),
       ...collectReturned(registerEditorCommands({ state: featureContexts.editor, context })),
       ...collectReturned(registerSyntaxHelpCommands()),
       ...collectReturned(registerElementCommands({

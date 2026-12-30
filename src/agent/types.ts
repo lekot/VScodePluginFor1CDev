@@ -5,6 +5,7 @@ import type {
     ExternalProcessorExecutionContext,
     ExternalProcessorOperationResult,
 } from '../services/externalProcessor/externalProcessorTypes';
+import type { DistributionBuildResult } from '../services/distribution/distributionTypes';
 import type {
     RepositoryBinding,
     RepositoryObservedState,
@@ -72,6 +73,36 @@ export interface AgentBuildExternalProcessorParams {
 }
 
 export type ExternalProcessorAgentData = ExternalProcessorOperationResult;
+
+export interface AgentBuildDistributionFilesParams {
+    configurationId?: string;
+    xmlDirectory?: string;
+    infobaseId?: string;
+    infobase?:
+        | {
+              type: 'file';
+              filePath: string;
+              credentials?: { user?: string; password?: string };
+          }
+        | {
+              type: 'server';
+              server: string;
+              database: string;
+              credentials?: { user?: string; password?: string };
+          };
+    cfFilePath?: string;
+    cfuFilePath?: string;
+    previousCfPaths?: string[];
+    previousCfDirectory?: string;
+    previousXmlDirectories?: string[];
+    previousVersions?: string[];
+    warningAsError?: boolean;
+    timeoutMs?: number;
+    /** Run in the background and return an Agent task receipt. */
+    background?: boolean;
+}
+
+export type DistributionAgentData = DistributionBuildResult;
 
 export interface ConfigurationScopedParams {
     /** Exact configuration selector. Optional only for a single compatible configuration. */

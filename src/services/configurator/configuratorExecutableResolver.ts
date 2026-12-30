@@ -32,6 +32,7 @@ export type ConfiguratorExecutableResolution =
 export interface ConfiguratorExecutableResolverOptions {
   configuredPath?: string;
   requiredVersion?: string;
+  allowServerTarget?: boolean;
   detectorDeps?: PlatformDetectorDeps;
   discoverInstalls?: (deps: PlatformDetectorDeps) => PlatformInstall[];
 }
@@ -41,18 +42,37 @@ export function resolveConfiguratorExecutable(
   entry: InfobaseEntry,
   options: ConfiguratorExecutableResolverOptions = {}
 ): ConfiguratorExecutableResolution {
-  if (entry.type !== 'file') {
+  const supported = entry.type === 'file' || (options.allowServerTarget === true && entry.type === 'server');
+  if (!supported) {
     return {
       status: 'failed',
       errorCode: 'CONFIGURATOR_TARGET_UNSUPPORTED',
-      message: 'Configurator support operations require a file infobase.',
+      message: options.allowServerTarget
+        ? 'Configurator operation supports file and server infobases only.'
+        : 'Configurator support operations require a file infobase.',
     };
   }
 
+  return resolveThickExecutable(
+    options,
+    (options.requiredVersion ?? entry.launchSettings?.platformVersion ?? '').trim(),
+    entry.launchSettings?.bitness
+  );
+}
+
+/** Resolves the thick 1C Designer executable without requiring an InfobaseEntry (for temp IBs). */
+export function resolveConfiguratorExecutableForStandalone(
+  options: ConfiguratorExecutableResolverOptions = {}
+): ConfiguratorExecutableResolution {
+  return resolveThickExecutable(options, (options.requiredVersion ?? '').trim(), undefined);
+}
+
+function resolveThickExecutable(
+  options: ConfiguratorExecutableResolverOptions,
+  requiredVersion: string,
+  requiredBitness: '32' | '64' | undefined
+): ConfiguratorExecutableResolution {
   const deps = options.detectorDeps ?? createDefaultPlatformDetectorDeps();
-  const requiredVersion = (
-    options.requiredVersion ?? entry.launchSettings?.platformVersion ?? ''
-  ).trim();
   const configuredPath = options.configuredPath ?? getPlatformPathSetting();
 
   if (configuredPath.trim()) {
@@ -85,7 +105,7 @@ export function resolveConfiguratorExecutable(
   const discover = options.discoverInstalls ?? discoverPlatformInstallations;
   const discovered = discover(deps)
     .filter((install) => !requiredVersion || install.version === requiredVersion)
-    .filter((install) => !entry.launchSettings?.bitness || install.bitness === entry.launchSettings.bitness)
+    .filter((install) => !requiredBitness || install.bitness === requiredBitness)
     .filter((install) => install.version !== 'PATH')
     .sort(compareInstallsDeterministically);
 

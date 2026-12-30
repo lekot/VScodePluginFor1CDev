@@ -352,6 +352,12 @@
         "icon": "$(package)"
       },
       {
+        "command": "1c-metadata-tree.distribution.build",
+        "title": "Поставка: собрать файлы поставки (.cf / .cfu)...",
+        "category": "CDT 41",
+        "icon": "$(package)"
+      },
+      {
         "command": "1c-metadata-tree.viewChartOfCharacteristicTypesPredefined",
         "title": "ПВХ: Предопределённые виды",
         "category": "1C Metadata"
@@ -1142,6 +1148,11 @@
         "category": "CDT 41 Agent"
       },
       {
+        "command": "1c-metadata-tree.agent.buildDistributionFiles",
+        "title": "Agent: Собрать файлы поставки (.cf / .cfu)",
+        "category": "CDT 41 Agent"
+      },
+      {
         "command": "1c-metadata-tree.dumpExternalProcessor",
         "title": "Разобрать внешнюю обработку/отчёт…",
         "category": "CDT 41"
@@ -1319,6 +1330,10 @@
         },
         {
           "command": "1c-metadata-tree.agent.buildExternalProcessor",
+          "when": "false"
+        },
+        {
+          "command": "1c-metadata-tree.agent.buildDistributionFiles",
           "when": "false"
         },
         {
@@ -1556,6 +1571,11 @@
           "group": "infobase@2b"
         },
         {
+          "command": "1c-metadata-tree.distribution.build",
+          "when": "view == 1c-metadata-tree && viewItem =~ /^Configuration/",
+          "group": "infobase@2c"
+        },
+        {
           "command": "1c-metadata-tree.cf.decompose",
           "when": "view == 1c-metadata-tree && viewItem =~ /^CfFile\\b/",
           "group": "infobase@2b"
@@ -1784,6 +1804,11 @@
           "command": "1c-metadata-tree.infobase.configExport",
           "when": "view == 1c-infobase-manager && viewItem =~ /^infobase(File|Server)$/",
           "group": "infobase@4"
+        },
+        {
+          "command": "1c-metadata-tree.distribution.build",
+          "when": "view == 1c-infobase-manager && viewItem =~ /^infobase(File|Server)$/",
+          "group": "infobase@4b"
         },
         {
           "command": "1c-metadata-tree.infobase.configCheck",

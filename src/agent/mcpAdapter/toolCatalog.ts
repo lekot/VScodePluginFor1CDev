@@ -13,6 +13,7 @@ import { XDTO_TOOLS } from './catalog/xdtoTools';
 import { COMPARE_TOOLS } from './catalog/compareTools';
 import { SUPPORT_TOOLS } from './catalog/supportTools';
 import { EXTERNAL_PROCESSOR_MCP_TOOLS } from './catalog/externalProcessorTools';
+import { DISTRIBUTION_TOOLS } from './catalog/distributionTools';
 import { CFE_PROJECT_TOOLS } from './catalog/cfeProjectTools';
 import { ROLE_RIGHTS_TOOLS } from './catalog/roleRightsTools';
 import { SYNTAX_HELP_TOOLS } from './catalog/syntaxHelpTools';
@@ -42,6 +43,7 @@ export const LEGACY_MCP_TOOL_CATALOG: readonly McpToolDefinition[] = [
   ...COMPARE_TOOLS,
   ...SUPPORT_TOOLS,
   ...EXTERNAL_PROCESSOR_MCP_TOOLS,
+  ...DISTRIBUTION_TOOLS,
   ...CFE_PROJECT_TOOLS,
   ...TASK_TOOLS,
   ...REPOSITORY_TOOLS,

@@ -46,6 +46,7 @@ export type TreeWizardContext = RequiredFeatureHandles<'treeDataProvider' | 'tre
 export type TreeNavigationContext = RequiredFeatureHandles<'treeDataProvider' | 'treeView' | 'formEditorProvider'>;
 export type TreeSelectionContext = RequiredFeatureHandles<'treeView'>;
 export type CfCommandsContext = RequiredFeatureHandles<'treeDataProvider' | 'treeView'>;
+export type DistributionCommandsContext = RequiredFeatureHandles<'treeDataProvider' | 'treeView' | 'infobaseStorage'>;
 export type ConfigurationCompareContext = RequiredFeatureHandles<
   'configurationContextResolver' | 'configurationMutationEngine' | 'treeDataProvider' | 'treeView'
 >;
@@ -187,6 +188,10 @@ export function createTreeSelectionContext(state: ExtensionState): TreeSelection
 
 export function createCfCommandsContext(state: ExtensionState): CfCommandsContext {
   return requireFeatureHandles(state, 'CF commands', ['treeDataProvider', 'treeView']);
+}
+
+export function createDistributionCommandsContext(state: ExtensionState): DistributionCommandsContext {
+  return requireFeatureHandles(state, 'Distribution commands', ['treeDataProvider', 'treeView', 'infobaseStorage']);
 }
 
 export function createConfigurationCompareContext(state: ExtensionState): ConfigurationCompareContext {

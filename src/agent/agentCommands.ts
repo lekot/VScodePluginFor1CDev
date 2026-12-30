@@ -98,6 +98,7 @@ import type {
 import type { StaticFormEditParams, StaticFormSelector, StaticFormValidateParams } from './agentStaticForms';
 import { registerAgentSkdCommands } from './agentSkdCommands';
 import { registerAgentCompareCommands } from './agentCompareCommands';
+import { registerAgentDistributionCommands } from './agentDistributionCommands';
 import type { SkdOperationsDeps } from './agentSkdOperations';
 import { XdtoAgentOperations } from './agentXdtoOperations';
 import type {
@@ -1351,7 +1352,6 @@ export function registerAgentCommands({
     );
 
     // ─── 1c-metadata-tree.agent.skd.* ─────────────────────────────────────────
-
     const skdCommands = registerAgentSkdCommands({
         extensionPath: context.extensionPath,
         taskManager,
@@ -1359,6 +1359,7 @@ export function registerAgentCommands({
         runPowerShellScript: skd?.runPowerShellScript,
     });
     const compareCommands = registerAgentCompareCommands({ context, taskManager, getConfigurationRegistry, runForConfiguration });
+    const distributionCommands = registerAgentDistributionCommands({ taskManager, getConfigurationRegistry, infobaseStorage: deployDeps?.infobaseStorage });
     const listXdtoPackagesCommand = vscode.commands.registerCommand(
         '1c-metadata-tree.agent.xdto.listPackages',
         async (params: ConfigurationScopedParams = {}) => {
@@ -1366,7 +1367,6 @@ export function registerAgentCommands({
                 new XdtoAgentOperations(configRoot).listPackages());
         }
     );
-
     const getXdtoPackageCommand = vscode.commands.registerCommand(
         '1c-metadata-tree.agent.xdto.getPackage',
         async (params: XdtoGetPackageParams) => {
@@ -1557,7 +1557,7 @@ export function registerAgentCommands({
         formsDiscoverCommand, formsLaunchCommand, formsStartCommand, formsStopCommand,
         formsShotCommand, formsStatusCommand, formsNativeCommand, formsInspectCommand, formsValidateCommand, formsEditCommand,
         syntaxHelpCommand,
-        ...skdCommands, ...compareCommands,
+        ...skdCommands, ...compareCommands, ...distributionCommands,
         listXdtoPackagesCommand, getXdtoPackageCommand, exportXdtoXsdCommand,
         importXdtoXsdCommand, createXdtoFromXsdCommand, compareXdtoPackageCommand, mergeXdtoPackageCommand,
         supportGetStatusCommand, supportSetObjectModeCommand,
