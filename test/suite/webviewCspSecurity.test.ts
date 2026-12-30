@@ -405,6 +405,7 @@ suite('Webview CSP security policy', () => {
       'src/commands/elementCommands.ts',
       'src/infobases/ibcmdConfigPathResolver.ts',
       'src/infobases/infobaseConfigCommands.ts',
+      'src/services/distribution/distributionService.ts',
       'src/services/externalProcessor/externalProcessorService.ts',
       'src/services/ibcmd/ibcmdOfflineDataDir.ts',
       'src/utils/webviewSecurity.ts',
