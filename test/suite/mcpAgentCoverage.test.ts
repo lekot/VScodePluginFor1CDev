@@ -118,6 +118,7 @@ const EXPECTED_TOOLS: readonly ExpectedTool[] = [
 
   tool('cdt_dump_external_processor', 'dumpExternalProcessor', 'writeOpen'),
   tool('cdt_build_external_processor', 'buildExternalProcessor', 'writeOpen'),
+  tool('cdt_build_distribution_files', 'buildDistributionFiles', 'writeOpen'),
 
   tool('cdt_cfe_list_projects', 'cfe.listProjects', 'readClosed'),
   tool('cdt_cfe_get_context', 'cfe.getContext', 'readClosed'),
@@ -303,6 +304,10 @@ const VALID_INPUTS: Readonly<Record<string, Record<string, unknown>>> = {
       infobasePath: 'C:/db',
       credentials: { user: 'operator', password: 'secret' },
     },
+  },
+  cdt_build_distribution_files: {
+    xmlDirectory: 'C:/test/config',
+    cfFilePath: 'C:/test/releases/App_1.0.0.1.cf',
   },
   cdt_task_status: { taskId: 'task-id' },
   cdt_task_result: { taskId: 'task-id' },
@@ -516,10 +521,10 @@ suite('MCP Agent catalog coverage', () => {
   setup(resetVscodeTestState);
   teardown(resetVscodeTestState);
 
-  test('operation registry has the exact 107 name-command-annotation contracts', () => {
-    assert.strictEqual(EXPECTED_TOOLS.length, 107, 'test oracle must enumerate all 107 operations');
-    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ name }) => name)).size, 107);
-    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ command }) => command)).size, 107);
+  test('operation registry has the exact 108 name-command-annotation contracts', () => {
+    assert.strictEqual(EXPECTED_TOOLS.length, 108, 'test oracle must enumerate all 108 operations');
+    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ name }) => name)).size, 108);
+    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ command }) => command)).size, 108);
 
     assert.deepStrictEqual(
       MCP_OPERATION_CATALOG.map(({ name, command, annotations }) => ({ name, command, annotations })),
@@ -575,8 +580,8 @@ suite('MCP Agent catalog coverage', () => {
     const registered = vscodeTestState.registeredCommandIds;
     const expectedCommands = EXPECTED_TOOLS.map(({ command }) => command);
 
-    assert.strictEqual(registered.length, 107);
-    assert.strictEqual(new Set(registered).size, 107);
+    assert.strictEqual(registered.length, 108);
+    assert.strictEqual(new Set(registered).size, 108);
     assert.deepStrictEqual([...registered].sort(), [...expectedCommands].sort());
     for (const uiCommand of [
       '1c-metadata-tree.borrowToExtension',
@@ -590,7 +595,7 @@ suite('MCP Agent catalog coverage', () => {
     }
   });
 
-  test('all 107 valid operation fixtures pass and every root schema rejects an extra property', () => {
+  test('all 108 valid operation fixtures pass and every root schema rejects an extra property', () => {
     assert.deepStrictEqual(Object.keys(VALID_INPUTS).sort(), EXPECTED_TOOLS.map(({ name }) => name).sort());
     for (const { name } of EXPECTED_TOOLS) {
       const input = VALID_INPUTS[name];
@@ -633,6 +638,7 @@ suite('MCP Agent catalog coverage', () => {
       'cdt_export_status',
       'cdt_dump_external_processor',
       'cdt_build_external_processor',
+      'cdt_build_distribution_files',
       'cdt_repository_connect',
       'cdt_repository_disconnect',
       'cdt_repository_lock',

@@ -650,6 +650,51 @@
       "responsibility": "repositoryObjectsFileWriter owns repository object-list output and its temporary directory."
     },
     {
+      "file": "src/services/distribution/distributionService.ts",
+      "owner": "ensureParentDirectories",
+      "method": "mkdir",
+      "target": "dir",
+      "count": 1,
+      "reason": "The ensureParentDirectories site creates output parent directories at \"dir\". distributionService owns temporary infobases, staging files, and atomic publication of .cf/.cfu distribution artifacts.",
+      "responsibility": "distributionService owns temporary infobases, staging files, and atomic publication of .cf/.cfu distribution artifacts."
+    },
+    {
+      "file": "src/services/distribution/distributionService.ts",
+      "owner": "publishAtomically",
+      "method": "rename",
+      "target": "[\"stagingPath\",\"destinationPath\"]",
+      "count": 2,
+      "reason": "The publishAtomically site atomically publishes staged distribution artifacts from \"stagingPath\" to \"destinationPath\". distributionService owns temporary infobases, staging files, and atomic publication of .cf/.cfu distribution artifacts.",
+      "responsibility": "distributionService owns temporary infobases, staging files, and atomic publication of .cf/.cfu distribution artifacts."
+    },
+    {
+      "file": "src/services/distribution/distributionService.ts",
+      "owner": "publishAtomically",
+      "method": "rm",
+      "target": "destinationPath",
+      "count": 1,
+      "reason": "The publishAtomically site replaces an existing distribution file at \"destinationPath\" on Windows when rename requires replacement. distributionService owns temporary infobases, staging files, and atomic publication of .cf/.cfu distribution artifacts.",
+      "responsibility": "distributionService owns temporary infobases, staging files, and atomic publication of .cf/.cfu distribution artifacts."
+    },
+    {
+      "file": "src/services/distribution/distributionService.ts",
+      "owner": "removeDirQuietly",
+      "method": "rm",
+      "target": "dirPath",
+      "count": 1,
+      "reason": "The removeDirQuietly site cleans up temporary distribution infobase directories at \"dirPath\". distributionService owns temporary infobases, staging files, and atomic publication of .cf/.cfu distribution artifacts.",
+      "responsibility": "distributionService owns temporary infobases, staging files, and atomic publication of .cf/.cfu distribution artifacts."
+    },
+    {
+      "file": "src/services/distribution/distributionService.ts",
+      "owner": "removeQuietly",
+      "method": "rm",
+      "target": "filePath",
+      "count": 1,
+      "reason": "The removeQuietly site cleans up temporary staging files at \"filePath\". distributionService owns temporary infobases, staging files, and atomic publication of .cf/.cfu distribution artifacts.",
+      "responsibility": "distributionService owns temporary infobases, staging files, and atomic publication of .cf/.cfu distribution artifacts."
+    },
+    {
       "file": "src/services/configurationRepository/repositoryObjectsFileWriter.ts",
       "owner": "writeRepositoryConfigurationObjectsFile",
       "method": "writeFile",

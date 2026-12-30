@@ -99,6 +99,7 @@ import {
   createBindingDialogContext,
   createBindingTreeDecorationsContext,
   createCfCommandsContext,
+  createDistributionCommandsContext,
   createConfigurationCompareContext,
   createConfigurationRepositoryContext,
   createEditorCommandsContext,
@@ -925,6 +926,7 @@ export class ExtensionCompositionRoot implements vscode.Disposable {
       agentCommands: agentFeature.commandDependencies,
       featureContexts: {
         cf: createCfCommandsContext(this.state),
+        distribution: createDistributionCommandsContext(this.state),
         chartOfAccounts: createTreeWizardContext(this.state),
         configurationCompare: createConfigurationCompareContext(this.state),
         configurationRepository: createConfigurationRepositoryContext(this.state),

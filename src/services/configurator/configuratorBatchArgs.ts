@@ -5,6 +5,14 @@ export interface ConfiguratorFileTarget {
   filePath: string;
 }
 
+export interface ConfiguratorServerTarget {
+  type: 'server';
+  server: string;
+  database: string;
+}
+
+export type ConfiguratorExecutionTarget = ConfiguratorFileTarget | ConfiguratorServerTarget;
+
 export interface ConfiguratorCredentials {
   user?: string;
   password?: string;
@@ -21,6 +29,9 @@ export type ConfiguratorBatchOperation =
   | 'minimalDump'
   | 'dumpExternal'
   | 'loadExternal'
+  | 'createInfobase'
+  | 'loadConfigAndUpdateDb'
+  | 'createDistributionFiles'
   | 'repositoryBind'
   | 'repositoryUnbind'
   | 'repositoryLock'
@@ -85,6 +96,25 @@ export interface ConfiguratorDumpExternalArgsOptions extends ConfiguratorExterna
 export interface ConfiguratorLoadExternalArgsOptions extends ConfiguratorExternalOptions {
   rootXmlPath: string;
   destinationPath: string;
+}
+
+export interface ConfiguratorCreateInfobaseArgsOptions {
+  infobaseDirectory: string;
+  outputFilePath: string;
+  platform?: NodeJS.Platform;
+}
+
+export interface ConfiguratorLoadConfigAndUpdateDbArgsOptions extends ConfiguratorRequiredTargetOptions {
+  sourceDirectory: string;
+}
+
+export interface ConfiguratorCreateDistributionFilesArgsOptions extends ConfiguratorBatchSharedOptions {
+  target: ConfiguratorExecutionTarget;
+  cfFilePath?: string;
+  cfuFilePath?: string;
+  previousCfPaths?: readonly string[];
+  previousVersions?: readonly string[];
+  warningAsError?: boolean;
 }
 
 export function buildConfiguratorPartialApplyArgs(
@@ -182,6 +212,98 @@ export function buildConfiguratorLoadExternalArgs(
   const diagnosticArgs = [...common.diagnosticArgs, ...extraArgs];
   assertSafeBatchArguments(executionArgs);
   return freezeBatchArguments('loadExternal', executionArgs, diagnosticArgs, common.outputFilePath);
+}
+
+/** Builds CREATEINFOBASE arguments for a new local file infobase. */
+export function buildConfiguratorCreateInfobaseArgs(
+  options: ConfiguratorCreateInfobaseArgsOptions
+): ConfiguratorBatchArguments {
+  const platform = options.platform ?? process.platform;
+  const outputFilePath = requireValue(options.outputFilePath, 'outputFilePath');
+  const rawDirectory = requireValue(options.infobaseDirectory, 'infobaseDirectory');
+  if (/["'\r\n;]/u.test(rawDirectory)) {
+    throw new Error('infobaseDirectory contains characters unsafe for CREATEINFOBASE connection string.');
+  }
+  const infobaseDirectory = resolveForPlatform(rawDirectory, platform);
+  const executionArgs = [
+    'CREATEINFOBASE',
+    `File='${infobaseDirectory}';`,
+    '/DisableStartupDialogs',
+    '/DisableStartupMessages',
+    '/Out',
+    outputFilePath,
+  ];
+  assertSafeBatchArguments(executionArgs);
+  return freezeBatchArguments('createInfobase', executionArgs, [...executionArgs], outputFilePath);
+}
+
+/** Builds Designer arguments to load XML configuration files and immediately apply /UpdateDBCfg. */
+export function buildConfiguratorLoadConfigAndUpdateDbArgs(
+  options: ConfiguratorLoadConfigAndUpdateDbArgsOptions
+): ConfiguratorBatchArguments {
+  requireTarget(options.target);
+  const platform = options.platform ?? process.platform;
+  const common = buildCommonArgs(options);
+  const sourceDirectory = resolveForPlatform(
+    requireValue(options.sourceDirectory, 'sourceDirectory'),
+    platform
+  );
+  const extraArgs = ['/LoadConfigFromFiles', sourceDirectory, '/UpdateDBCfg'];
+  const executionArgs = [...common.executionArgs, ...extraArgs];
+  const diagnosticArgs = [...common.diagnosticArgs, ...extraArgs];
+  assertSafeBatchArguments(executionArgs);
+  return freezeBatchArguments('loadConfigAndUpdateDb', executionArgs, diagnosticArgs, common.outputFilePath);
+}
+
+/** Builds Designer /CreateDistributionFiles arguments for .cf, .cfu, or both on file/server infobases. */
+export function buildConfiguratorCreateDistributionFilesArgs(
+  options: ConfiguratorCreateDistributionFilesArgsOptions
+): ConfiguratorBatchArguments {
+  if (!options.target) {
+    throw new Error('target is required.');
+  }
+  const platform = options.platform ?? process.platform;
+  const cfFilePath = options.cfFilePath?.trim()
+    ? resolveForPlatform(options.cfFilePath.trim(), platform)
+    : undefined;
+  const cfuFilePath = options.cfuFilePath?.trim()
+    ? resolveForPlatform(options.cfuFilePath.trim(), platform)
+    : undefined;
+  if (!cfFilePath && !cfuFilePath) {
+    throw new Error('At least one of cfFilePath or cfuFilePath is required.');
+  }
+  const previousCfPaths = (options.previousCfPaths ?? []).map((item) =>
+    resolveForPlatform(requireValue(item, 'previousCfPaths item'), platform)
+  );
+  const previousVersions = (options.previousVersions ?? []).map((item) =>
+    requireValue(item, 'previousVersions item')
+  );
+  if (cfuFilePath && previousCfPaths.length === 0 && previousVersions.length === 0) {
+    throw new Error('cfuFilePath requires at least one previous .cf file or version.');
+  }
+
+  const common = buildCommonArgsWithTarget(options, true);
+  const extraArgs: string[] = ['/CreateDistributionFiles'];
+  if (cfFilePath) {
+    extraArgs.push('-cffile', cfFilePath);
+  }
+  if (cfuFilePath) {
+    extraArgs.push('-cfufile', cfuFilePath);
+    for (const prevCf of previousCfPaths) {
+      extraArgs.push('-f', prevCf);
+    }
+    for (const prevVersion of previousVersions) {
+      extraArgs.push('-v', prevVersion);
+    }
+  }
+  if (options.warningAsError) {
+    extraArgs.push('-WarningAsError');
+  }
+
+  const executionArgs = [...common.executionArgs, ...extraArgs];
+  const diagnosticArgs = [...common.diagnosticArgs, ...extraArgs];
+  assertSafeBatchArguments(executionArgs);
+  return freezeBatchArguments('createDistributionFiles', executionArgs, diagnosticArgs, common.outputFilePath);
 }
 
 /**
@@ -292,6 +414,17 @@ function buildCommonArgs(options: ConfiguratorRequiredTargetOptions | Configurat
   diagnosticArgs: string[];
   outputFilePath: string;
 } {
+  return buildCommonArgsWithTarget(options, false);
+}
+
+function buildCommonArgsWithTarget(
+  options: ConfiguratorBatchSharedOptions & { target?: ConfiguratorExecutionTarget },
+  allowServerTarget: boolean
+): {
+  executionArgs: string[];
+  diagnosticArgs: string[];
+  outputFilePath: string;
+} {
   const platform = options.platform ?? process.platform;
   const outputFilePath = requireValue(options.outputFilePath, 'outputFilePath');
   const executionArgs = [
@@ -302,14 +435,19 @@ function buildCommonArgs(options: ConfiguratorRequiredTargetOptions | Configurat
     outputFilePath,
   ];
   if (options.target) {
-    if (options.target.type !== 'file') {
+    if (options.target.type === 'file') {
+      const filePath = resolveForPlatform(
+        requireValue(options.target.filePath, 'target.filePath'),
+        platform
+      );
+      executionArgs.splice(1, 0, '/F', filePath);
+    } else if (allowServerTarget && options.target.type === 'server') {
+      const server = requireSafeConnectionPart(options.target.server, 'target.server');
+      const database = requireSafeConnectionPart(options.target.database, 'target.database');
+      executionArgs.splice(1, 0, '/S', `${server}\\${database}`);
+    } else {
       throw new Error('Configurator batch operations support file infobases only.');
     }
-    const filePath = resolveForPlatform(
-      requireValue(options.target.filePath, 'target.filePath'),
-      platform
-    );
-    executionArgs.splice(1, 0, '/F', filePath);
   } else if (options.credentials !== undefined) {
     throw new Error('Configurator credentials require an infobase execution context.');
   }
@@ -325,6 +463,14 @@ function buildCommonArgs(options: ConfiguratorRequiredTargetOptions | Configurat
     }
   }
   return { executionArgs, diagnosticArgs, outputFilePath };
+}
+
+function requireSafeConnectionPart(value: string, name: string): string {
+  const trimmed = requireValue(value, name);
+  if (/[\r\n]/u.test(trimmed)) {
+    throw new Error(`${name} must not contain line breaks.`);
+  }
+  return trimmed;
 }
 
 function freezeBatchArguments(
@@ -355,9 +501,12 @@ function requireValue(value: string, name: string): string {
   return result;
 }
 
-function requireTarget(target: ConfiguratorFileTarget | undefined): void {
+function requireTarget(target: ConfiguratorExecutionTarget | undefined): void {
   if (!target) {
     throw new Error('target is required.');
+  }
+  if (target.type !== 'file') {
+    throw new Error('Configurator batch operations support file infobases only.');
   }
 }
 
