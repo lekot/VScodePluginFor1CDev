@@ -31,6 +31,7 @@ function createEmptyHandles(): MutableHandles {
     filterCriterionCompositionEditorProvider: null,
     subsystemCommandInterfaceProvider: null,
     xdtoPackageEditorProvider: null,
+    httpServiceEditorProvider: null,
     formEditorProvider: null,
     mxlPreviewProvider: null,
     reloadCoordinator: null,

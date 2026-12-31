@@ -67,6 +67,7 @@ export type EditorCommandsContext = RequiredFeatureHandles<
   | 'treeDataProvider'
   | 'treeView'
   | 'xdtoPackageEditorProvider'
+  | 'httpServiceEditorProvider'
 > & ExtensionContextHandle;
 export type UtilityCommandsContext = RequiredFeatureHandles<
   'propertiesProvider' | 'treeDataProvider' | 'treeView'
@@ -225,6 +226,7 @@ export function createEditorCommandsContext(
       'treeDataProvider',
       'treeView',
       'xdtoPackageEditorProvider',
+      'httpServiceEditorProvider',
     ]),
     ...createExtensionContextHandle(extensionContext),
   });
