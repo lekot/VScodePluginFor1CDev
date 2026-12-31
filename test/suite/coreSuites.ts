@@ -400,6 +400,7 @@ export const coreSuiteFiles: string[] = [
   'suite/performanceMeasureAggregator.test.js',
   'suite/performanceMeasureWebview.test.js',
   'suite/performanceMeasureController.test.js',
+  'suite/agentDebugMeasure.test.js',
   'suite/queryBuilder/tokenizer.test.js',
   'suite/queryBuilder/parser.test.js',
   'suite/queryBuilder/formatter.test.js',

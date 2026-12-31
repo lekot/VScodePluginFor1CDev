@@ -1,7 +1,11 @@
 import * as assert from 'assert';
 import '../helpers/vscodeStubRegister';
 import { resetVscodeTestState, vscodeTestState } from '../helpers/vscodeModuleStub';
-import { PerformanceMeasureController } from '../../src/debug/performanceMeasure/performanceMeasureController';
+import {
+  getActivePerformanceMeasureController,
+  PerformanceMeasureController,
+  setActivePerformanceMeasureController,
+} from '../../src/debug/performanceMeasure/performanceMeasureController';
 import { PerformanceMeasurePanel } from '../../src/debug/performanceMeasure/performanceMeasurePanel';
 import type { MeasureResultCustomEventBody, PerformanceMeasureSnapshot } from '../../src/debug/performanceMeasure/performanceMeasureTypes';
 
@@ -276,6 +280,53 @@ suite('PerformanceMeasureController', () => {
       assert.ok(vscodeTestState.errorLog.some((msg) => msg.includes('stop error')));
     } finally {
       controller.dispose();
+    }
+  });
+
+  test('supports silent start/stop, openPanel=false, drainMs, getSnapshot, awaitPendingEnrichments, and active registry cleanup', async () => {
+    const { session } = makeFakeSession('sess-opts');
+    let opened = 0;
+    const controller = new PerformanceMeasureController({
+      getActiveDebugSession: () => undefined,
+      openReportPanel: () => { opened += 1; },
+    });
+    setActivePerformanceMeasureController(controller);
+    assert.strictEqual(getActivePerformanceMeasureController(), controller);
+    try {
+      const noSession = await controller.startMeasure({ silent: true });
+      assert.strictEqual(noSession.ok, false);
+      assert.strictEqual(vscodeTestState.warningLog.length, 0);
+
+      const started = await controller.startMeasure({ session: session as never, silent: true });
+      assert.strictEqual(started.ok, true);
+      if (started.ok) {
+        assert.strictEqual(started.sessionId, 'sess-opts');
+        assert.strictEqual(started.seanceId, 'seance-abc');
+      }
+
+      controller.handleCustomEvent('cdtMeasureResult', {
+        ...makeSampleBody(),
+        configRoots: [{ rootPath: 'C:/nonexistent-config-root' }],
+      });
+      await controller.awaitPendingEnrichments();
+
+      const snap = controller.getSnapshot('seance-abc');
+      assert.ok(snap);
+      assert.strictEqual(controller.getSnapshot('missing-id'), undefined);
+
+      const t0 = Date.now();
+      const stopped = await controller.stopMeasure({
+        session: session as never,
+        openPanel: false,
+        drainMs: 15,
+        silent: true,
+      });
+      assert.strictEqual(stopped.ok, true);
+      assert.strictEqual(opened, 0);
+      assert.ok(Date.now() - t0 >= 10);
+    } finally {
+      controller.dispose();
+      assert.strictEqual(getActivePerformanceMeasureController(), undefined);
     }
   });
 });

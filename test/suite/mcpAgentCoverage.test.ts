@@ -56,6 +56,9 @@ const EXPECTED_TOOLS: readonly ExpectedTool[] = [
   tool('cdt_debug_step_in', 'debug.stepIn', 'writeOpen'),
   tool('cdt_debug_step_out', 'debug.stepOut', 'writeOpen'),
   tool('cdt_debug_start_from_binding', 'debug.startFromBinding', 'writeOpen'),
+  tool('cdt_debug_start_measure', 'debug.startMeasure', 'writeOpen'),
+  tool('cdt_debug_stop_measure', 'debug.stopMeasure', 'writeOpen'),
+  tool('cdt_debug_get_measure', 'debug.getMeasure', 'readOpen'),
 
   tool('cdt_resolve_binding', 'resolveBinding', 'readClosed'),
   tool('cdt_list_bindings', 'listBindings', 'readClosed'),
@@ -211,6 +214,9 @@ const VALID_INPUTS: Readonly<Record<string, Record<string, unknown>>> = {
   cdt_debug_step_in: { sessionId: 'session', threadId: 1 },
   cdt_debug_step_out: { sessionId: 'session', threadId: 1 },
   cdt_debug_start_from_binding: { configPath: 'C:/project/Configuration.xml', debuggeeType: 'webServer' },
+  cdt_debug_start_measure: { sessionId: 'session' },
+  cdt_debug_stop_measure: { sessionId: 'session', topLimit: 25, includeMarkdown: true, openPanel: false, drainMs: 100 },
+  cdt_debug_get_measure: { seanceId: 'run-1', topLimit: 25, includeMarkdown: false },
   cdt_resolve_binding: { configPath: 'C:/project/Configuration.xml' },
   cdt_list_bindings: {},
   cdt_deploy: { configurationId: 'cfg', configPath: 'C:/project' },
@@ -336,6 +342,13 @@ interface InvalidRefinementCase {
 }
 
 const INVALID_REFINEMENT_CASES: readonly InvalidRefinementCase[] = [
+  { label: 'debug start measure rejects blank sessionId', tool: 'cdt_debug_start_measure', input: { sessionId: '   ' } },
+  { label: 'debug stop measure rejects topLimit below 1', tool: 'cdt_debug_stop_measure', input: { topLimit: 0 } },
+  { label: 'debug stop measure rejects topLimit above 500', tool: 'cdt_debug_stop_measure', input: { topLimit: 501 } },
+  { label: 'debug stop measure rejects negative drainMs', tool: 'cdt_debug_stop_measure', input: { drainMs: -1 } },
+  { label: 'debug stop measure rejects drainMs above 5000', tool: 'cdt_debug_stop_measure', input: { drainMs: 5001 } },
+  { label: 'debug get measure rejects blank seanceId', tool: 'cdt_debug_get_measure', input: { seanceId: '  ' } },
+  { label: 'debug get measure rejects topLimit above 500', tool: 'cdt_debug_get_measure', input: { topLimit: 501 } },
   { label: 'task status requires a nonblank id', tool: 'cdt_task_status', input: { taskId: '   ' } },
   { label: 'compare start requires a source', tool: 'cdt_compare_start', input: { configurationId: 'cfg' } },
   { label: 'compare start rejects both configurationId and targetPath', tool: 'cdt_compare_start', input: { configurationId: 'cfg', targetPath: 'C:/left', sourcePath: 'C:/right' } },
@@ -521,10 +534,10 @@ suite('MCP Agent catalog coverage', () => {
   setup(resetVscodeTestState);
   teardown(resetVscodeTestState);
 
-  test('operation registry has the exact 108 name-command-annotation contracts', () => {
-    assert.strictEqual(EXPECTED_TOOLS.length, 108, 'test oracle must enumerate all 108 operations');
-    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ name }) => name)).size, 108);
-    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ command }) => command)).size, 108);
+  test('operation registry has the exact 111 name-command-annotation contracts', () => {
+    assert.strictEqual(EXPECTED_TOOLS.length, 111, 'test oracle must enumerate all 111 operations');
+    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ name }) => name)).size, 111);
+    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ command }) => command)).size, 111);
 
     assert.deepStrictEqual(
       MCP_OPERATION_CATALOG.map(({ name, command, annotations }) => ({ name, command, annotations })),
@@ -580,8 +593,8 @@ suite('MCP Agent catalog coverage', () => {
     const registered = vscodeTestState.registeredCommandIds;
     const expectedCommands = EXPECTED_TOOLS.map(({ command }) => command);
 
-    assert.strictEqual(registered.length, 108);
-    assert.strictEqual(new Set(registered).size, 108);
+    assert.strictEqual(registered.length, 111);
+    assert.strictEqual(new Set(registered).size, 111);
     assert.deepStrictEqual([...registered].sort(), [...expectedCommands].sort());
     for (const uiCommand of [
       '1c-metadata-tree.borrowToExtension',
@@ -595,7 +608,7 @@ suite('MCP Agent catalog coverage', () => {
     }
   });
 
-  test('all 108 valid operation fixtures pass and every root schema rejects an extra property', () => {
+  test('all 111 valid operation fixtures pass and every root schema rejects an extra property', () => {
     assert.deepStrictEqual(Object.keys(VALID_INPUTS).sort(), EXPECTED_TOOLS.map(({ name }) => name).sort());
     for (const { name } of EXPECTED_TOOLS) {
       const input = VALID_INPUTS[name];

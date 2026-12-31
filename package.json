@@ -991,6 +991,21 @@
         "category": "CDT 41 Agent"
       },
       {
+        "command": "1c-metadata-tree.agent.debug.startMeasure",
+        "title": "Agent: Начать замер производительности",
+        "category": "CDT 41 Agent"
+      },
+      {
+        "command": "1c-metadata-tree.agent.debug.stopMeasure",
+        "title": "Agent: Остановить замер производительности",
+        "category": "CDT 41 Agent"
+      },
+      {
+        "command": "1c-metadata-tree.agent.debug.getMeasure",
+        "title": "Agent: Получить отчёт замера производительности",
+        "category": "CDT 41 Agent"
+      },
+      {
         "command": "1c-metadata-tree.agent.forms.discover",
         "title": "Agent: Найти запущенные TestClient",
         "category": "CDT 41 Agent"

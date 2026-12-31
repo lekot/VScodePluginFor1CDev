@@ -15,7 +15,7 @@ import type {
 } from './rdbgTypes';
 
 const DEFAULT_ALIAS = 'DefAlias';
-const NS_RDBG = 'http://v8.1c.ru/8.3/debugger/debugRDBGRequestResponse';
+const NS_RDBG = 'http://v8.1c.ru/8.3/debugger/debugRDBGRequestResponse'; // NOSONAR — XML namespace URI per 1C RDBG XSD, not an HTTP transport URL
 const NS_XSI = 'http://www.w3.org/2001/XMLSchema-instance';
 
 const measureParser = new XMLParser({

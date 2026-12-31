@@ -36,6 +36,9 @@ const DEBUG_COMMAND_IDS = [
     '1c-metadata-tree.agent.debug.stepIn',
     '1c-metadata-tree.agent.debug.stepOut',
     '1c-metadata-tree.agent.debug.startFromBinding',
+    '1c-metadata-tree.agent.debug.startMeasure',
+    '1c-metadata-tree.agent.debug.stopMeasure',
+    '1c-metadata-tree.agent.debug.getMeasure',
 ] as const;
 
 function makeContext(): { subscriptions: Array<{ dispose: () => void }> } {
@@ -61,7 +64,7 @@ suite('registerAgentCommands — debug commands registration', () => {
         resetDebugTestState();
     });
 
-    test('все 15 debug-команд зарегистрированы', () => {
+    test('все 18 debug-команд зарегистрированы', () => {
         const ctx = makeContext();
         const registry = makeRegistry();
         registerAgentCommands(ctx as never, () => null, createEmptyWorkspaceRegistryProvider(), registry);
@@ -74,19 +77,19 @@ suite('registerAgentCommands — debug commands registration', () => {
         }
     });
 
-    test('все 15 debug-команд попадают в context.subscriptions', () => {
+    test('все 18 debug-команд попадают в context.subscriptions', () => {
         const ctx = makeContext();
         const registry = makeRegistry();
         // До регистрации: 0 подписок
         const before = ctx.subscriptions.length;
         registerAgentCommands(ctx as never, () => null, createEmptyWorkspaceRegistryProvider(), registry);
         const after = ctx.subscriptions.length;
-        // 13 CRUD + 2 type + 15 debug + 2 binding + 1 deploy + 4 agent deploy ops + 4 command interface + 4 predefined cot ops
+        // 13 CRUD + 2 type + 18 debug + 2 binding + 1 deploy + 4 agent deploy ops + 4 command interface + 4 predefined cot ops
         // + listConfigurations + (8 forms commands + 1 formsOutputChannel) + 4 skd commands + 7 xdto commands + 6 support commands + 2 external processor commands
         // + 9 CFE project commands + roles.setRights + 3 static form commands + syntaxHelp
         // + taskManager disposal + 3 task commands + 8 repository commands + listChildren + resolveSourceAddress
         // + 6 compare commands + compare registry disposal + 1 distribution command
-        assert.strictEqual(after - before, 110, `Ожидалось 110 подписок, получено ${after - before}`);
+        assert.strictEqual(after - before, 113, `Ожидалось 113 подписок, получено ${after - before}`);
     });
 
     test('debug-команды не регистрируются в package.json contributes (только programmatic)', () => {

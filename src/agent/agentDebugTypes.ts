@@ -223,3 +223,128 @@ export interface DebugStartFromBindingParams {
     /** Run as a tracked background Agent task when true. MCP defaults this to true. */
     background?: boolean;
 }
+
+// ─── Замер производительности (RDBG) ───────────────────────────────────────────
+
+export interface DebugStartMeasureParams {
+    /** Идентификатор активной BSL debug-сессии; если не указан — используется активная/последняя сессия. */
+    sessionId?: string;
+}
+
+export interface DebugStartMeasureResult {
+    sessionId: string;
+    seanceId: string;
+    recording: true;
+}
+
+export interface DebugStopMeasureParams {
+    /** Идентификатор BSL debug-сессии; если не указан — используется активная/последняя сессия. */
+    sessionId?: string;
+    /** Максимальное число элементов в modules, routines и hotLines (по умолчанию 50, диапазон 1..500). */
+    topLimit?: number;
+    /** Включить Markdown-сводку в поле markdown. */
+    includeMarkdown?: boolean;
+    /** Открыть UI-панель отчёта после остановки (по умолчанию false). */
+    openPanel?: boolean;
+    /** Пауза в мс для получения финальных чанков RDBG перед остановкой (по умолчанию 600, диапазон 0..5000). */
+    drainMs?: number;
+}
+
+export interface DebugGetMeasureParams {
+    /** Идентификатор конкретного замера из истории; если не указан — возвращается текущий/последний. */
+    seanceId?: string;
+    /** Максимальное число элементов в modules, routines и hotLines (по умолчанию 50, диапазон 1..500). */
+    topLimit?: number;
+    /** Включить Markdown-сводку в поле markdown. */
+    includeMarkdown?: boolean;
+}
+
+export interface CompactMeasureLine {
+    readonly moduleLabel: string;
+    readonly filePath?: string;
+    readonly routineName: string;
+    readonly lineNo: number;
+    readonly sourceText: string;
+    readonly calls: number;
+    readonly totalTimeMs: number;
+    readonly selfTimeMs: number;
+    readonly percentOfTotal: number;
+    readonly serverCalls: number;
+}
+
+export interface CompactMeasureRoutine {
+    readonly moduleLabel: string;
+    readonly filePath?: string;
+    readonly name: string;
+    readonly kind: 'procedure' | 'function' | 'moduleBody';
+    readonly startLine: number;
+    readonly calls: number;
+    readonly totalTimeMs: number;
+    readonly selfTimeMs: number;
+    readonly percentOfTotal: number;
+    readonly serverCalls: number;
+    readonly lineCount: number;
+}
+
+export interface CompactMeasureModule {
+    readonly label: string;
+    readonly filePath?: string;
+    readonly extensionName?: string;
+    readonly calls: number;
+    readonly totalTimeMs: number;
+    readonly selfTimeMs: number;
+    readonly percentOfTotal: number;
+    readonly serverCalls: number;
+    readonly routineCount: number;
+}
+
+export interface CompactPerformanceMeasureReport {
+    readonly seanceId: string;
+    readonly label: string;
+    readonly startedAt: number;
+    readonly stoppedAt?: number;
+    readonly totals: {
+        readonly totalTimeMs: number;
+        readonly totalSelfTimeMs: number;
+        readonly serverIndependentTimeMs: number;
+        readonly totalCalls: number;
+        readonly totalServerCalls: number;
+        readonly lineCount: number;
+        readonly moduleCount: number;
+        readonly routineCount: number;
+    };
+    readonly targets: ReadonlyArray<{
+        readonly id: string;
+        readonly targetType: string;
+        readonly userName: string;
+    }>;
+    readonly modules: readonly CompactMeasureModule[];
+    readonly routines: readonly CompactMeasureRoutine[];
+    readonly hotLines: readonly CompactMeasureLine[];
+    readonly truncated: {
+        readonly modules: boolean;
+        readonly routines: boolean;
+        readonly hotLines: boolean;
+    };
+}
+
+export interface DebugMeasureRunSummary {
+    readonly seanceId: string;
+    readonly label: string;
+    readonly startedAt: number;
+    readonly stoppedAt?: number;
+    readonly totalTimeMs: number;
+    readonly totalSelfTimeMs: number;
+    readonly totalCalls: number;
+    readonly totalServerCalls: number;
+    readonly lineCount: number;
+}
+
+export interface DebugMeasureReportResult {
+    readonly recording: boolean;
+    readonly seanceId?: string;
+    readonly runCount: number;
+    readonly runs: readonly DebugMeasureRunSummary[];
+    readonly report?: CompactPerformanceMeasureReport;
+    readonly markdown?: string;
+}

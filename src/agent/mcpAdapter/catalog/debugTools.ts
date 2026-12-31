@@ -8,6 +8,7 @@ import {
   nonEmptyString,
   sessionInput,
   stringArray,
+  trimmedNonEmptyString,
 } from './schemas';
 
 const debugStartInput = z.strictObject({
@@ -67,6 +68,24 @@ const startFromBindingInput = z.strictObject({
   configPath: nonEmptyString.optional(),
   debuggeeType: debuggeeType.optional(),
   background: z.boolean().default(true),
+});
+
+const debugStartMeasureInput = z.strictObject({
+  sessionId: trimmedNonEmptyString.optional(),
+});
+
+const debugStopMeasureInput = z.strictObject({
+  sessionId: trimmedNonEmptyString.optional(),
+  topLimit: z.number().int().min(1).max(500).optional(),
+  includeMarkdown: z.boolean().optional(),
+  openPanel: z.boolean().optional(),
+  drainMs: z.number().int().min(0).max(5000).optional(),
+});
+
+const debugGetMeasureInput = z.strictObject({
+  seanceId: trimmedNonEmptyString.optional(),
+  topLimit: z.number().int().min(1).max(500).optional(),
+  includeMarkdown: z.boolean().optional(),
 });
 
 export const DEBUG_TOOLS: readonly McpToolDefinition[] = [
@@ -174,5 +193,26 @@ export const DEBUG_TOOLS: readonly McpToolDefinition[] = [
     command: '1c-metadata-tree.agent.debug.startFromBinding',
     inputSchema: startFromBindingInput,
     annotations: WRITE_OPEN,
+  },
+  {
+    name: 'cdt_debug_start_measure',
+    description: 'Start RDBG performance measurement in the active or specified 1C BSL debug session.',
+    command: '1c-metadata-tree.agent.debug.startMeasure',
+    inputSchema: debugStartMeasureInput,
+    annotations: WRITE_OPEN,
+  },
+  {
+    name: 'cdt_debug_stop_measure',
+    description: 'Stop RDBG performance measurement, wait briefly for trailing chunks, and return the aggregated report.',
+    command: '1c-metadata-tree.agent.debug.stopMeasure',
+    inputSchema: debugStopMeasureInput,
+    annotations: WRITE_OPEN,
+  },
+  {
+    name: 'cdt_debug_get_measure',
+    description: 'Read the current or historical RDBG performance measurement snapshot without stopping recording.',
+    command: '1c-metadata-tree.agent.debug.getMeasure',
+    inputSchema: debugGetMeasureInput,
+    annotations: READ_OPEN,
   },
 ] as const;
