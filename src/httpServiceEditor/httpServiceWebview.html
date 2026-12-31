@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>HTTP-сервис 1С</title>
+<style>
+  :root {
+    --bg: var(--vscode-editor-background);
+    --fg: var(--vscode-editor-foreground);
+    --muted: var(--vscode-descriptionForeground, #8c8c8c);
+    --border: var(--vscode-panel-border, rgba(128,128,128,0.28));
+    --card: var(--vscode-sideBar-background, rgba(128,128,128,0.06));
+    --accent: var(--vscode-button-background, #0e639c);
+    --accent-fg: var(--vscode-button-foreground, #ffffff);
+    --sec-bg: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.18));
+    --sec-fg: var(--vscode-button-secondaryForeground, var(--fg));
+    --hover: var(--vscode-list-hoverBackground, rgba(128,128,128,0.14));
+    --active: var(--vscode-list-activeSelectionBackground, rgba(14,99,156,0.25));
+    --err: var(--vscode-errorForeground, #f14c4c);
+    --warn: var(--vscode-editorWarning-foreground, #cca700);
+    --ok: #2ea043;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; background: var(--bg); color: var(--fg); font: 12px var(--vscode-font-family, 'Segoe UI', sans-serif); }
+  .app { display: flex; flex-direction: column; height: 100%; }
+  .topbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--card); flex-wrap: wrap; }
+  .topbar h1 { margin: 0; font-size: 13px; font-weight: 600; }
+  .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--border); }
+  .badge.ro { color: var(--warn); border-color: var(--warn); }
+  .badge.dirty { color: var(--warn); }
+  .spacer { flex: 1; }
+  button { font: inherit; padding: 4px 10px; border-radius: 3px; border: 1px solid var(--border); background: var(--sec-bg); color: var(--sec-fg); cursor: pointer; }
+  button:hover:not(:disabled) { filter: brightness(1.08); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+  button.sm { padding: 2px 6px; font-size: 11px; }
+  input, select, textarea {
+    font: inherit; color: var(--vscode-input-foreground, var(--fg));
+    background: var(--vscode-input-background, var(--bg));
+    border: 1px solid var(--vscode-input-border, var(--border));
+    border-radius: 3px; padding: 4px 6px; width: 100%;
+  }
+  .service-bar { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(140px, 1fr) 120px 100px minmax(160px, 1.4fr); gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .field label { display: block; font-size: 10px; color: var(--muted); margin-bottom: 2px; }
+  .banner { padding: 6px 12px; font-size: 11px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 2px; max-height: 92px; overflow: auto; }
+  .banner.hidden { display: none; }
+  .banner-err { color: var(--err); }
+  .banner-warn { color: var(--warn); }
+  .main { display: grid; grid-template-columns: 280px minmax(0, 1fr); flex: 1; min-height: 0; }
+  .sidebar { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--card); }
+  .sidebar-head { display: flex; gap: 4px; padding: 8px; border-bottom: 1px solid var(--border); }
+  .tpl-list { flex: 1; overflow: auto; padding: 4px; }
+  .tpl-item { padding: 6px 8px; border-radius: 4px; cursor: pointer; display: flex; flex-direction: column; gap: 3px; margin-bottom: 2px; }
+  .tpl-item:hover { background: var(--hover); }
+  .tpl-item.active { background: var(--active); }
+  .tpl-item-top { display: flex; align-items: center; gap: 4px; }
+  .tpl-item-name { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tpl-item-path { font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pills { display: flex; flex-wrap: wrap; gap: 3px; }
+  .m-pill { font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 3px; border: 1px solid var(--border); letter-spacing: 0.02em; }
+  .m-GET { color: #2563eb; border-color: #2563eb66; }
+  .m-POST { color: #16a34a; border-color: #16a34a66; }
+  .m-PUT, .m-PATCH { color: #d97706; border-color: #d9770666; }
+  .m-DELETE { color: #dc2626; border-color: #dc262666; }
+  .editor { overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .card { border: 1px solid var(--border); border-radius: 5px; padding: 10px 12px; background: var(--card); }
+  .card h2 { margin: 0 0 8px 0; font-size: 12px; display: flex; align-items: center; gap: 8px; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .route-preview { font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; padding: 6px 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 3px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .param-chip { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: rgba(37,99,235,0.14); color: #3b82f6; }
+  .method-row { display: grid; grid-template-columns: 92px minmax(110px, 1fr) minmax(130px, 1.2fr) auto auto auto auto; gap: 6px; align-items: center; padding: 6px 0; border-top: 1px solid var(--border); }
+  .method-row:first-of-type { border-top: none; }
+  .h-status { font-size: 10px; padding: 2px 6px; border-radius: 3px; white-space: nowrap; }
+  .h-ok { color: var(--ok); border: 1px solid #2ea04355; }
+  .h-miss { color: var(--warn); border: 1px solid #cca70055; }
+  .empty { padding: 24px; text-align: center; color: var(--muted); }
+  .status-line { font-size: 11px; color: var(--muted); padding: 4px 12px; border-top: 1px solid var(--border); background: var(--card); }
+  .status-line.ok { color: var(--ok); }
+  .status-line.err { color: var(--err); }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <h1 id="svcTitle">HTTP-сервис</h1>
+    <span class="badge ro" id="roBadge" hidden>Только чтение</span>
+    <span class="badge dirty" id="dirtyBadge" hidden>Не сохранено</span>
+    <span class="spacer"></span>
+    <button id="btnRefresh">Обновить BSL</button>
+    <button id="btnCopy">Копировать маршруты</button>
+    <button id="btnModule">Открыть Module.bsl</button>
+    <button id="btnXml">Открыть XML</button>
+    <button id="btnSave" class="primary">Сохранить</button>
+  </div>
+  <div class="service-bar">
+    <div class="field"><label for="inpRootUrl">RootURL</label><input id="inpRootUrl" /></div>
+    <div class="field"><label for="inpSvcSyn">Синоним (ru)</label><input id="inpSvcSyn" /></div>
+    <div class="field"><label for="selReuse">ReuseSessions</label>
+      <select id="selReuse">
+        <option value="AutoUse">AutoUse</option>
+        <option value="DontUse">DontUse</option>
+      </select>
+    </div>
+    <div class="field"><label for="inpAge">SessionMaxAge</label><input id="inpAge" type="number" min="0" step="1" /></div>
+    <div class="field"><label for="inpSvcComment">Комментарий</label><input id="inpSvcComment" /></div>
+  </div>
+  <div class="banner hidden" id="diagBanner"></div>
+  <div class="main">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <input id="searchInput" type="search" placeholder="Поиск шаблона…" />
+        <button id="btnAddTpl" class="primary sm">+ Шаблон</button>
+      </div>
+      <div class="tpl-list" id="tplList"></div>
+    </aside>
+    <section class="editor" id="editorPane"></section>
+  </div>
+  <div class="status-line" id="statusLine">Готово</div>
+</div>
+<script nonce="${nonce}">
+(function () {
+  'use strict';
+  const vscode = acquireVsCodeApi();
+  // __HTTP_SERVICE_DATA_PLACEHOLDER__
+  const initial = window.__httpServiceData || {};
+  const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'MERGE', 'CONNECT', 'ANY'];
+
+  let model = structuredClone(initial.model);
+  let filePath = initial.filePath;
+  let generation = initial.generation;
+  let handlers = initial.handlers || {};
+  let selectedIdx = 0;
+  let dirty = false;
+  let search = '';
+
+  if (initial.initialTemplateName) {
+    const idx = model.urlTemplates.findIndex((t) => t.name === initial.initialTemplateName);
+    if (idx >= 0) selectedIdx = idx;
+  }
+
+  const ro = model.mode === 'readonly';
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  };
+  const setStatus = (msg, kind) => {
+    const s = document.getElementById('statusLine');
+    s.textContent = msg;
+    s.className = 'status-line' + (kind ? ' ' + kind : '');
+  };
+  const markDirty = () => {
+    dirty = true;
+    document.getElementById('dirtyBadge').hidden = false;
+  };
+  const ruSynonym = (list) => {
+    const found = (list || []).find((x) => x.lang === 'ru');
+    return found ? found.content : '';
+  };
+  const setRuSynonym = (list, value) => {
+    const next = (list || []).map((x) => ({ ...x }));
+    const idx = next.findIndex((x) => x.lang === 'ru');
+    if (idx >= 0) next[idx].content = value;
+    else if (value) next.unshift({ lang: 'ru', content: value });
+    return next;
+  };
+  const extractParams = (tpl) => {
+    const out = [];
+    const re = /\{([^{}]+)\}/g;
+    let m;
+    while ((m = re.exec(tpl || '')) !== null) out.push(m[1].trim());
+    return out;
+  };
+  const effectiveRoute = (rootUrl, tpl) => {
+    const r = String(rootUrl || '').trim().replace(/^\/+|\/+$/g, '');
+    const t = String(tpl || '').trim().replace(/^\/+/, '');
+    const p = r ? '/hs/' + r : '/hs';
+    return t ? p + '/' + t : p;
+  };
+
+  function bindHeader() {
+    document.getElementById('svcTitle').textContent = 'HTTP-сервис: ' + model.name;
+    const roBadge = document.getElementById('roBadge');
+    roBadge.hidden = !ro;
+    if (ro && model.readonlyReason) roBadge.title = model.readonlyReason;
+    const inpRoot = document.getElementById('inpRootUrl');
+    const inpSyn = document.getElementById('inpSvcSyn');
+    const selReuse = document.getElementById('selReuse');
+    const inpAge = document.getElementById('inpAge');
+    const inpComment = document.getElementById('inpSvcComment');
+    const btnSave = document.getElementById('btnSave');
+    const btnAddTpl = document.getElementById('btnAddTpl');
+
+    inpRoot.value = model.rootURL || '';
+    inpSyn.value = ruSynonym(model.synonyms);
+    selReuse.value = model.reuseSessions || 'AutoUse';
+    inpAge.value = String(model.sessionMaxAge ?? 20);
+    inpComment.value = model.comment || '';
+    [inpRoot, inpSyn, selReuse, inpAge, inpComment, btnSave, btnAddTpl].forEach((c) => { c.disabled = ro; });
+
+    inpRoot.addEventListener('input', () => { model.rootURL = inpRoot.value; markDirty(); renderEditor(); });
+    inpSyn.addEventListener('input', () => { model.synonyms = setRuSynonym(model.synonyms, inpSyn.value); markDirty(); });
+    selReuse.addEventListener('change', () => { model.reuseSessions = selReuse.value; markDirty(); });
+    inpAge.addEventListener('input', () => { model.sessionMaxAge = Number(inpAge.value); markDirty(); });
+    inpComment.addEventListener('input', () => { model.comment = inpComment.value; markDirty(); });
+    document.getElementById('searchInput').addEventListener('input', (e) => { search = e.target.value.trim().toLowerCase(); renderList(); });
+    btnAddTpl.addEventListener('click', () => {
+      if (ro) return;
+      const num = model.urlTemplates.length + 1;
+      model.urlTemplates.push({
+        id: '',
+        name: 'Route' + num,
+        synonyms: [],
+        comment: '',
+        template: '/route' + num,
+        methods: [{ id: '', name: 'Get', synonyms: [], comment: '', httpMethod: 'GET', handler: '' }],
+      });
+      selectedIdx = model.urlTemplates.length - 1;
+      markDirty();
+      renderAll();
+    });
+    btnSave.addEventListener('click', () => {
+      if (ro) return;
+      setStatus('Сохранение…');
+      vscode.postMessage({ type: 'save', model, filePath, generation });
+    });
+    document.getElementById('btnRefresh').addEventListener('click', () => vscode.postMessage({ type: 'refreshHandlers' }));
+    document.getElementById('btnCopy').addEventListener('click', () => vscode.postMessage({ type: 'copyRoutes', model }));
+    document.getElementById('btnModule').addEventListener('click', () => vscode.postMessage({ type: 'openModule' }));
+    document.getElementById('btnXml').addEventListener('click', () => vscode.postMessage({ type: 'openXml' }));
+  }
+
+  function renderDiagnostics(list) {
+    const banner = document.getElementById('diagBanner');
+    banner.replaceChildren();
+    if (!list || list.length === 0) {
+      banner.classList.add('hidden');
+      return;
+    }
+    banner.classList.remove('hidden');
+    for (const d of list) {
+      banner.appendChild(el('div', d.severity === 'error' ? 'banner-err' : 'banner-warn',
+        (d.severity === 'error' ? 'Ошибка: ' : 'Предупреждение: ') + d.message));
+    }
+  }
+
+  function renderList() {
+    const list = document.getElementById('tplList');
+    list.replaceChildren();
+    model.urlTemplates.forEach((tpl, idx) => {
+      const hay = (tpl.name + ' ' + tpl.template).toLowerCase();
+      if (search && !hay.includes(search)) return;
+      const item = el('div', 'tpl-item' + (idx === selectedIdx ? ' active' : ''));
+      const top = el('div', 'tpl-item-top');
+      top.appendChild(el('span', 'tpl-item-name', tpl.name || '(без имени)'));
+      if (!ro) {
+        const up = el('button', 'sm', '↑');
+        up.disabled = idx === 0;
+        up.title = 'Выше';
+        up.addEventListener('click', (e) => { e.stopPropagation(); moveTemplate(idx, -1); });
+        const dn = el('button', 'sm', '↓');
+        dn.disabled = idx === model.urlTemplates.length - 1;
+        dn.title = 'Ниже';
+        dn.addEventListener('click', (e) => { e.stopPropagation(); moveTemplate(idx, 1); });
+        top.append(up, dn);
+      }
+      item.appendChild(top);
+      item.appendChild(el('div', 'tpl-item-path', tpl.template || '/'));
+      const pills = el('div', 'pills');
+      for (const m of tpl.methods) {
+        pills.appendChild(el('span', 'm-pill m-' + m.httpMethod, m.httpMethod));
+      }
+      item.appendChild(pills);
+      item.addEventListener('click', () => { selectedIdx = idx; renderAll(); });
+      list.appendChild(item);
+    });
+  }
+
+  function moveTemplate(idx, delta) {
+    const target = idx + delta;
+    if (target < 0 || target >= model.urlTemplates.length) return;
+    const [moved] = model.urlTemplates.splice(idx, 1);
+    model.urlTemplates.splice(target, 0, moved);
+    selectedIdx = target;
+    markDirty();
+    renderAll();
+  }
+
+  function renderEditor() {
+    const pane = document.getElementById('editorPane');
+    pane.replaceChildren();
+    const tpl = model.urlTemplates[selectedIdx];
+    if (!tpl) {
+      pane.appendChild(el('div', 'empty', 'Нет шаблонов URL. Нажмите «+ Шаблон».'));
+      return;
+    }
+
+    const tplCard = el('div', 'card');
+    const head = el('h2', '', 'Шаблон URL');
+    const sp = el('span', 'spacer');
+    head.appendChild(sp);
+    if (!ro) {
+      const delBtn = el('button', 'sm', 'Удалить шаблон');
+      delBtn.addEventListener('click', () => {
+        model.urlTemplates.splice(selectedIdx, 1);
+        selectedIdx = Math.max(0, Math.min(selectedIdx, model.urlTemplates.length - 1));
+        markDirty();
+        renderAll();
+      });
+      head.appendChild(delBtn);
+    }
+    tplCard.appendChild(head);
+
+    const grid = el('div', 'grid2');
+    const makeField = (label, value, onInput) => {
+      const f = el('div', 'field');
+      f.appendChild(el('label', '', label));
+      const inp = el('input');
+      inp.value = value;
+      inp.disabled = ro;
+      inp.addEventListener('input', () => onInput(inp.value));
+      f.appendChild(inp);
+      return f;
+    };
+
+    const preview = el('div', 'route-preview');
+    const updatePreview = () => {
+      preview.replaceChildren();
+      preview.appendChild(el('strong', '', effectiveRoute(model.rootURL, tpl.template)));
+      for (const p of extractParams(tpl.template)) {
+        preview.appendChild(el('span', 'param-chip', '{' + p + '}'));
+      }
+    };
+
+    grid.appendChild(makeField('Имя', tpl.name, (v) => { tpl.name = v; markDirty(); renderList(); }));
+    grid.appendChild(makeField('Путь (Template)', tpl.template, (v) => { tpl.template = v; markDirty(); renderList(); updatePreview(); }));
+    grid.appendChild(makeField('Синоним (ru)', ruSynonym(tpl.synonyms), (v) => { tpl.synonyms = setRuSynonym(tpl.synonyms, v); markDirty(); }));
+    grid.appendChild(makeField('Комментарий', tpl.comment, (v) => { tpl.comment = v; markDirty(); }));
+    tplCard.appendChild(grid);
+    const prevWrap = el('div', 'field');
+    prevWrap.style.marginTop = '8px';
+    prevWrap.appendChild(el('label', '', 'Итоговый маршрут'));
+    updatePreview();
+    prevWrap.appendChild(preview);
+    tplCard.appendChild(prevWrap);
+    pane.appendChild(tplCard);
+
+    const mCard = el('div', 'card');
+    const mHead = el('h2', '', 'Методы (' + tpl.methods.length + ')');
+    mHead.appendChild(el('span', 'spacer'));
+    if (!ro) {
+      const addM = el('button', 'primary sm', '+ Метод');
+      addM.addEventListener('click', () => {
+        const used = new Set(tpl.methods.map((x) => x.httpMethod));
+        const nextMethod = HTTP_METHODS.find((m) => !used.has(m)) || 'GET';
+        tpl.methods.push({
+          id: '',
+          name: nextMethod,
+          synonyms: [],
+          comment: '',
+          httpMethod: nextMethod,
+          handler: tpl.name ? tpl.name + nextMethod : '',
+        });
+        markDirty();
+        renderAll();
+      });
+      mHead.appendChild(addM);
+    }
+    mCard.appendChild(mHead);
+
+    if (tpl.methods.length === 0) {
+      mCard.appendChild(el('div', 'empty', 'Нет методов'));
+    }
+
+    tpl.methods.forEach((m, mIdx) => {
+      const row = el('div', 'method-row');
+      const sel = el('select');
+      for (const hm of HTTP_METHODS) {
+        const opt = el('option', '', hm);
+        opt.value = hm;
+        sel.appendChild(opt);
+      }
+      sel.value = m.httpMethod;
+      sel.disabled = ro;
+      sel.addEventListener('change', () => { m.httpMethod = sel.value; markDirty(); renderList(); });
+
+      const nameInp = el('input');
+      nameInp.value = m.name;
+      nameInp.placeholder = 'Имя метода';
+      nameInp.disabled = ro;
+      nameInp.addEventListener('input', () => { m.name = nameInp.value; markDirty(); });
+
+      const hInp = el('input');
+      hInp.value = m.handler;
+      hInp.placeholder = 'Обработчик в Module.bsl';
+      hInp.disabled = ro;
+      hInp.addEventListener('input', () => { m.handler = hInp.value; markDirty(); renderMethodsBadge(); });
+
+      const status = el('span', 'h-status');
+      const renderMethodsBadge = () => {
+        const key = String(m.handler || '').trim().toLowerCase();
+        if (!key) {
+          status.textContent = 'нет имени';
+          status.className = 'h-status h-miss';
+        } else if (handlers[key]) {
+          status.textContent = 'BSL:' + handlers[key].lineNo;
+          status.className = 'h-status h-ok';
+        } else {
+          status.textContent = 'нет в BSL';
+          status.className = 'h-status h-miss';
+        }
+      };
+      renderMethodsBadge();
+
+      const jumpBtn = el('button', 'sm', '→ BSL');
+      jumpBtn.title = 'Перейти к обработчику или создать заглушку';
+      jumpBtn.addEventListener('click', () => {
+        const key = String(m.handler || '').trim().toLowerCase();
+        vscode.postMessage({ type: handlers[key] ? 'openHandler' : 'createHandler', handler: m.handler });
+      });
+
+      const moveWrap = el('span', '');
+      moveWrap.style.display = 'inline-flex';
+      moveWrap.style.gap = '2px';
+      const up = el('button', 'sm', '↑');
+      up.disabled = ro || mIdx === 0;
+      up.addEventListener('click', () => {
+        const [moved] = tpl.methods.splice(mIdx, 1);
+        tpl.methods.splice(mIdx - 1, 0, moved);
+        markDirty();
+        renderAll();
+      });
+      const dn = el('button', 'sm', '↓');
+      dn.disabled = ro || mIdx === tpl.methods.length - 1;
+      dn.addEventListener('click', () => {
+        const [moved] = tpl.methods.splice(mIdx, 1);
+        tpl.methods.splice(mIdx + 1, 0, moved);
+        markDirty();
+        renderAll();
+      });
+      moveWrap.append(up, dn);
+
+      const delM = el('button', 'sm', '✕');
+      delM.disabled = ro;
+      delM.title = 'Удалить метод';
+      delM.addEventListener('click', () => { tpl.methods.splice(mIdx, 1); markDirty(); renderAll(); });
+
+      row.append(sel, nameInp, hInp, status, jumpBtn, moveWrap, delM);
+      mCard.appendChild(row);
+    });
+    pane.appendChild(mCard);
+  }
+
+  function renderAll() {
+    renderList();
+    renderEditor();
+  }
+
+  window.addEventListener('message', (event) => {
+    const msg = event.data || {};
+    if (msg.type === 'saveSuccess') {
+      if (msg.model) model = msg.model;
+      dirty = false;
+      document.getElementById('dirtyBadge').hidden = true;
+      renderDiagnostics(msg.diagnostics || []);
+      renderAll();
+      setStatus('Сохранено', 'ok');
+    } else if (msg.type === 'saveError') {
+      renderDiagnostics(msg.diagnostics || []);
+      setStatus(msg.message || 'Ошибка сохранения', 'err');
+    } else if (msg.type === 'handlersUpdated') {
+      handlers = msg.handlers || {};
+      renderDiagnostics(msg.diagnostics || []);
+      renderEditor();
+      setStatus('Список обработчиков BSL обновлён', 'ok');
+    }
+  });
+
+  bindHeader();
+  renderDiagnostics(initial.diagnostics || []);
+  renderAll();
+})();
+</script>
+</body>
+</html>

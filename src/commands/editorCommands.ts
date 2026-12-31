@@ -551,6 +551,37 @@ export function registerEditorCommands(deps: RegisterEditorCommandsDeps): vscode
     }
   );
 
+  const editHttpServiceCommand = vscode.commands.registerCommand(
+    '1c-metadata-tree.editHttpService',
+    async (node?: TreeNode) => {
+      const selected = getSelectedNode(state, node);
+      if (!selected) {
+        vscode.window.showWarningMessage('Выберите HTTP-сервис в дереве метаданных.');
+        return;
+      }
+      let cursor: TreeNode | undefined = selected;
+      let initialTemplateName: string | undefined;
+      while (cursor && cursor.type !== MetadataType.HTTPService) {
+        if (cursor.type === MetadataType.URLTemplate && !initialTemplateName) {
+          initialTemplateName = cursor.name;
+        }
+        cursor = cursor.parent;
+      }
+      if (!cursor?.filePath) {
+        vscode.window.showWarningMessage('Выберите HTTP-сервис, шаблон URL или метод в дереве метаданных.');
+        return;
+      }
+      try {
+        await state.httpServiceEditorProvider.show(cursor, initialTemplateName);
+      } catch (err) {
+        Logger.error('Failed to open HTTPService editor', err);
+        vscode.window.showErrorMessage(
+          `CDT 41: ошибка открытия редактора HTTP-сервиса: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
+  );
+
   const editXdtoPackageSchemaCommand = vscode.commands.registerCommand(
     '1c-metadata-tree.editXdtoPackageSchema',
     async (node?: TreeNode) => {
@@ -827,6 +858,7 @@ export function registerEditorCommands(deps: RegisterEditorCommandsDeps): vscode
     editFilterCriterionContentCommand,
     editSubsystemCommandInterfaceCommand,
     editXdtoPackageSchemaCommand,
+    editHttpServiceCommand,
     exportXdtoPackageToXsdCommand,
     importXsdIntoXdtoPackageCommand,
     importXsdAsNewXdtoPackageCommand,

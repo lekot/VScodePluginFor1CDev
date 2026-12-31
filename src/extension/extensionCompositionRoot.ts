@@ -50,6 +50,7 @@ import { FunctionalOptionStrategy } from '../compositionEditor/strategies/functi
 import { FilterCriterionStrategy } from '../compositionEditor/strategies/filterCriterionStrategy';
 import { SubsystemCommandInterfaceProvider } from '../subsystemCommandInterfaceEditor';
 import { XdtoPackageEditorProvider } from '../xdtoPackageEditor';
+import { HttpServiceEditorProvider } from '../httpServiceEditor';
 import { FormEditorProvider } from '../formEditor/formEditorProvider';
 import { MxlPreviewProvider } from '../mxlPreview/mxlPreviewProvider';
 import {
@@ -700,6 +701,10 @@ export class ExtensionCompositionRoot implements vscode.Disposable {
     const xdtoEditor = new XdtoPackageEditorProvider(this.context);
     this.registerDisposable('xdtoPackageEditorProvider', xdtoEditor);
     this.composition.publish({ xdtoPackageEditorProvider: xdtoEditor });
+
+    const httpServiceEditor = new HttpServiceEditorProvider(this.context);
+    this.registerDisposable('httpServiceEditorProvider', httpServiceEditor);
+    this.composition.publish({ httpServiceEditorProvider: httpServiceEditor });
 
     const propertiesProvider = new PropertiesProvider(
       this.context,

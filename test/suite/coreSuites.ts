@@ -366,6 +366,7 @@ export const coreSuiteFiles: string[] = [
   'suite/xdtoPackageParser.test.js',
   'suite/xdtoPackageSerializer.test.js',
   'suite/xdtoPackageEditorProvider.test.js',
+  'suite/httpServiceEditor.test.js',
   'suite/xdtoPackageWebviewContent.test.js',
   'suite/xdtoXsdConverter.test.js',
   'suite/objectTypeSerializer.test.js',

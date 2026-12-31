@@ -11,6 +11,7 @@ const sources = [
   'src/compositionEditor/compositionWebview.html',
   'src/subsystemCommandInterfaceEditor/subsystemCommandInterfaceWebview.html',
   'src/xdtoPackageEditor/xdtoPackageWebview.html',
+  'src/httpServiceEditor/httpServiceWebview.html',
   'src/xdtoPackageCompare/xdtoPackageCompareWebview.html',
   'src/compareMerge/configCompareWebview.html',
   'src/queryBuilder/ui/queryBuilderWebview.html',

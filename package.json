@@ -314,6 +314,12 @@
         "category": "CDT 41"
       },
       {
+        "command": "1c-metadata-tree.editHttpService",
+        "title": "Редактор HTTP-сервиса",
+        "category": "CDT 41",
+        "icon": "$(server)"
+      },
+      {
         "command": "1c-metadata-tree.exportXdtoPackageToXsd",
         "title": "XDTO-пакет: экспорт в XSD",
         "category": "CDT 41"
@@ -1783,6 +1789,11 @@
           "command": "1c-metadata-tree.editXdtoPackageSchema",
           "when": "view == 1c-metadata-tree && viewItem =~ /^XDTOPackage\\b/",
           "group": "2_xdto@0"
+        },
+        {
+          "command": "1c-metadata-tree.editHttpService",
+          "when": "view == 1c-metadata-tree && viewItem =~ /^(HTTPService|URLTemplate|Method)\\b/",
+          "group": "2_http@0"
         },
         {
           "command": "1c-metadata-tree.exportXdtoPackageToXsd",
