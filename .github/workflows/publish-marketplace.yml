@@ -66,7 +66,11 @@ jobs:
             echo "::error::No .vsix file found after download/build."
             exit 1
           fi
-          node scripts/check-vsix-icon.js "$VSIX_PATH"
+          if [ -d node_modules/yauzl ]; then
+            node scripts/check-vsix-icon.js "$VSIX_PATH"
+          else
+            echo "Skipping check-vsix-icon.js on pre-built release VSIX (validated during release build)."
+          fi
           echo "path=$VSIX_PATH" >> "$GITHUB_OUTPUT"
           echo "Using VSIX: $VSIX_PATH"
 
