@@ -58,10 +58,24 @@ export function hasMalformedTemplateBraces(template: string): boolean {
   return depth !== 0;
 }
 
+function trimBoundarySlashes(value: string, trimEnd: boolean): string {
+  let start = 0;
+  while (start < value.length && value[start] === '/') {
+    start += 1;
+  }
+  let end = value.length;
+  if (trimEnd) {
+    while (end > start && value[end - 1] === '/') {
+      end -= 1;
+    }
+  }
+  return value.slice(start, end);
+}
+
 /** Builds the effective 1C HTTP service route preview: `/hs/<rootURL><template>`. */
 export function buildEffectiveRoute(rootUrl: string, template: string): string {
-  const root = rootUrl.trim().replace(/^\/+|\/+$/g, '');
-  const tpl = template.trim().replace(/^\/+/, '');
+  const root = trimBoundarySlashes(rootUrl.trim(), true);
+  const tpl = trimBoundarySlashes(template.trim(), false);
   const prefix = root ? `/hs/${root}` : '/hs';
   return tpl ? `${prefix}/${tpl}` : prefix;
 }
@@ -260,5 +274,33 @@ export function formatRoutesSummary(model: HttpServiceModel): string {
 }
 
 function normalizeRouteKey(rawTemplate: string): string {
-  return rawTemplate.replace(/\{[^}]*\}/g, '{}').replace(/\/+/g, '/').replace(/\/$/, '').toLocaleLowerCase('en-US');
+  let out = '';
+  let prevSlash = false;
+  let i = 0;
+  while (i < rawTemplate.length) {
+    const ch = rawTemplate[i];
+    if (ch === '{') {
+      const close = rawTemplate.indexOf('}', i + 1);
+      if (close >= 0) {
+        out += '{}';
+        prevSlash = false;
+        i = close + 1;
+        continue;
+      }
+    }
+    if (ch === '/') {
+      if (!prevSlash) {
+        out += '/';
+        prevSlash = true;
+      }
+    } else {
+      out += ch;
+      prevSlash = false;
+    }
+    i += 1;
+  }
+  if (out.endsWith('/')) {
+    out = out.slice(0, -1);
+  }
+  return out.toLocaleLowerCase('en-US');
 }

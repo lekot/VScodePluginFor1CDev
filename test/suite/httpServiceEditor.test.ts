@@ -250,6 +250,9 @@ suite('HTTPService specialized editor (Issue #31)', () => {
     assert.deepStrictEqual(extractUrlTemplateParams('/orders/{orderId}/items/{itemId}'), ['orderId', 'itemId']);
     assert.strictEqual(buildEffectiveRoute('api/v1/', 'items/{id}'), '/hs/api/v1/items/{id}');
     assert.strictEqual(buildEffectiveRoute('/api/', '/orders'), '/hs/api/orders');
+    assert.strictEqual(buildEffectiveRoute('///api/v1///', '///items/{id}'), '/hs/api/v1/items/{id}');
+    assert.strictEqual(buildEffectiveRoute('///', '///'), '/hs');
+    assert.strictEqual(buildEffectiveRoute('', '/health'), '/hs/health');
 
     const badModel = {
       mode: 'editable' as const,
@@ -303,6 +306,32 @@ suite('HTTPService specialized editor (Issue #31)', () => {
     assert.ok(summary.includes('GET'));
     assert.ok(summary.includes('/hs/api/v1/items/{id}'));
     assert.ok(summary.includes('ItemsGet'));
+
+    // Route normalization edge cases: redundant/trailing slashes, case, placeholder names, adjacent params, unclosed '{'
+    const dupRouteModel = {
+      mode: 'editable' as const,
+      id: '11111111-1111-4111-8111-111111111111',
+      name: 'Api',
+      synonyms: [],
+      comment: '',
+      rootURL: 'api',
+      reuseSessions: 'AutoUse' as const,
+      sessionMaxAge: 20,
+      urlTemplates: [
+        { id: 't1', name: 'OrdersA', synonyms: [], comment: '', template: '//Orders///{orderId}/', methods: [] },
+        { id: 't2', name: 'OrdersB', synonyms: [], comment: '', template: '/orders/{id}', methods: [] },
+        { id: 't3', name: 'PairA', synonyms: [], comment: '', template: '/{a}{b}', methods: [] },
+        { id: 't4', name: 'PairB', synonyms: [], comment: '', template: '/{x}{y}', methods: [] },
+        { id: 't5', name: 'OpenA', synonyms: [], comment: '', template: '/open/{unclosed', methods: [] },
+        { id: 't6', name: 'OpenB', synonyms: [], comment: '', template: '/open/{other', methods: [] },
+        { id: 't7', name: 'EmptyBraces', synonyms: [], comment: '', template: '/empty/{}', methods: [] },
+      ],
+    };
+    const dupDiags = validateHttpServiceModel(dupRouteModel);
+    const dupPaths = dupDiags.filter((d) => d.code === 'DUPLICATE_TEMPLATE_PATH').map((d) => d.templateName);
+    assert.deepStrictEqual(dupPaths, ['OrdersB', 'PairB']);
+    const malformed = dupDiags.filter((d) => d.code === 'MALFORMED_TEMPLATE_PARAMS').map((d) => d.templateName);
+    assert.deepStrictEqual(malformed, ['OpenA', 'OpenB', 'EmptyBraces']);
   });
 
   test('resolves Module.bsl paths, inspects Russian/Latin handlers, and generates valid BSL handler stub', async () => {
