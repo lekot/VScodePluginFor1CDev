@@ -107,6 +107,7 @@ export function showConfigurationCompareLoading(
       renderHtml: false,
       alreadyReady: true,
       generation: loadState.generation,
+      extensionUri: context.extensionUri,
     });
   };
 

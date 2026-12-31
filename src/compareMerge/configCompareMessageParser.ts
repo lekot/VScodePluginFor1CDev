@@ -38,8 +38,9 @@ export function parseWebviewMessage(message: unknown): ConfigCompareWebviewToHos
           }
         : undefined;
     case 'openBslModuleDiff':
+    case 'openVisualDiff':
       return hasOnlyKeys(message, ['type', 'nodeId']) && typeof message.nodeId === 'string' && message.nodeId.length > 0
-        ? { type: 'openBslModuleDiff', nodeId: message.nodeId }
+        ? { type: message.type, nodeId: message.nodeId }
         : undefined;
     case 'selectionChanged':
     case 'createPreview':

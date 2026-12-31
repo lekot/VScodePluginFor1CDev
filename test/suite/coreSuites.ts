@@ -99,6 +99,8 @@ export const coreSuiteFiles: string[] = [
   'suite/mxlWebviewHtml.test.js',
   'suite/templateEditor.test.js',
   'suite/templateDiff.test.js',
+  'suite/formDiff.test.js',
+  'suite/compareVisualDiff.test.js',
   'suite/dcsEditor.test.js',
   'suite/buildDistCleanup.test.js',
   'suite/coreSuiteRegistration.test.js',

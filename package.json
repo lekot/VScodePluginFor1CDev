@@ -1250,6 +1250,12 @@
         "command": "1c-template-editor.compareFiles",
         "title": "CDT 41: Сравнить макеты",
         "category": "CDT 41"
+      },
+      {
+        "command": "1c-form-editor.compareWithHead",
+        "title": "CDT 41: Сравнить форму с HEAD",
+        "category": "CDT 41",
+        "icon": "$(git-compare)"
       }
     ],
     "customEditors": [
@@ -1461,6 +1467,11 @@
           "command": "1c-template-editor.compareFiles",
           "when": "resourceFilename == Template.xml",
           "group": "3_compare@2"
+        },
+        {
+          "command": "1c-form-editor.compareWithHead",
+          "when": "resourceFilename == Form.xml",
+          "group": "3_compare@3"
         }
       ],
       "editor/title": [
@@ -1472,6 +1483,11 @@
         {
           "command": "1c-template-editor.compareWithHead",
           "when": "activeCustomEditorId == 1c-template-editor",
+          "group": "navigation"
+        },
+        {
+          "command": "1c-form-editor.compareWithHead",
+          "when": "activeCustomEditorId == 1c-form-editor",
           "group": "navigation"
         }
       ],

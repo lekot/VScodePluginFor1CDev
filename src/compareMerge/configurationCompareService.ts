@@ -34,6 +34,7 @@ import {
 import { CompareSession } from './domain/compareSession';
 import { resolveCustomBslModulePairs } from './bsl/bslCustomPairing';
 import { availablePairTargetsFromMetadata } from './customPairing';
+import { collectVisualArtifactComparisons } from './visualArtifactComparison';
 import type { CompareMessage, CompareSide, CustomMetadataPair, MetadataIdentity } from './domain/compareContracts';
 import {
   appendHashedBslArtifacts,
@@ -735,6 +736,7 @@ async function buildConfigurationCompareState(
       candidateFactories,
       mergeableNodeIds: [...candidateFactories.keys(), ...(rootPropertiesHostContext ? [...rootPropertiesHostContext.selectionsByNodeId.keys()] : [])],
       bslModuleComparisons,
+      visualArtifactComparisons: collectVisualArtifactComparisons({ root: projection.root, leftRootPath, rightRootPath }),
       customPairs: [...(input.customPairs ?? [])],
       availablePairTargets: availablePairTargetsFromMetadata(leftMetadata, rightMetadata),
       materializeSelection: (nodeIds) => materializeLinkedDesignerSelection(materializerContext, nodeIds),

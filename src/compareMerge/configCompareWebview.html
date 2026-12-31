@@ -836,6 +836,7 @@
       });
       row.addEventListener('dblclick', () => {
         if (node.kind === 'bslModule') openBslModuleDiff(node);
+        else if (visualDiffTargetForNode(node)) openVisualDiff(node);
       });
       return row;
     }
@@ -968,6 +969,8 @@
         state.detailKey = current.key;
         if (current.kind === 'bslModule' && canOpenBslModuleDiff(current) && isInteractive()) {
           openBslModuleDiff(current);
+        } else if (visualDiffTargetForNode(current) && isInteractive()) {
+          openVisualDiff(current);
         } else {
           renderDetails();
         }
@@ -1034,6 +1037,10 @@
       const contents = [title, grid];
       if (node.kind === 'bslModule') {
         contents.push(renderBslModuleDetails(node));
+      }
+      const visualTarget = visualDiffTargetForNode(node);
+      if (visualTarget) {
+        contents.push(renderVisualDiffAction(visualTarget));
       }
       if (node.replacement === true) {
         contents.push(renderReplacementAction(node));
@@ -1220,6 +1227,43 @@
       vscode.postMessage({ type: 'openBslModuleDiff', nodeId: node.key });
     }
 
+    function visualDiffTargetForNode(node) {
+      const map = state.payload?.visualDiffNodes;
+      if (!map || !node) return undefined;
+      if (map[node.key]) return { nodeId: node.key, kind: map[node.key] };
+      for (const id of node.canonicalNodeIds ?? []) {
+        if (map[id]) return { nodeId: id, kind: map[id] };
+      }
+      return undefined;
+    }
+
+    function renderVisualDiffAction(target) {
+      const section = document.createElement('section');
+      section.className = 'visual-diff-section';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'secondary visual-diff-action';
+      const labelByKind = {
+        form: 'Открыть визуальное сравнение формы',
+        dcs: 'Открыть визуальное сравнение СКД',
+        template: 'Открыть визуальное сравнение макета',
+      };
+      button.textContent = labelByKind[target.kind] ?? 'Открыть визуальное сравнение';
+      button.disabled = !isInteractive();
+      button.addEventListener('click', () => {
+        if (!isInteractive()) return;
+        vscode.postMessage({ type: 'openVisualDiff', nodeId: target.nodeId });
+      });
+      section.append(button);
+      return section;
+    }
+
+    function openVisualDiff(node) {
+      const target = visualDiffTargetForNode(node);
+      if (!isInteractive() || !target) return;
+      vscode.postMessage({ type: 'openVisualDiff', nodeId: target.nodeId });
+    }
+
     function detailField(parent, label, value) {
       if (!value) return;
       const key = document.createElement('span');
@@ -1236,6 +1280,7 @@
         metadataOwner: 'Объект метаданных', extensionMetadataObject: 'Объект расширения',
         xmlProperty: 'Свойство XML', bslRoutine: 'Процедура или функция BSL',
         bslModule: 'Модуль BSL', bslModuleContent: 'Содержимое модуля BSL',
+        formXml: 'Описание формы', dcsXml: 'Схема компоновки данных', fileArtifact: 'Файл объекта',
         diagnosticsGroup: 'Диагностика', displayGroup: 'Группа объектов', displayRoot: 'Корень сравнения',
         metadataTypeGroup: 'Тип метаданных', extensionSemanticFile: 'Файл расширения',
       };
