@@ -1,0 +1,103 @@
+name: Publish to Marketplace
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'GitHub Release tag to publish (defaults to latest release)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-marketplace-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish VSIX to VS Code Marketplace
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Resolve release tag
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${EVENT_TAG:-}}"
+          if [ -z "$TAG" ]; then
+            TAG="$(gh release view --json tagName -q .tagName)"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: $TAG"
+
+      - name: Download VSIX from GitHub Release (or build fallback)
+        id: vsix
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p vsix-artifact
+          if ! gh release download "$TAG" --pattern "*.vsix" --dir vsix-artifact; then
+            echo "No .vsix asset attached to $TAG; building from source..."
+            npm ci
+            npx --yes @vscode/vsce@4.1.1 package -o vsix-artifact/
+          fi
+          VSIX_PATH="$(ls -1 vsix-artifact/*.vsix | head -n 1)"
+          if [ -z "$VSIX_PATH" ] || [ ! -f "$VSIX_PATH" ]; then
+            echo "::error::No .vsix file found after download/build."
+            exit 1
+          fi
+          node scripts/check-vsix-icon.js "$VSIX_PATH"
+          echo "path=$VSIX_PATH" >> "$GITHUB_OUTPUT"
+          echo "Using VSIX: $VSIX_PATH"
+
+      - name: Publish to Visual Studio Marketplace
+        env:
+          VSIX_PATH: ${{ steps.vsix.outputs.path }}
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "${VSCE_PAT:-}" ]; then
+            echo "Publishing $TAG via VSCE_PAT..."
+            npx --yes @vscode/vsce@4.1.1 publish --packagePath "$VSIX_PATH" --skip-duplicate --pat "$VSCE_PAT"
+            echo "- VS Code Marketplace: published \`$TAG\` via \`VSCE_PAT\`." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Publishing $TAG via GitHub OIDC Trusted Publishing..."
+            npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath "$VSIX_PATH" --skip-duplicate
+            echo "- VS Code Marketplace: published \`$TAG\` via GitHub OIDC Trusted Publishing." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Publish to Open VSX (optional)
+        env:
+          VSIX_PATH: ${{ steps.vsix.outputs.path }}
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OVSX_PAT:-}" ]; then
+            echo "OVSX_PAT is not set; skipping Open VSX publish."
+            exit 0
+          fi
+          echo "Publishing $TAG to Open VSX..."
+          npx --yes ovsx publish "$VSIX_PATH" -p "$OVSX_PAT"
+          echo "- Open VSX: published \`$TAG\`." >> "$GITHUB_STEP_SUMMARY"
