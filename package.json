@@ -358,6 +358,29 @@
         "icon": "$(package)"
       },
       {
+        "command": "1c-metadata-tree.debug.startMeasure",
+        "title": "Отладка: Начать замер производительности",
+        "category": "CDT 41",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "1c-metadata-tree.debug.stopMeasure",
+        "title": "Отладка: Остановить замер производительности",
+        "category": "CDT 41",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "1c-metadata-tree.debug.openMeasureReport",
+        "title": "Отладка: Открыть форму замера производительности",
+        "category": "CDT 41",
+        "icon": "$(graph)"
+      },
+      {
+        "command": "1c-metadata-tree.debug.toggleMeasureDecorations",
+        "title": "Отладка: Подсветка замера в редакторе BSL",
+        "category": "CDT 41"
+      },
+      {
         "command": "1c-metadata-tree.viewChartOfCharacteristicTypesPredefined",
         "title": "ПВХ: Предопределённые виды",
         "category": "1C Metadata"
@@ -1884,6 +1907,23 @@
           "command": "1c-metadata-tree.showInterceptors",
           "when": "view == 1c-metadata-tree && viewItem =~ /MethodBsl/",
           "group": "3_extension@3"
+        }
+      ],
+      "debug/toolBar": [
+        {
+          "command": "1c-metadata-tree.debug.startMeasure",
+          "when": "debugType == 'bsl' && !1cMetadataTree.debugMeasureActive",
+          "group": "navigation@90"
+        },
+        {
+          "command": "1c-metadata-tree.debug.stopMeasure",
+          "when": "debugType == 'bsl' && 1cMetadataTree.debugMeasureActive",
+          "group": "navigation@90"
+        },
+        {
+          "command": "1c-metadata-tree.debug.openMeasureReport",
+          "when": "debugType == 'bsl'",
+          "group": "navigation@91"
         }
       ]
     },

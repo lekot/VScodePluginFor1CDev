@@ -19,7 +19,7 @@
       "reason": "Compare and merge execution engine (#201)"
     },
     "src/debug/bslDebugSession.ts": {
-      "maxLines": 1425,
+      "maxLines": 1424,
       "reason": "BSL debug adapter session implementation (#201)"
     },
     "src/debug/rdbg/rdbgXmlCodec.ts": {

@@ -157,3 +157,24 @@ export interface RdbgExceptionBreakpointState {
   analyzeErrorStr?: boolean;    // enable only when filters are present
   filters?: RdbgExceptionFilterItem[];
 }
+
+export interface RdbgPerformanceLine {
+  lineNo: number;
+  frequency: number;
+  durability: number;
+  pureDurability: number;
+  serverCallSignal: number;
+}
+
+export interface RdbgPerformanceModule {
+  moduleId: RdbgModuleId;
+  lines: RdbgPerformanceLine[];
+}
+
+export interface RdbgPerformanceInfo {
+  target: RdbgTargetInfo;
+  totalDurability: number;
+  totalIndepServerWorkTime: number;
+  performanceFrequency: number;
+  modules: RdbgPerformanceModule[];
+}

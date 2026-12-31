@@ -28,6 +28,7 @@ import { BslAttachConfiguration, BslLaunchConfiguration } from './types';
 import { DebuggeeLauncher, getFreePort } from './debuggeeLauncher';
 import { resolveModuleId, resolveBslPathFromRdbgModule, readExtensionName, ResolverConfigRoot } from './moduleIdResolver';
 import { BslLocalCandidate, extractLocalCandidatesFromBsl } from './bslSourceLocals';
+import { PerformanceMeasureSessionBridge } from './performanceMeasure/performanceMeasureSessionBridge';
 
 const FAST_EVALUATE_WAIT_MS = 500;
 const FULL_EVALUATE_WAIT_MS = 5000;
@@ -294,6 +295,7 @@ export class BslDebugSession extends DebugSession {
     private readonly _frameRefs = new ReferencesTable<FrameRef>();
     /** Maps DAP variablesReference → {threadId, frameLevel, path, view}. Cleared on continued. */
     private readonly _variableRefs = new ReferencesTable<VariableRef>();
+    private readonly _measureBridge = new PerformanceMeasureSessionBridge(() => this._client);
     private _isWebServer = false;
 
     constructor() {
@@ -621,28 +623,22 @@ export class BslDebugSession extends DebugSession {
         this.sendResponse(response);
     }
 
-    // -------------------------------------------------------------------------
     // Disconnect / Terminate
-    // -------------------------------------------------------------------------
-
-    protected async disconnectRequest(
-        response: DebugProtocol.DisconnectResponse,
-        _args: DebugProtocol.DisconnectArguments
-    ): Promise<void> {
-        await this._doDisconnect();
-        this.sendResponse(response);
+    protected async disconnectRequest(response: DebugProtocol.DisconnectResponse, _args: DebugProtocol.DisconnectArguments): Promise<void> {
+        await this._doDisconnect(); this.sendResponse(response);
     }
-
-    protected async terminateRequest(
-        response: DebugProtocol.TerminateResponse,
-        _args: DebugProtocol.TerminateArguments
-    ): Promise<void> {
-        await this._doDisconnect();
-        this.sendResponse(response);
+    protected async terminateRequest(response: DebugProtocol.TerminateResponse, _args: DebugProtocol.TerminateArguments): Promise<void> {
+        await this._doDisconnect(); this.sendResponse(response);
     }
-
+    protected async customRequest(command: string, response: DebugProtocol.Response, args: unknown): Promise<void> {
+        const outcome = await this._measureBridge.handleCustomRequest(command, args);
+        if (!outcome.handled) { this.sendErrorResponse(response, 1014, `Unsupported custom request: ${command}`); return; }
+        if (outcome.error) { this.sendErrorResponse(response, 1015, outcome.error); return; }
+        response.body = outcome.body; this.sendResponse(response);
+    }
     private async _doDisconnect(): Promise<void> {
         try {
+            await this._measureBridge.stopIfActive();
             this._client?.stopPolling();
             this._transport?.abortPending();
             if (this._client) {
@@ -1366,8 +1362,11 @@ export class BslDebugSession extends DebugSession {
             this.sendEvent(new TerminatedEvent());
         });
 
-        client.on('log', (msg: string) => {
-            this.sendEvent(new OutputEvent(`BSL Debug: ${msg}\n`, 'console'));
+        client.on('log', (msg: string) => { this.sendEvent(new OutputEvent(`BSL Debug: ${msg}\n`, 'console')); });
+        client.on('measureResult', (e) => {
+            void this._buildResolverRoots().then((roots) => {
+                this._measureBridge.emitMeasureEvent(e, roots, (ev) => this.sendEvent(new Event(ev.event, ev.body)));
+            }).catch(() => undefined);
         });
     }
 

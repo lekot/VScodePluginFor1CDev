@@ -10,6 +10,7 @@ import { EventEmitter } from 'events';
 import { RdbgTransport } from './rdbgTransport';
 import * as codec from './rdbgXmlCodec';
 import { RdbgTargetRef } from './rdbgXmlCodec';
+import { encodeSetMeasureMode } from './rdbgMeasureCodec';
 import {
     RdbgTargetInfo,
     RdbgBreakpointRequest,
@@ -33,6 +34,7 @@ import {
     RdbgRuntimeErrorEvent,
     RdbgBreakpointCorrectedEvent,
     RdbgExpressionEvaluatedEvent,
+    RdbgMeasureResultEvent,
 } from './rdbgEvents';
 
 function describeExpressionPath(path: SourceCalcItem[]): string {
@@ -62,6 +64,7 @@ export interface RdbgClient {
     on(event: 'runtimeError', listener: (e: RdbgRuntimeErrorEvent) => void): this;
     on(event: 'breakpointCorrected', listener: (e: RdbgBreakpointCorrectedEvent) => void): this;
     on(event: 'expressionEvaluated', listener: (e: RdbgExpressionEvaluatedEvent) => void): this;
+    on(event: 'measureResult', listener: (e: RdbgMeasureResultEvent) => void): this;
     on(event: 'error', listener: (err: Error) => void): this;
     on(event: 'log', listener: (msg: string) => void): this;
 
@@ -72,6 +75,7 @@ export interface RdbgClient {
     emit(event: 'runtimeError', e: RdbgRuntimeErrorEvent): boolean;
     emit(event: 'breakpointCorrected', e: RdbgBreakpointCorrectedEvent): boolean;
     emit(event: 'expressionEvaluated', e: RdbgExpressionEvaluatedEvent): boolean;
+    emit(event: 'measureResult', e: RdbgMeasureResultEvent): boolean;
     emit(event: 'error', err: Error): boolean;
     emit(event: 'log', msg: string): boolean;
 }
@@ -266,6 +270,14 @@ export class RdbgClient extends EventEmitter {
         this.emit('log', `[setExceptionBreakpoints] REQUEST: stopOnErrors=${state.stopOnErrors} analyzeErrorStr=${state.analyzeErrorStr ?? false} filters=${state.filters?.length ?? 0}`);
         await this.transport.send('setBreakOnRTE', body);
         this.emit('log', `[setExceptionBreakpoints] done`);
+    }
+
+    /** Starts (with UUID) or stops (without UUID) RDBG performance measurement mode. */
+    async setMeasureMode(measureModeSeanceId?: string): Promise<void> {
+        this.requireAttached('setMeasureMode');
+        const body = encodeSetMeasureMode(this.debugUiId, measureModeSeanceId, this._infobaseAlias);
+        this.emit('log', `[setMeasureMode] seanceId=${measureModeSeanceId ?? '<stop>'}`);
+        await this.transport.send('setMeasureMode', body);
     }
 
     // -----------------------------------------------------------------------
@@ -489,6 +501,9 @@ export class RdbgClient extends EventEmitter {
                 break;
             case 'expressionEvaluated':
                 this.emit('expressionEvaluated', event);
+                break;
+            case 'measureResult':
+                this.emit('measureResult', event);
                 break;
         }
     }
