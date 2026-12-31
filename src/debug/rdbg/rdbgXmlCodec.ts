@@ -37,7 +37,7 @@ import {
   SourceCalcItem,
   RdbgVariableNode,
   DecodedEvalResult,
-} from './rdbgTypes';
+} from './rdbgTypes'; import { decodeMeasureEvent } from './rdbgMeasureCodec';
 import {
   RdbgEvent,
   RdbgStoppedEvent,
@@ -1122,7 +1122,7 @@ export function decodePingEvents(xml: string): RdbgEvent[] {
         }];
       }
 
-      default:
+      case 'DBGUIExtCmdInfoMeasure': { const ev = decodeMeasureEvent(r, targetInfo, parseTargetId, parseModuleId); return ev ? [ev] : []; } default:
         // Unknown or unhandled event type — silently skip
         return [];
     }

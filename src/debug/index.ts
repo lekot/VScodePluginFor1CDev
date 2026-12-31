@@ -1,6 +1,10 @@
 import * as vscode from 'vscode';
 import { BslDebugSession } from './bslDebugSession';
 import { BslDebugConfigProvider } from './bslDebugConfigProvider';
+import {
+  PerformanceMeasureController,
+  setActivePerformanceMeasureController,
+} from './performanceMeasure/performanceMeasureController';
 
 export function registerDebugAdapter(context: vscode.ExtensionContext): void {
   const provider = new BslDebugConfigProvider();
@@ -17,4 +21,7 @@ export function registerDebugAdapter(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.debug.registerDebugAdapterDescriptorFactory('bsl', factory)
   );
+  const measureController = new PerformanceMeasureController();
+  setActivePerformanceMeasureController(measureController);
+  context.subscriptions.push(measureController);
 }

@@ -4,6 +4,7 @@ import {
   RdbgBreakpoint,
   RdbgEvalResult,
   RdbgCallStackItem,
+  RdbgPerformanceInfo,
 } from './rdbgTypes';
 
 export interface RdbgStoppedEvent {
@@ -52,6 +53,12 @@ export interface RdbgExpressionEvaluatedEvent {
   result: RdbgEvalResult;
 }
 
+export interface RdbgMeasureResultEvent {
+  type: 'measureResult';
+  targetId: string;
+  measure: RdbgPerformanceInfo;
+}
+
 export type RdbgEvent =
   | RdbgStoppedEvent
   | RdbgContinuedEvent
@@ -59,4 +66,5 @@ export type RdbgEvent =
   | RdbgTargetQuitEvent
   | RdbgRuntimeErrorEvent
   | RdbgBreakpointCorrectedEvent
-  | RdbgExpressionEvaluatedEvent;
+  | RdbgExpressionEvaluatedEvent
+  | RdbgMeasureResultEvent;

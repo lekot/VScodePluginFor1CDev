@@ -99,6 +99,7 @@ import type { StaticFormEditParams, StaticFormSelector, StaticFormValidateParams
 import { registerAgentSkdCommands } from './agentSkdCommands';
 import { registerAgentCompareCommands } from './agentCompareCommands';
 import { registerAgentDistributionCommands } from './agentDistributionCommands';
+import { registerAgentDebugMeasureCommands } from './agentDebugMeasureCommands';
 import type { SkdOperationsDeps } from './agentSkdOperations';
 import { XdtoAgentOperations } from './agentXdtoOperations';
 import type {
@@ -574,7 +575,6 @@ export function registerAgentCommands({
             return result;
         },
     );
-
 
     // ─── CFE project lifecycle ─────────────────────────────────────────────
 
@@ -1557,7 +1557,7 @@ export function registerAgentCommands({
         formsDiscoverCommand, formsLaunchCommand, formsStartCommand, formsStopCommand,
         formsShotCommand, formsStatusCommand, formsNativeCommand, formsInspectCommand, formsValidateCommand, formsEditCommand,
         syntaxHelpCommand,
-        ...skdCommands, ...compareCommands, ...distributionCommands,
+        ...skdCommands, ...compareCommands, ...distributionCommands, ...registerAgentDebugMeasureCommands({ debugRegistry }),
         listXdtoPackagesCommand, getXdtoPackageCommand, exportXdtoXsdCommand,
         importXdtoXsdCommand, createXdtoFromXsdCommand, compareXdtoPackageCommand, mergeXdtoPackageCommand,
         supportGetStatusCommand, supportSetObjectModeCommand,
