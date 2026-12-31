@@ -5,12 +5,8 @@ import { compareCodeUnits } from '../utils/compareCodeUnits';
 import type { CompareTreeNode, CompareTreeStats } from './compareTreeTypes';
 import type { CompareBuildOptions } from './compareProgress';
 import type { CompareTreeProjection } from './projection/compareTreeProjection';
-import {
-  listCanonicalBslModuleComparisonNodeIds,
-  resolveVerifiedBslModuleComparison,
-  type BslModuleComparisonReference,
-  type BslModuleComparisonResolution,
-} from './bsl/bslModuleComparison';
+import { listCanonicalBslModuleComparisonNodeIds, resolveVerifiedBslModuleComparison, type BslModuleComparisonReference, type BslModuleComparisonResolution } from './bsl/bslModuleComparison';
+import { listVisualArtifactDiffKinds, resolveVisualArtifactComparison, type VisualArtifactComparisonReference, type VisualArtifactComparisonResolution, type VisualArtifactDiffKind } from './visualArtifactComparison';
 import { CompareSession } from './domain/compareSession';
 import type { CompareMessage, CustomMetadataPair } from './domain/compareContracts';
 import {
@@ -64,6 +60,7 @@ export interface ConfigCompareWebviewPayload {
   strategy?: CompareJoinStrategy;
   comparisonInfo?: ConfigurationCompareInfo;
   bslModuleDiffNodeIds?: string[];
+  visualDiffNodes?: Record<string, VisualArtifactDiffKind>;
   customPairs?: readonly CustomMetadataPair[];
 }
 
@@ -181,13 +178,7 @@ export type ExecutableCandidateFactoryResult =
     };
 
 export type ExecutableCandidateFactory = () => Promise<ExecutableCandidateFactoryResult>;
-
-export type WorkspaceSelectionMaterializer = (
-  nodeIds: readonly string[]
-) => Promise<
-  | { ok: true; candidates: readonly MergeCandidate[] }
-  | { ok: false; diagnostics: CompareMessage[] }
->;
+export type WorkspaceSelectionMaterializer = (nodeIds: readonly string[]) => Promise<{ ok: true; candidates: readonly MergeCandidate[] } | { ok: false; diagnostics: CompareMessage[] }>;
 
 export interface ConfigurationCompareWorkspaceState {
   session: CompareSession;
@@ -197,11 +188,9 @@ export interface ConfigurationCompareWorkspaceState {
   mergeableNodeIds?: readonly string[];
   comparisonInfo?: ConfigurationCompareInfo;
   bslModuleComparisons?: ReadonlyMap<string, BslModuleComparisonReference>;
+  visualArtifactComparisons?: ReadonlyMap<string, VisualArtifactComparisonReference>;
   customPairs?: readonly CustomMetadataPair[];
-  availablePairTargets?: {
-    left: readonly PairPickCandidate[];
-    right: readonly PairPickCandidate[];
-  };
+  availablePairTargets?: { left: readonly PairPickCandidate[]; right: readonly PairPickCandidate[] };
 }
 
 export interface ConfigurationCompareWorkspaceInput extends ConfigurationCompareWorkspaceState {
@@ -211,11 +200,7 @@ export interface ConfigurationCompareWorkspaceInput extends ConfigurationCompare
   backupRootPath: string;
   mutationEngine?: ConfigurationMutationEngine;
   configurationId?: ConfigurationId;
-  refreshWorkspace?: (
-    strategy: CompareJoinStrategy,
-    options?: CompareBuildOptions,
-    customPairs?: readonly CustomMetadataPair[]
-  ) => Promise<ConfigurationCompareWorkspaceState>;
+  refreshWorkspace?: (strategy: CompareJoinStrategy, options?: CompareBuildOptions, customPairs?: readonly CustomMetadataPair[]) => Promise<ConfigurationCompareWorkspaceState>;
   createPreview?: typeof createMergePreview;
   validatePreflight?: typeof validateMergePreflight;
   executeMerge?: (input: MergeExecutorInput) => Promise<MergeExecutionResult>;
@@ -237,11 +222,7 @@ export class ConfigurationCompareWorkspace {
   private readonly backupRootPath: string;
   private readonly mutationEngine?: ConfigurationMutationEngine;
   private readonly configurationId?: ConfigurationId;
-  private readonly refreshWorkspace?: (
-    strategy: CompareJoinStrategy,
-    options?: CompareBuildOptions,
-    customPairs?: readonly CustomMetadataPair[]
-  ) => Promise<ConfigurationCompareWorkspaceState>;
+  private readonly refreshWorkspace?: (strategy: CompareJoinStrategy, options?: CompareBuildOptions, customPairs?: readonly CustomMetadataPair[]) => Promise<ConfigurationCompareWorkspaceState>;
   private readonly createPreview: typeof createMergePreview;
   private readonly validatePreflight: typeof validateMergePreflight;
   private readonly executeMerge: (input: MergeExecutorInput) => Promise<MergeExecutionResult>;
@@ -252,6 +233,7 @@ export class ConfigurationCompareWorkspace {
   private nodesById = new Map<string, CompareTreeNode>();
   private comparisonInfo?: ConfigurationCompareInfo;
   private bslModuleComparisons: ReadonlyMap<string, BslModuleComparisonReference> = new Map();
+  private visualArtifactComparisons: ReadonlyMap<string, VisualArtifactComparisonReference> = new Map();
   private customPairs: CustomMetadataPair[] = [];
   private committedCustomPairs: CustomMetadataPair[] = [];
   private availablePairTargets: { left: readonly PairPickCandidate[]; right: readonly PairPickCandidate[] } = { left: [], right: [] };
@@ -293,6 +275,7 @@ export class ConfigurationCompareWorkspace {
       strategy: this.strategy,
       comparisonInfo: this.comparisonInfo,
       bslModuleDiffNodeIds: this.listBslModuleComparisonNodeIds(),
+      visualDiffNodes: this.listVisualArtifactDiffNodes(),
       customPairs: this.customPairs.map((pair) => ({ ...pair })),
     };
   }
@@ -338,6 +321,16 @@ export class ConfigurationCompareWorkspace {
     return result.ok
       ? { ok: true, payload: result.payload, diagnostics: [] }
       : { ok: false, payload: this.payload, diagnostics: result.diagnostics };
+  }
+
+  listVisualArtifactDiffNodes(): Record<string, VisualArtifactDiffKind> {
+    if (this.disposed || this.locked || this.visualArtifactComparisons.size === 0) { return {}; }
+    return listVisualArtifactDiffKinds(this.projection.root, this.visualArtifactComparisons);
+  }
+
+  async resolveVisualArtifactComparison(nodeId: string): Promise<VisualArtifactComparisonResolution> {
+    if (this.unavailableDiagnostic()) { return { ok: false, message: 'Обновите сравнение перед открытием визуального сравнения.' }; }
+    return resolveVisualArtifactComparison({ nodeId, reference: this.visualArtifactComparisons.get(nodeId), leftRootPath: this.leftRootPath, rightRootPath: this.rightRootPath });
   }
 
   listBslModuleComparisonNodeIds(): string[] {
@@ -893,6 +886,7 @@ export class ConfigurationCompareWorkspace {
     this.mergeableNodeIds = [];
     this.nodesById.clear();
     this.bslModuleComparisons = new Map();
+    this.visualArtifactComparisons = new Map();
   }
 
   private availableMergeableNodeIds(): string[] {
@@ -913,6 +907,7 @@ export class ConfigurationCompareWorkspace {
     this.nodesById = buildNodeIndex(state.projection.root);
     this.comparisonInfo = state.comparisonInfo;
     this.bslModuleComparisons = new Map(state.bslModuleComparisons ?? []);
+    this.visualArtifactComparisons = new Map(state.visualArtifactComparisons ?? []);
     if (state.customPairs !== undefined) {
       this.customPairs = state.customPairs.map((pair) => ({ ...pair }));
       this.committedCustomPairs = state.customPairs.map((pair) => ({ ...pair }));

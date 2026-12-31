@@ -57,6 +57,7 @@ import {
   TemplateEditorProvider,
 } from '../templateEditor/templateEditorProvider';
 import { registerTemplateDiffCommands } from '../templateEditor/templateDiffPanel';
+import { registerFormDiffCommands } from '../formEditor/formDiffPanel';
 import { INFOBASE_TREE_VIEW_ID, InfobaseTreeDataProvider } from '../infobases/infobaseTreeProvider';
 import { registerIbcmdInfobaseHooks } from '../services/ibcmdService';
 import { resetIbcmdService } from '../services/ibcmd/ibcmdServiceSingleton';
@@ -769,6 +770,9 @@ export class ExtensionCompositionRoot implements vscode.Disposable {
     );
     for (const disposable of registerTemplateDiffCommands(this.context.extensionUri)) {
       this.registerDisposable('templateDiffCommand', disposable);
+    }
+    for (const disposable of registerFormDiffCommands(this.context.extensionUri)) {
+      this.registerDisposable('formDiffCommand', disposable);
     }
   }
 

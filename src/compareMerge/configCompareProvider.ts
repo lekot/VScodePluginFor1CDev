@@ -8,6 +8,8 @@ import { renderSecureWebviewHtml } from '../utils/webviewSecurity';
 import type { MutationFailureProjection } from '../services/configurationSession/mutationReceiptError';
 import type { BslModuleComparisonResolution } from './bsl/bslModuleComparison';
 import { createBslModuleDiffController, type BslModuleDiffController } from './configCompareModuleDiff';
+import { createVisualArtifactDiffController, type VisualArtifactDiffController } from './configCompareVisualDiff';
+import type { VisualArtifactComparisonResolution } from './visualArtifactComparison';
 import type { CompareTreeNode } from './compareTreeTypes';
 import { parseWebviewMessage } from './configCompareMessageParser';
 export { parseWebviewMessage } from './configCompareMessageParser';
@@ -75,6 +77,7 @@ export type ConfigCompareWorkspaceLike = Pick<
 > & {
   listMergeableNodeIds?: () => string[];
   resolveBslModuleComparison?: (nodeId: string) => Promise<BslModuleComparisonResolution>;
+  resolveVisualArtifactComparison?: (nodeId: string) => Promise<VisualArtifactComparisonResolution>;
   setStrategy?: (
     strategy: CompareJoinStrategy,
     options?: CompareBuildOptions
@@ -94,6 +97,7 @@ export interface BindConfigurationCompareWebviewOptions {
   renderHtml?: boolean;
   alreadyReady?: boolean;
   generation?: number;
+  extensionUri?: vscode.Uri;
 }
 
 interface ControllerState {
@@ -146,7 +150,7 @@ export function showConfigurationCompare(
     }
   );
 
-  bindConfigurationCompareWebview(panel, workspace, title);
+  bindConfigurationCompareWebview(panel, workspace, title, { extensionUri: context.extensionUri });
   return panel;
 }
 
@@ -174,6 +178,7 @@ export function bindConfigurationCompareWebview(
   let panelDisposed = false;
   let controllerDisposed = false;
   const moduleDiffController = createBslModuleDiffController(Boolean(workspace.resolveBslModuleComparison));
+  const visualDiffController = createVisualArtifactDiffController(options.extensionUri);
 
   const disposeController = (): void => {
     if (controllerDisposed) {return;}
@@ -184,6 +189,7 @@ export function bindConfigurationCompareWebview(
     if (progressTimer !== undefined) {clearTimeout(progressTimer);}
     progressTimer = undefined;
     moduleDiffController.dispose();
+    visualDiffController.dispose();
   };
 
   const publishLoadState = async (message: ConfigCompareLoadStateMessage): Promise<void> => {
@@ -426,6 +432,7 @@ export function bindConfigurationCompareWebview(
           state,
           message,
           moduleDiffController,
+          visualDiffController,
           () => panelDisposed || controllerDisposed
         );
       }
@@ -469,6 +476,7 @@ async function handleWebviewMessage(
   state: ControllerState,
   message: ConfigCompareWebviewToHostMessage,
   moduleDiffController: BslModuleDiffController,
+  visualDiffController: VisualArtifactDiffController,
   isDisposed: () => boolean
 ): Promise<void> {
   if (state.busy && message.type !== 'ready') {
@@ -503,6 +511,18 @@ async function handleWebviewMessage(
       return;
     case 'openBslModuleDiff':
       await moduleDiffController.open({
+        webview,
+        workspace,
+        title,
+        state,
+        nodeId: message.nodeId,
+        isDisposed,
+        postState: () => postState(webview, workspace, title, state),
+        postError: (errorMessage) => postError(webview, errorMessage, [], workspace.payload.locked),
+      });
+      return;
+    case 'openVisualDiff':
+      await visualDiffController.open({
         webview,
         workspace,
         title,
@@ -771,6 +791,7 @@ export function toWebviewPayload(
     locked: lockedOverride ?? payload.locked,
     strategy: payload.strategy ?? 'right',
     bslModuleDiffNodeIds: [...(payload.bslModuleDiffNodeIds ?? [])],
+    visualDiffNodes: payload.visualDiffNodes ? { ...payload.visualDiffNodes } : undefined,
     customPairs: payload.customPairs?.map((pair) => ({ ...pair })),
     executableNodeIds: [...executableNodeIds],
     ...summarizeCanonicalSelection(payload.root, executableNodeIds),

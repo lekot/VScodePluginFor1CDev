@@ -1,6 +1,7 @@
 import type { CompareTreeStats } from './compareTreeTypes';
 import type { CompareDisplayNode } from './projection/compareDisplayTree';
 import type { CompareMessage, CustomMetadataPair } from './domain/compareContracts';
+import type { VisualArtifactDiffKind } from './visualArtifactComparison';
 import type {
   CompareJoinStrategy,
   ConfigurationCompareInfo,
@@ -18,6 +19,7 @@ export type ConfigCompareWebviewToHostMessage =
   | { type: 'addCustomPair'; leftQualifiedName?: string; rightQualifiedName?: string }
   | { type: 'removeCustomPair'; leftQualifiedName: string; rightQualifiedName: string }
   | { type: 'openBslModuleDiff'; nodeId: string }
+  | { type: 'openVisualDiff'; nodeId: string }
   | { type: 'selectionChanged'; nodeIds: string[] }
   | { type: 'createPreview'; nodeIds: string[] }
   | { type: 'approvePreview'; previewId: string }
@@ -38,6 +40,7 @@ export interface ConfigCompareWebviewPayloadDto {
   unresolvedConflictCount?: number;
   comparisonInfo?: ConfigurationCompareInfo;
   bslModuleDiffNodeIds?: string[];
+  visualDiffNodes?: Readonly<Record<string, VisualArtifactDiffKind>>;
   customPairs?: readonly CustomMetadataPair[];
 }
 

@@ -40,9 +40,31 @@ export const DCS_CORE_SCRIPTS = [
 
 export const DCS_CORE_STYLES = ['template.css', 'dcs.css', 'dcs-edit.css', 'host/host.css'];
 
+/** Modules the managed form comparison view loads, in dependency order. */
+export const FORM_DIFF_CORE_SCRIPTS = [
+  'host/pictures.js',
+  'xml-util.js',
+  'diff-nav.js',
+  'form-preview.js',
+  'form-edit.js',
+  'form-diff.js',
+  'form-diff-view.js',
+];
+
+export const FORM_DIFF_CORE_STYLES = ['form-diff.css', 'host/host.css'];
+
 /** True when an Ext/Template.xml holds a data composition schema rather than a spreadsheet. */
 export function isDataCompositionSchema(xml: string): boolean {
-  // Walk the prolog once so untrusted comments cannot trigger regex backtracking.
+  return hasXmlRootLocalName(xml, 'DataCompositionSchema');
+}
+
+/** True when an XML document has a Form root element (with or without namespace prefix). */
+export function isFormXml(xml: string): boolean {
+  return hasXmlRootLocalName(xml, 'Form');
+}
+
+/** Walks the XML prolog linearly so untrusted comments cannot trigger regex backtracking. */
+function hasXmlRootLocalName(xml: string, expectedLocalName: string): boolean {
   let at = skipWhitespace(xml, 0);
   if (xml.charAt(at) === '\uFEFF') {
     at = skipWhitespace(xml, at + 1);
@@ -76,13 +98,12 @@ export function isDataCompositionSchema(xml: string): boolean {
   const rootStart = prefixEnd > nameStart && xml.charAt(prefixEnd) === ':'
     ? prefixEnd + 1
     : nameStart;
-  const rootName = 'DataCompositionSchema';
-  if (!xml.startsWith(rootName, rootStart)) {
+  if (!xml.startsWith(expectedLocalName, rootStart)) {
     return false;
   }
 
-  const delimiter = xml.charAt(rootStart + rootName.length);
-  return delimiter === '>' || isWhitespace(delimiter);
+  const delimiter = xml.charAt(rootStart + expectedLocalName.length);
+  return delimiter === '>' || delimiter === '/' || isWhitespace(delimiter);
 }
 
 function skipWhitespace(xml: string, at: number): number {
