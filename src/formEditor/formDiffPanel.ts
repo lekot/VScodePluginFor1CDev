@@ -85,24 +85,43 @@ function targetFormUri(arg: unknown): vscode.Uri | undefined {
   return undefined;
 }
 
-async function readOptionalCurrentFile(filePath: string): Promise<string | undefined> {
+async function readOptionalCurrentFile(
+  filePath: string,
+  reader: typeof readCurrent,
+): Promise<string | undefined> {
   try {
-    return await readCurrent(vscode.Uri.file(filePath));
+    return await reader(vscode.Uri.file(filePath));
   } catch {
     return undefined;
   }
 }
 
-async function readOptionalHeadFile(filePath: string, token: LinkedCancellation): Promise<string | undefined> {
+async function readOptionalHeadFile(
+  filePath: string,
+  token: LinkedCancellation,
+  reader: typeof readGitHead,
+): Promise<string | undefined> {
   try {
-    return await readGitHead(filePath, { token });
+    return await reader(filePath, { token });
   } catch {
     return undefined;
   }
+}
+
+export interface RegisterFormDiffCommandsDeps {
+  readonly readGitHead?: typeof readGitHead;
+  readonly readCurrent?: typeof readCurrent;
+  readonly showFormDiff?: typeof showFormDiff;
 }
 
 /** Registers «compare Form.xml with Git HEAD» command. */
-export function registerFormDiffCommands(extensionUri: vscode.Uri): vscode.Disposable[] {
+export function registerFormDiffCommands(
+  extensionUri: vscode.Uri,
+  deps: RegisterFormDiffCommandsDeps = {},
+): vscode.Disposable[] {
+  const readHead = deps.readGitHead ?? readGitHead;
+  const readCurrentFile = deps.readCurrent ?? readCurrent;
+  const openDiff = deps.showFormDiff ?? showFormDiff;
   const revisions = new TemplateRevisionContentProvider();
   const disposables: vscode.Disposable[] = [];
   const register = (factory: () => vscode.Disposable): void => {
@@ -128,17 +147,17 @@ export function registerFormDiffCommands(extensionUri: vscode.Uri): vscode.Dispo
           const modulePath = path.join(path.dirname(uri.fsPath), 'Form', 'Module.bsl');
           try {
             const [base, current, baseModule, currentModule] = await Promise.all([
-              readGitHead(uri.fsPath, { token: cancellation }),
-              readCurrent(uri),
-              readOptionalHeadFile(modulePath, cancellation),
-              readOptionalCurrentFile(modulePath),
+              readHead(uri.fsPath, { token: cancellation }),
+              readCurrentFile(uri),
+              readOptionalHeadFile(modulePath, cancellation, readHead),
+              readOptionalCurrentFile(modulePath, readCurrentFile),
             ]);
             if (token.isCancellationRequested) {
               return;
             }
             const name = path.basename(uri.fsPath);
             const leftUri = revisions.remember(base, name);
-            showFormDiff(
+            openDiff(
               extensionUri,
               `${name}: HEAD ↔ текущий`,
               {

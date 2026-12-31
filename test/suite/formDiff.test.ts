@@ -4,7 +4,7 @@ import * as path from 'path';
 import { JSDOM } from 'jsdom';
 import '../helpers/vscodeStubRegister';
 import * as vscode from 'vscode';
-import { resetVscodeTestState } from '../helpers/vscodeModuleStub';
+import { resetVscodeTestState, vscodeTestState } from '../helpers/vscodeModuleStub';
 import {
   FORM_DIFF_CORE_SCRIPTS,
   FORM_DIFF_CORE_STYLES,
@@ -13,6 +13,7 @@ import {
 } from '../../src/templateEditor/previewCoreHtml';
 import {
   FORM_REVISION_SCHEME,
+  registerFormDiffCommands,
   showFormDiff,
 } from '../../src/formEditor/formDiffPanel';
 
@@ -259,6 +260,108 @@ suite('Form visual semantic diff (BslEdit preview-core)', () => {
       vscodeApi.window.createWebviewPanel = origCreatePanel;
       vscodeApi.commands.executeCommand = origExec;
       vscodeApi.Uri.joinPath = origJoinPath;
+    }
+  });
+
+  test('registerFormDiffCommands compares Form.xml and optional Module.bsl with HEAD, warns on invalid URI, and handles errors/cancel', async () => {
+    const vscodeApi = require('vscode') as {
+      window: { withProgress: unknown; tabGroups?: unknown };
+      workspace: { registerTextDocumentContentProvider?: unknown };
+      Uri: unknown;
+    };
+    const origWithProgress = vscodeApi.window.withProgress;
+    const origTabGroups = vscodeApi.window.tabGroups;
+    const origRegProvider = vscodeApi.workspace.registerTextDocumentContentProvider;
+    const origUri = vscodeApi.Uri;
+
+    class MockUri {
+      constructor(readonly scheme: string, readonly fsPath: string) {}
+      toString(): string { return `${this.scheme}://${this.fsPath}`; }
+      static file(fsPath: string): MockUri { return new MockUri('file', fsPath); }
+      static from(parts: { scheme: string; path: string }): MockUri { return new MockUri(parts.scheme, parts.path); }
+    }
+
+    let cancelled = false;
+    Reflect.set(vscodeApi, 'Uri', MockUri);
+    vscodeApi.workspace.registerTextDocumentContentProvider = () => ({ dispose: () => undefined });
+    vscodeApi.window.tabGroups = { activeTabGroup: { activeTab: undefined } };
+    vscodeApi.window.withProgress = async (
+      _opts: unknown,
+      task: (progress: unknown, token: { isCancellationRequested: boolean; onCancellationRequested: () => { dispose(): void } }) => Promise<void>,
+    ) => {
+      await task({}, {
+        get isCancellationRequested() { return cancelled; },
+        onCancellationRequested: () => ({ dispose: () => undefined }),
+      });
+    };
+
+    const opened: Array<{ title: string; leftMod?: string; rightMod?: string }> = [];
+    let readHeadImpl: (filePath: string) => Promise<string> = async () => FORM_LEFT;
+    let readCurrentImpl: (uri: vscode.Uri) => Promise<string> = async () => FORM_RIGHT;
+
+    const extUri = new MockUri('file', 'C:/ext') as unknown as vscode.Uri;
+    const disposables = registerFormDiffCommands(extUri, {
+      readGitHead: async (filePath: string) => readHeadImpl(filePath),
+      readCurrent: async (uri: vscode.Uri) => readCurrentImpl(uri),
+      showFormDiff: (_ext, title, left, right) => {
+        opened.push({ title, leftMod: left.moduleText, rightMod: right.moduleText });
+        return {} as vscode.WebviewPanel;
+      },
+    });
+
+    try {
+      const handler = vscodeTestState.registeredCommandHandlers.get('1c-form-editor.compareWithHead') as
+        ((arg?: unknown) => Promise<void>);
+      assert.strictEqual(typeof handler, 'function');
+
+      // Missing URI -> warns
+      await handler(undefined);
+      assert.ok(vscodeTestState.warningLog.some((msg) => msg.includes('Form.xml')));
+
+      // Non-file URI -> warns
+      await handler(new MockUri('untitled', 'Form.xml'));
+      assert.strictEqual(opened.length, 0);
+
+      // Valid file URI with module
+      const formUri = new MockUri('file', 'C:\\cfg\\Catalogs\\Goods\\Forms\\Main\\Ext\\Form.xml');
+      readHeadImpl = async (p) => (p.endsWith('Module.bsl') ? MODULE_LEFT : FORM_LEFT);
+      readCurrentImpl = async (u) => (u.fsPath.endsWith('Module.bsl') ? MODULE_RIGHT : FORM_RIGHT);
+      await handler(formUri);
+      assert.strictEqual(opened.length, 1);
+      assert.strictEqual(opened[0].leftMod, MODULE_LEFT);
+      assert.strictEqual(opened[0].rightMod, MODULE_RIGHT);
+
+      // Missing optional module -> still opens diff without moduleText
+      readHeadImpl = async (p) => {
+        if (p.endsWith('Module.bsl')) { throw new Error('no module in HEAD'); }
+        return FORM_LEFT;
+      };
+      readCurrentImpl = async (u) => {
+        if (u.fsPath.endsWith('Module.bsl')) { throw new Error('no module on disk'); }
+        return FORM_RIGHT;
+      };
+      await handler(formUri);
+      assert.strictEqual(opened.length, 2);
+      assert.strictEqual(opened[1].leftMod, undefined);
+      assert.strictEqual(opened[1].rightMod, undefined);
+
+      // Error when reading Form.xml -> logs error toast
+      readHeadImpl = async () => { throw new Error('git boom'); };
+      await handler(formUri);
+      assert.ok(vscodeTestState.errorLog.some((msg) => msg.includes('git boom')));
+
+      // Cancelled before opening -> no new diff opened, no extra error toast
+      const errCount = vscodeTestState.errorLog.length;
+      cancelled = true;
+      await handler(formUri);
+      assert.strictEqual(opened.length, 2);
+      assert.strictEqual(vscodeTestState.errorLog.length, errCount);
+    } finally {
+      for (const d of disposables) { d.dispose(); }
+      vscodeApi.window.withProgress = origWithProgress;
+      vscodeApi.window.tabGroups = origTabGroups;
+      vscodeApi.workspace.registerTextDocumentContentProvider = origRegProvider;
+      Reflect.set(vscodeApi, 'Uri', origUri);
     }
   });
 });

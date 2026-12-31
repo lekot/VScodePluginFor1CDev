@@ -13,7 +13,10 @@ import {
   type VisualArtifactComparisonReference,
 } from '../../src/compareMerge/visualArtifactComparison';
 import { createVisualArtifactDiffController } from '../../src/compareMerge/configCompareVisualDiff';
-import { renderConfigCompareWebviewHtml } from '../../src/compareMerge/configCompareProvider';
+import {
+  bindConfigurationCompareWebview,
+  renderConfigCompareWebviewHtml,
+} from '../../src/compareMerge/configCompareProvider';
 import type { CompareTreeNode } from '../../src/compareMerge/compareTreeTypes';
 
 function makeTempDir(): string {
@@ -344,5 +347,238 @@ suite('Compare/Merge visual artifact diffs', () => {
     assert.ok(html.includes('visualDiffNodes'));
     assert.ok(html.includes('openVisualDiff'));
     assert.ok(html.includes('formXml:Catalog.Goods.Form.Main'));
+  });
+
+  test('covers owner fallback, DCS upgrade, sibling path derivation, error/traversal guards, and provider routing', async () => {
+    const leftRoot = makeTempDir();
+    const rightRoot = makeTempDir();
+    const outsideDir = makeTempDir();
+    tempDirs.push(leftRoot, rightRoot, outsideDir);
+
+    const siblingRel = path.join('Templates', 'Sheet', 'Ext', 'Template.xml');
+    writeFile(path.join(leftRoot, siblingRel), '<document/>');
+    writeFile(path.join(rightRoot, siblingRel), '<document/>');
+    const outsideMod = path.join(outsideDir, 'Module.bsl');
+    writeFile(outsideMod, '// outside');
+
+    const root: CompareTreeNode = {
+      id: 'root',
+      label: 'Root',
+      kind: 'configCompare',
+      status: 'changed',
+      children: [
+        {
+          id: 'owner:CommonForm.About',
+          label: 'CommonForm.About',
+          kind: 'metadataOwner',
+          status: 'leftOnly',
+          presentation: {
+            metadataType: 'CommonForm',
+            qualifiedName: 'CommonForm.About',
+            identities: [{ side: 'left', qualifiedName: 'CommonForm.About', filePath: path.join(leftRoot, 'CommonForms', 'About.xml') }],
+          },
+          children: [],
+        },
+        {
+          id: 'owner:CommonTemplate.Rep',
+          label: 'CommonTemplate.Rep',
+          kind: 'metadataOwner',
+          status: 'changed',
+          presentation: { metadataType: 'CommonTemplate', qualifiedName: 'CommonTemplate.Rep' },
+          children: [
+            {
+              id: 'tpl:1',
+              label: 'Template.xml',
+              kind: 'fileArtifact',
+              status: 'changed',
+              mergeState: { state: 'ready', targetFilePath: path.join(leftRoot, siblingRel) },
+              children: [],
+            },
+            {
+              id: 'dcs:1',
+              label: 'Схема',
+              kind: 'dcsXml',
+              status: 'changed',
+              mergeState: { state: 'ready', targetFilePath: path.join(leftRoot, siblingRel) },
+              children: [],
+            },
+          ],
+        },
+      ],
+    };
+
+    const refs = collectVisualArtifactComparisons({ root, leftRootPath: leftRoot, rightRootPath: rightRoot });
+    assert.strictEqual(refs.get('owner:CommonForm.About')?.kind, 'form');
+    assert.strictEqual(refs.get('owner:CommonTemplate.Rep')?.kind, 'dcs');
+    assert.strictEqual(refs.get('tpl:1')?.rightFilePath, path.join(rightRoot, siblingRel));
+
+    // resolveVisualArtifactComparison edge cases
+    assert.strictEqual((await resolveVisualArtifactComparison({ nodeId: 'x', leftRootPath: leftRoot, rightRootPath: rightRoot })).ok, false);
+    assert.strictEqual((await resolveVisualArtifactComparison({
+      nodeId: 'missing',
+      reference: { nodeId: 'missing', kind: 'form', label: 'Missing', leftFilePath: path.join(leftRoot, 'nope.xml') },
+      leftRootPath: leftRoot,
+      rightRootPath: rightRoot,
+    })).ok, false);
+    assert.strictEqual((await resolveVisualArtifactComparison({
+      nodeId: 'mod-evil',
+      reference: {
+        nodeId: 'mod-evil',
+        kind: 'form',
+        label: 'ModEvil',
+        leftFilePath: path.join(leftRoot, siblingRel),
+        leftModulePath: outsideMod,
+      },
+      leftRootPath: leftRoot,
+      rightRootPath: rightRoot,
+    })).ok, false);
+    assert.strictEqual((await resolveVisualArtifactComparison({
+      nodeId: 'dir-err',
+      reference: { nodeId: 'dir-err', kind: 'template', label: 'DirErr', leftFilePath: path.dirname(path.join(leftRoot, siblingRel)) },
+      leftRootPath: leftRoot,
+      rightRootPath: rightRoot,
+    })).ok, false);
+
+    // Controller error branches & SnapshotTextProvider
+    const vscodeApi = vscode as unknown as {
+      workspace: { registerTextDocumentContentProvider?: unknown };
+    };
+    const origReg = vscodeApi.workspace.registerTextDocumentContentProvider;
+    let capturedProvider: vscode.TextDocumentContentProvider | undefined;
+    vscodeApi.workspace.registerTextDocumentContentProvider = (_scheme: string, provider: vscode.TextDocumentContentProvider) => {
+      capturedProvider = provider;
+      return { dispose: () => undefined };
+    };
+
+    try {
+      const extUri = { scheme: 'file', fsPath: 'C:/ext', path: '/ext' } as unknown as vscode.Uri;
+      const errors: string[] = [];
+      const controller = createVisualArtifactDiffController(extUri, {
+        showFormDiff: () => { throw new Error('panel boom'); },
+        showTemplateDiff: () => undefined,
+      });
+      const busyState = { busy: true };
+      await controller.open({
+        webview: { postMessage: async () => true },
+        workspace: { payload: { locked: false, visualDiffNodes: { f1: 'form' } } },
+        title: 'Compare',
+        state: busyState,
+        nodeId: 'f1',
+        isDisposed: () => false,
+        postState: async () => undefined,
+        postError: async (msg) => { errors.push(msg); },
+      });
+      assert.strictEqual(busyState.busy, true);
+
+      const state = { busy: false };
+      await controller.open({
+        webview: { postMessage: async () => true },
+        workspace: { payload: { locked: false, visualDiffNodes: {} } },
+        title: 'Compare',
+        state,
+        nodeId: 'unknown',
+        isDisposed: () => false,
+        postState: async () => undefined,
+        postError: async (msg) => { errors.push(msg); },
+      });
+      await controller.open({
+        webview: { postMessage: async () => true },
+        workspace: {
+          payload: { locked: false, visualDiffNodes: { f1: 'form' } },
+          resolveVisualArtifactComparison: async () => { throw new Error('read boom'); },
+        },
+        title: 'Compare',
+        state,
+        nodeId: 'f1',
+        isDisposed: () => false,
+        postState: async () => undefined,
+        postError: async (msg) => { errors.push(msg); },
+      });
+      await controller.open({
+        webview: { postMessage: async () => true },
+        workspace: {
+          payload: { locked: false, visualDiffNodes: { f1: 'form' } },
+          resolveVisualArtifactComparison: async () => ({ ok: false, message: 'bad snap' }),
+        },
+        title: 'Compare',
+        state,
+        nodeId: 'f1',
+        isDisposed: () => false,
+        postState: async () => undefined,
+        postError: async (msg) => { errors.push(msg); },
+      });
+      await controller.open({
+        webview: { postMessage: async () => true },
+        workspace: {
+          payload: { locked: false, visualDiffNodes: { f1: 'form' } },
+          resolveVisualArtifactComparison: async () => ({
+            ok: true,
+            snapshot: { kind: 'form', label: 'F1', leftText: '<Form/>', rightText: '<Form/>' },
+          }),
+        },
+        title: 'Compare',
+        state,
+        nodeId: 'f1',
+        isDisposed: () => false,
+        postState: async () => undefined,
+        postError: async (msg) => { errors.push(msg); },
+      });
+      assert.strictEqual(state.busy, false);
+      assert.ok(errors.length >= 5);
+      assert.strictEqual(capturedProvider?.provideTextDocumentContent(vscode.Uri.parse('missing://doc'), {} as never), '');
+      controller.dispose();
+      controller.dispose();
+
+      // Provider routing via bindConfigurationCompareWebview
+      let onMessage: ((msg: unknown) => Promise<void> | void) | undefined;
+      let onDispose: (() => void) | undefined;
+      let resolvedId: string | undefined;
+      const binding = bindConfigurationCompareWebview(
+        {
+          webview: {
+            cspSource: 'vscode-webview://test',
+            get html() { return ''; },
+            set html(_v: string) { /* noop */ },
+            postMessage: async () => true,
+            onDidReceiveMessage: (cb: (msg: unknown) => Promise<void> | void) => {
+              onMessage = cb;
+              return { dispose: () => undefined };
+            },
+          },
+          onDidDispose: (cb: () => void) => {
+            onDispose = cb;
+            return { dispose: () => undefined };
+          },
+          dispose: () => { onDispose?.(); },
+        } as never,
+        {
+          payload: {
+            root: { id: 'r', label: 'R', kind: 'configCompare', status: 'changed', children: [] },
+            stats: { total: 1, different: 1, mergeable: 0 },
+            sourceRoots: { left: leftRoot, right: rightRoot },
+            locked: false,
+            visualDiffNodes: { 'formXml:Main': 'form' },
+          },
+          selectNodeIds: () => ({ selectedNodeIds: [], executableNodeIds: [], canCreatePreview: false, diagnostics: [] }),
+          createPreviewForNodeIds: async () => ({ ok: false, diagnostics: [] }),
+          approvePreview: () => ({ ok: false, diagnostics: [] }),
+          executeApprovedPreview: async () => ({ ok: false, diagnostics: [], locked: false, backupPaths: [] }),
+          refresh: async () => ({ ok: false, locked: false, payload: { root: { id: 'r', label: 'R', kind: 'configCompare', status: 'changed', children: [] }, stats: { total: 0, different: 0, mergeable: 0 }, sourceRoots: { left: leftRoot, right: rightRoot }, locked: false }, diagnostics: [] }),
+          dispose: () => undefined,
+          resolveVisualArtifactComparison: async (nodeId: string) => {
+            resolvedId = nodeId;
+            return { ok: false, message: 'stop here' };
+          },
+        },
+        'Compare',
+        { extensionUri: extUri, renderHtml: false },
+      );
+      assert.ok(onMessage);
+      await onMessage({ type: 'openVisualDiff', nodeId: 'formXml:Main' });
+      assert.strictEqual(resolvedId, 'formXml:Main');
+      binding.dispose();
+    } finally {
+      vscodeApi.workspace.registerTextDocumentContentProvider = origReg;
+    }
   });
 });
