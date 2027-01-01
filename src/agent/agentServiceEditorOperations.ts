@@ -5,18 +5,9 @@ import { resolveAgentPath } from './agentPathResolver';
 import { hashContent } from '../services/configurationSession/atomicFileStorage';
 import { getConfigurationMutationEngine } from '../services/configurationSession/ConfigurationMutationEngine';
 import { unwrapMutationReceipt } from '../services/configurationSession/mutationReceiptError';
-import {
-  parseHttpServiceXml,
-  serializeHttpServiceDesignerXml,
-} from '../httpServiceEditor/httpServiceXmlCodec';
-import {
-  buildEffectiveRoute,
-  validateHttpServiceModel,
-} from '../httpServiceEditor/httpServiceValidator';
-import {
-  inspectHttpServiceHandlers,
-  resolveHttpServiceModulePath,
-} from '../httpServiceEditor/httpServiceModuleLink';
+import { parseHttpServiceXml, serializeHttpServiceDesignerXml } from '../httpServiceEditor/httpServiceXmlCodec';
+import { buildEffectiveRoute, validateHttpServiceModel } from '../httpServiceEditor/httpServiceValidator';
+import { inspectHttpServiceHandlers, resolveHttpServiceModulePath } from '../httpServiceEditor/httpServiceModuleLink';
 import type {
   HttpServiceDiagnostic,
   HttpServiceHandlerInfo,
@@ -25,14 +16,8 @@ import type {
   HttpServiceUrlTemplateModel,
   LocalizedTextEntry,
 } from '../httpServiceEditor/httpServiceTypes';
-import {
-  parseWebServiceXml,
-  serializeWebServiceDesignerXml,
-} from '../webServiceEditor/webServiceXmlCodec';
-import {
-  buildSoapEndpointPreview,
-  validateWebServiceModel,
-} from '../webServiceEditor/webServiceValidator';
+import { parseWebServiceXml, serializeWebServiceDesignerXml } from '../webServiceEditor/webServiceXmlCodec';
+import { buildSoapEndpointPreview, validateWebServiceModel } from '../webServiceEditor/webServiceValidator';
 import {
   inspectWebServiceHandlers,
   resolveWebServiceModulePath,
@@ -155,11 +140,7 @@ function resolveServiceFilePath(
     path.join(configRoot, 'src', folderName, resolved.objectName, `${resolved.rootTag}.mdo`),
   ];
   const mdoPath = mdoCandidates.find((candidate) => fs.existsSync(candidate));
-  return {
-    filePath: mdoPath ?? resolved.filePath,
-    rootTag: resolved.rootTag,
-    objectName: resolved.objectName,
-  };
+  return { filePath: mdoPath ?? resolved.filePath, rootTag: resolved.rootTag, objectName: resolved.objectName };
 }
 
 function collectHttpRoutes(model: HttpServiceModel): AgentHttpServiceRouteInfo[] {
@@ -181,6 +162,144 @@ function collectHttpRoutes(model: HttpServiceModel): AgentHttpServiceRouteInfo[]
 
 function formatError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+interface ServiceUpdateSpec<
+  TModel extends { readonly name: string },
+  TDiag extends { readonly severity: 'error' | 'warning'; readonly message: string },
+  TResult,
+> {
+  readonly label: string;
+  readonly allowedTag: string;
+  readonly mutationKind: string;
+  readonly configRoot: string;
+  readonly agentPath: string;
+  readonly ifRev?: string;
+  readonly dryRun?: boolean;
+  readonly parseEditable: (xml: string, filePath: string) => { readonly model?: TModel; readonly readonlyReason?: string };
+  readonly mergeModel: (current: TModel) => TModel;
+  readonly resolveModulePath: (filePath: string, serviceName: string) => string;
+  readonly inspectHandlers: (modulePath: string) => Map<string, unknown>;
+  readonly validate: (model: TModel, handlerKeys: ReadonlySet<string>) => TDiag[];
+  readonly serialize: (model: TModel, originalXml: string) => string;
+  readonly buildResult: (args: {
+    path: string;
+    filePath: string;
+    rev: string;
+    previousRev: string;
+    dryRun: boolean;
+    changed: boolean;
+    model: TModel;
+    diagnostics: TDiag[];
+  }) => TResult;
+}
+
+async function executeServiceUpdate<
+  TModel extends { readonly name: string },
+  TDiag extends { readonly severity: 'error' | 'warning'; readonly message: string },
+  TResult,
+>(spec: ServiceUpdateSpec<TModel, TDiag, TResult>): Promise<AgentResult<TResult>> {
+  try {
+    const target = resolveServiceFilePath(spec.configRoot, spec.agentPath, [spec.allowedTag]);
+    if (!fs.existsSync(target.filePath)) {
+      return { success: false, code: 'NOT_FOUND', error: `Файл ${spec.label} не найден: ${target.filePath}` };
+    }
+    const xml = fs.readFileSync(target.filePath, 'utf8');
+    const previousRev = hashContent(xml);
+    if (spec.ifRev !== undefined && spec.ifRev !== previousRev) {
+      return {
+        success: false,
+        code: 'CONFLICT',
+        error: `Конфликт ревизии ${spec.label}: ожидалась ${spec.ifRev}, текущая ${previousRev}.`,
+      };
+    }
+    const parsed = spec.parseEditable(xml, target.filePath);
+    if (!parsed.model) {
+      return {
+        success: false,
+        code: 'READONLY_TARGET',
+        error: parsed.readonlyReason ?? `${spec.label} открыт только для чтения.`,
+      };
+    }
+    const nextModel = spec.mergeModel(parsed.model);
+    const modulePath = spec.resolveModulePath(target.filePath, nextModel.name || target.objectName);
+    const handlerKeys = new Set(spec.inspectHandlers(modulePath).keys());
+    const diagnostics = spec.validate(nextModel, handlerKeys);
+    const blocking = diagnostics.find((d) => d.severity === 'error');
+    if (blocking) {
+      return {
+        success: false,
+        code: 'VALIDATION_ERROR',
+        error: blocking.message,
+        data: spec.buildResult({
+          path: spec.agentPath,
+          filePath: target.filePath,
+          rev: previousRev,
+          previousRev,
+          dryRun: Boolean(spec.dryRun),
+          changed: false,
+          model: nextModel,
+          diagnostics,
+        }),
+      };
+    }
+    const serialized = spec.serialize(nextModel, xml);
+    const changed = serialized !== xml;
+    if (spec.dryRun === true) {
+      return {
+        success: true,
+        data: spec.buildResult({
+          path: spec.agentPath,
+          filePath: target.filePath,
+          rev: hashContent(serialized),
+          previousRev,
+          dryRun: true,
+          changed,
+          model: nextModel,
+          diagnostics,
+        }),
+      };
+    }
+    const receipt = await getConfigurationMutationEngine().transformFile(
+      target.filePath,
+      {
+        kind: spec.mutationKind,
+        resourcePath: target.filePath,
+        expectedRevision: previousRev,
+      },
+      async (fileState) => {
+        const nextXml = spec.serialize(nextModel, fileState.content);
+        const reparsed = spec.parseEditable(nextXml, target.filePath);
+        if (!reparsed.model) {
+          throw new Error(`Сериализованный XML не является редактируемым ${spec.allowedTag}.`);
+        }
+        return { content: nextXml, result: reparsed.model };
+      },
+    );
+    const savedModel = unwrapMutationReceipt(
+      receipt,
+      receipt.status === 'conflict'
+        ? `Конфликт сохранения ${spec.label}: ${receipt.message}`
+        : receipt.status !== 'committed'
+          ? `Ошибка записи ${spec.label}: ${receipt.message}`
+          : undefined,
+    );
+    return {
+      success: true,
+      data: spec.buildResult({
+        path: spec.agentPath,
+        filePath: target.filePath,
+        rev: receipt.newRevision ?? hashContent(serialized),
+        previousRev,
+        dryRun: false,
+        changed,
+        model: savedModel,
+        diagnostics: spec.validate(savedModel, handlerKeys),
+      }),
+    };
+  } catch (err) {
+    return { success: false, code: 'INTERNAL_ERROR', error: formatError(err) };
+  }
 }
 
 /** Reads an HTTPService model, routes, BSL handler locations, and validation diagnostics. */
@@ -219,115 +338,33 @@ export async function updateHttpServiceForAgent(
   configRoot: string,
   params: AgentHttpServiceUpdateParams,
 ): Promise<AgentResult<AgentHttpServiceUpdateResult>> {
-  try {
-    const target = resolveServiceFilePath(configRoot, params.path, ['HTTPService']);
-    if (!fs.existsSync(target.filePath)) {
-      return { success: false, code: 'NOT_FOUND', error: `Файл HTTP-сервиса не найден: ${target.filePath}` };
-    }
-    const xml = fs.readFileSync(target.filePath, 'utf8');
-    const previousRev = hashContent(xml);
-    if (params.ifRev !== undefined && params.ifRev !== previousRev) {
-      return {
-        success: false,
-        code: 'CONFLICT',
-        error: `Конфликт ревизии HTTP-сервиса: ожидалась ${params.ifRev}, текущая ${previousRev}.`,
-      };
-    }
-    const currentModel = parseHttpServiceXml(xml, target.filePath);
-    if (currentModel.mode === 'readonly') {
-      return {
-        success: false,
-        code: 'READONLY_TARGET',
-        error: currentModel.readonlyReason ?? 'HTTP-сервис открыт только для чтения.',
-      };
-    }
-    const nextModel: HttpServiceModel = {
-      ...currentModel,
+  return executeServiceUpdate<HttpServiceModel, HttpServiceDiagnostic, AgentHttpServiceUpdateResult>({
+    label: 'HTTP-сервиса',
+    allowedTag: 'HTTPService',
+    mutationKind: 'agent.httpService.update',
+    configRoot,
+    agentPath: params.path,
+    ifRev: params.ifRev,
+    dryRun: params.dryRun,
+    parseEditable: (xml, filePath) => {
+      const model = parseHttpServiceXml(xml, filePath);
+      return model.mode === 'readonly' ? { readonlyReason: model.readonlyReason } : { model };
+    },
+    mergeModel: (current) => ({
+      ...current,
       ...(params.synonyms !== undefined ? { synonyms: params.synonyms } : {}),
       ...(params.comment !== undefined ? { comment: params.comment } : {}),
       ...(params.rootURL !== undefined ? { rootURL: params.rootURL } : {}),
       ...(params.reuseSessions !== undefined ? { reuseSessions: params.reuseSessions } : {}),
       ...(params.sessionMaxAge !== undefined ? { sessionMaxAge: params.sessionMaxAge } : {}),
       ...(params.urlTemplates !== undefined ? { urlTemplates: params.urlTemplates } : {}),
-    };
-    const modulePath = resolveHttpServiceModulePath(target.filePath, nextModel.name || target.objectName);
-    const handlerKeys = new Set(inspectHttpServiceHandlers(modulePath).keys());
-    const diagnostics = validateHttpServiceModel(nextModel, handlerKeys);
-    const blocking = diagnostics.find((d) => d.severity === 'error');
-    if (blocking) {
-      return {
-        success: false,
-        code: 'VALIDATION_ERROR',
-        error: blocking.message,
-        data: {
-          path: params.path,
-          filePath: target.filePath,
-          rev: previousRev,
-          previousRev,
-          dryRun: Boolean(params.dryRun),
-          changed: false,
-          model: nextModel,
-          routes: collectHttpRoutes(nextModel),
-          diagnostics,
-        },
-      };
-    }
-    const serialized = serializeHttpServiceDesignerXml(nextModel, xml);
-    const changed = serialized !== xml;
-    if (params.dryRun === true) {
-      return {
-        success: true,
-        data: {
-          path: params.path,
-          filePath: target.filePath,
-          rev: hashContent(serialized),
-          previousRev,
-          dryRun: true,
-          changed,
-          model: nextModel,
-          routes: collectHttpRoutes(nextModel),
-          diagnostics,
-        },
-      };
-    }
-    const receipt = await getConfigurationMutationEngine().transformFile(
-      target.filePath,
-      {
-        kind: 'agent.httpService.update',
-        resourcePath: target.filePath,
-        expectedRevision: previousRev,
-      },
-      async (fileState) => {
-        const nextXml = serializeHttpServiceDesignerXml(nextModel, fileState.content);
-        const reparsed = parseHttpServiceXml(nextXml, target.filePath);
-        return { content: nextXml, result: reparsed };
-      },
-    );
-    const savedModel = unwrapMutationReceipt(
-      receipt,
-      receipt.status === 'conflict'
-        ? `Конфликт сохранения HTTP-сервиса: ${receipt.message}`
-        : receipt.status !== 'committed'
-          ? `Ошибка записи HTTP-сервиса: ${receipt.message}`
-          : undefined,
-    );
-    return {
-      success: true,
-      data: {
-        path: params.path,
-        filePath: target.filePath,
-        rev: receipt.newRevision ?? hashContent(serialized),
-        previousRev,
-        dryRun: false,
-        changed,
-        model: savedModel,
-        routes: collectHttpRoutes(savedModel),
-        diagnostics: validateHttpServiceModel(savedModel, handlerKeys),
-      },
-    };
-  } catch (err) {
-    return { success: false, code: 'INTERNAL_ERROR', error: formatError(err) };
-  }
+    }),
+    resolveModulePath: resolveHttpServiceModulePath,
+    inspectHandlers: inspectHttpServiceHandlers,
+    validate: validateHttpServiceModel,
+    serialize: serializeHttpServiceDesignerXml,
+    buildResult: (args) => ({ ...args, routes: collectHttpRoutes(args.model) }),
+  });
 }
 
 /** Reads a WebService (SOAP) or WSReference (WSDL readonly) contract, handlers, and diagnostics. */
@@ -354,14 +391,7 @@ export async function getWebServiceForAgent(
     if (document.kind === 'wsReference') {
       return {
         success: true,
-        data: {
-          path: params.path,
-          filePath: target.filePath,
-          rev: hashContent(xml),
-          document,
-          handlers: {},
-          diagnostics: [],
-        },
+        data: { path: params.path, filePath: target.filePath, rev: hashContent(xml), document, handlers: {}, diagnostics: [] },
       };
     }
     const modulePath = resolveWebServiceModulePath(target.filePath, document.name || target.objectName);
@@ -388,30 +418,23 @@ export async function updateWebServiceForAgent(
   configRoot: string,
   params: AgentWebServiceUpdateParams,
 ): Promise<AgentResult<AgentWebServiceUpdateResult>> {
-  try {
-    const target = resolveServiceFilePath(configRoot, params.path, ['WebService']);
-    if (!fs.existsSync(target.filePath)) {
-      return { success: false, code: 'NOT_FOUND', error: `Файл Web-сервиса не найден: ${target.filePath}` };
-    }
-    const xml = fs.readFileSync(target.filePath, 'utf8');
-    const previousRev = hashContent(xml);
-    if (params.ifRev !== undefined && params.ifRev !== previousRev) {
-      return {
-        success: false,
-        code: 'CONFLICT',
-        error: `Конфликт ревизии Web-сервиса: ожидалась ${params.ifRev}, текущая ${previousRev}.`,
-      };
-    }
-    const currentDoc = parseWebServiceXml(xml, target.filePath);
-    if (currentDoc.kind !== 'webService' || currentDoc.mode === 'readonly') {
-      return {
-        success: false,
-        code: 'READONLY_TARGET',
-        error: currentDoc.readonlyReason ?? 'Web-сервис открыт только для чтения.',
-      };
-    }
-    const nextModel: WebServiceModel = {
-      ...currentDoc,
+  return executeServiceUpdate<WebServiceModel, WebServiceDiagnostic, AgentWebServiceUpdateResult>({
+    label: 'Web-сервиса',
+    allowedTag: 'WebService',
+    mutationKind: 'agent.webService.update',
+    configRoot,
+    agentPath: params.path,
+    ifRev: params.ifRev,
+    dryRun: params.dryRun,
+    parseEditable: (xml, filePath) => {
+      const doc = parseWebServiceXml(xml, filePath);
+      if (doc.kind !== 'webService' || doc.mode === 'readonly') {
+        return { readonlyReason: doc.readonlyReason };
+      }
+      return { model: doc };
+    },
+    mergeModel: (current) => ({
+      ...current,
       ...(params.synonyms !== undefined ? { synonyms: params.synonyms } : {}),
       ...(params.comment !== undefined ? { comment: params.comment } : {}),
       ...(params.namespace !== undefined ? { namespace: params.namespace } : {}),
@@ -420,87 +443,11 @@ export async function updateWebServiceForAgent(
       ...(params.sessionMaxAge !== undefined ? { sessionMaxAge: params.sessionMaxAge } : {}),
       ...(params.xdtoPackages !== undefined ? { xdtoPackages: params.xdtoPackages } : {}),
       ...(params.operations !== undefined ? { operations: params.operations } : {}),
-    };
-    const modulePath = resolveWebServiceModulePath(target.filePath, nextModel.name || target.objectName);
-    const handlerKeys = new Set(inspectWebServiceHandlers(modulePath).keys());
-    const diagnostics = validateWebServiceModel(nextModel, handlerKeys);
-    const blocking = diagnostics.find((d) => d.severity === 'error');
-    const endpoint = buildSoapEndpointPreview(nextModel.descriptorFileName, nextModel.name);
-    if (blocking) {
-      return {
-        success: false,
-        code: 'VALIDATION_ERROR',
-        error: blocking.message,
-        data: {
-          path: params.path,
-          filePath: target.filePath,
-          rev: previousRev,
-          previousRev,
-          dryRun: Boolean(params.dryRun),
-          changed: false,
-          model: nextModel,
-          endpoint,
-          diagnostics,
-        },
-      };
-    }
-    const serialized = serializeWebServiceDesignerXml(nextModel, xml);
-    const changed = serialized !== xml;
-    if (params.dryRun === true) {
-      return {
-        success: true,
-        data: {
-          path: params.path,
-          filePath: target.filePath,
-          rev: hashContent(serialized),
-          previousRev,
-          dryRun: true,
-          changed,
-          model: nextModel,
-          endpoint,
-          diagnostics,
-        },
-      };
-    }
-    const receipt = await getConfigurationMutationEngine().transformFile(
-      target.filePath,
-      {
-        kind: 'agent.webService.update',
-        resourcePath: target.filePath,
-        expectedRevision: previousRev,
-      },
-      async (fileState) => {
-        const nextXml = serializeWebServiceDesignerXml(nextModel, fileState.content);
-        const reparsed = parseWebServiceXml(nextXml, target.filePath);
-        if (reparsed.kind !== 'webService') {
-          throw new Error('Сериализованный XML не является WebService.');
-        }
-        return { content: nextXml, result: reparsed };
-      },
-    );
-    const savedModel = unwrapMutationReceipt(
-      receipt,
-      receipt.status === 'conflict'
-        ? `Конфликт сохранения Web-сервиса: ${receipt.message}`
-        : receipt.status !== 'committed'
-          ? `Ошибка записи Web-сервиса: ${receipt.message}`
-          : undefined,
-    );
-    return {
-      success: true,
-      data: {
-        path: params.path,
-        filePath: target.filePath,
-        rev: receipt.newRevision ?? hashContent(serialized),
-        previousRev,
-        dryRun: false,
-        changed,
-        model: savedModel,
-        endpoint: buildSoapEndpointPreview(savedModel.descriptorFileName, savedModel.name),
-        diagnostics: validateWebServiceModel(savedModel, handlerKeys),
-      },
-    };
-  } catch (err) {
-    return { success: false, code: 'INTERNAL_ERROR', error: formatError(err) };
-  }
+    }),
+    resolveModulePath: resolveWebServiceModulePath,
+    inspectHandlers: inspectWebServiceHandlers,
+    validate: validateWebServiceModel,
+    serialize: serializeWebServiceDesignerXml,
+    buildResult: (args) => ({ ...args, endpoint: buildSoapEndpointPreview(args.model.descriptorFileName, args.model.name) }),
+  });
 }

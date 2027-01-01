@@ -140,16 +140,51 @@
   let handlers = initial.handlers || {};
   let diagnostics = initial.diagnostics || [];
   let selectedOpIdx = initial.initialOperationIdx >= 0 ? initial.initialOperationIdx : 0;
-  let dirty = false;
   let search = '';
   const isReadonly = doc.mode === 'readonly';
 
-  function esc(v) {
-    return String(v == null ? '' : v)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = String(text);
+    return node;
+  }
+  function makeInput(value, placeholder, onInput, ro) {
+    const inp = el('input');
+    inp.value = value == null ? '' : String(value);
+    if (placeholder) inp.placeholder = placeholder;
+    if (ro) inp.readOnly = true;
+    if (onInput) inp.addEventListener('input', () => onInput(inp.value));
+    return inp;
+  }
+  function makeSelect(options, selected, onChange, disabled) {
+    const sel = el('select');
+    for (const [val, label] of options) {
+      const opt = el('option', '', label);
+      opt.value = val;
+      if (val === selected) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    if (disabled) sel.disabled = true;
+    if (onChange) sel.addEventListener('change', () => onChange(sel.value));
+    return sel;
+  }
+  function makeField(labelText, control, badge) {
+    const wrap = el('div', 'field');
+    const lbl = el('label', '', labelText);
+    if (badge) {
+      lbl.appendChild(document.createTextNode(' '));
+      lbl.appendChild(badge);
+    }
+    wrap.appendChild(lbl);
+    wrap.appendChild(control);
+    return wrap;
+  }
+  function makeBtn(text, className, onClick, disabled) {
+    const btn = el('button', className, text);
+    if (disabled) btn.disabled = true;
+    if (onClick) btn.addEventListener('click', onClick);
+    return btn;
   }
   function getRuSynonym(list) {
     const found = (list || []).find((x) => x.lang === 'ru');
@@ -158,21 +193,17 @@
   function setRuSynonym(list, content) {
     const next = Array.isArray(list) ? list.map((x) => ({ ...x })) : [];
     const idx = next.findIndex((x) => x.lang === 'ru');
-    if (idx >= 0) {
-      next[idx].content = content;
-    } else if (content) {
-      next.push({ lang: 'ru', content });
-    }
+    if (idx >= 0) next[idx].content = content;
+    else if (content) next.push({ lang: 'ru', content });
     return next;
   }
   function markDirty() {
-    dirty = true;
     document.getElementById('dirtyBadge').hidden = false;
   }
   function setStatus(text, kind) {
-    const el = document.getElementById('statusLine');
-    el.textContent = text || '';
-    el.className = 'status-line' + (kind ? ' ' + kind : '');
+    const s = document.getElementById('statusLine');
+    s.textContent = text || '';
+    s.className = 'status-line' + (kind ? ' ' + kind : '');
   }
   function trimSlashes(v) {
     let s = 0;
@@ -185,31 +216,30 @@
     const file = trimSlashes(String(doc.descriptorFileName || '').trim());
     const ep = file ? '/ws/' + file : '/ws';
     const bar = document.getElementById('previewBar');
-    bar.innerHTML = '<span>Endpoint: <b>' + esc(ep) + '</b></span>'
-      + '<span>WSDL: <b>' + esc(ep + '?wsdl') + '</b></span>'
-      + '<span>Порты: ' + esc((doc.name || 'WebService') + 'Soap, ' + (doc.name || 'WebService') + 'Soap12') + '</span>';
+    bar.replaceChildren();
+    const s1 = el('span', '', 'Endpoint: '); s1.appendChild(el('b', '', ep));
+    const s2 = el('span', '', 'WSDL: '); s2.appendChild(el('b', '', ep + '?wsdl'));
+    const s3 = el('span', '', 'Порты: ' + (doc.name || 'WebService') + 'Soap, ' + (doc.name || 'WebService') + 'Soap12');
+    bar.append(s1, s2, s3);
   }
   function renderDiagnostics() {
-    const el = document.getElementById('diagBanner');
+    const banner = document.getElementById('diagBanner');
+    banner.replaceChildren();
     if (!diagnostics || diagnostics.length === 0) {
-      el.className = 'banner hidden';
-      el.innerHTML = '';
+      banner.className = 'banner hidden';
       return;
     }
-    el.className = 'banner';
-    el.innerHTML = diagnostics.map((d) =>
-      '<div class="' + (d.severity === 'error' ? 'banner-err' : 'banner-warn') + '">'
-      + (d.severity === 'error' ? '✕ ' : '⚠ ') + esc(d.message) + '</div>'
-    ).join('');
+    banner.className = 'banner';
+    for (const d of diagnostics) {
+      banner.appendChild(el('div', d.severity === 'error' ? 'banner-err' : 'banner-warn', (d.severity === 'error' ? '✕ ' : '⚠ ') + d.message));
+    }
   }
   function renderHeader() {
     document.getElementById('svcTitle').textContent =
       (doc.kind === 'wsReference' ? 'WS-ссылка: ' : 'Web-сервис: ') + (doc.name || '');
     const roBadge = document.getElementById('roBadge');
     roBadge.hidden = !isReadonly;
-    if (isReadonly && doc.readonlyReason) {
-      roBadge.title = doc.readonlyReason;
-    }
+    if (isReadonly && doc.readonlyReason) roBadge.title = doc.readonlyReason;
     document.getElementById('btnSave').disabled = isReadonly;
     document.getElementById('btnRefresh').hidden = doc.kind === 'wsReference';
     document.getElementById('btnModule').hidden = doc.kind === 'wsReference';
@@ -226,227 +256,241 @@
       });
     }
   }
+  function makeTable(headers, rows) {
+    const tbl = el('table');
+    const thead = el('thead');
+    const htr = el('tr');
+    for (const h of headers) htr.appendChild(el('th', '', h));
+    thead.appendChild(htr);
+    tbl.appendChild(thead);
+    const tbody = el('tbody');
+    for (const cells of rows) {
+      const tr = el('tr');
+      for (const cell of cells) {
+        const td = el('td');
+        if (typeof cell === 'string') td.textContent = cell;
+        else td.appendChild(cell);
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    tbl.appendChild(tbody);
+    return tbl;
+  }
   function renderWsRef() {
     document.getElementById('wsContainer').hidden = true;
     const container = document.getElementById('wsRefContainer');
     container.hidden = false;
-    const portsRows = (doc.ports || []).map((p) =>
-      '<tr><td>' + esc(p.serviceName) + '</td><td>' + esc(p.portName) + '</td><td>SOAP ' + esc(p.soapVersion)
-      + '</td><td><code>' + esc(p.binding) + '</code></td><td><code>' + esc(p.address) + '</code></td></tr>'
-    ).join('');
-    const opRows = (doc.operations || []).map((o) =>
-      '<tr><td>' + esc(o.portType) + '</td><td><b>' + esc(o.name) + '</b></td><td><code>' + esc(o.inputMessage || '—')
-      + '</code></td><td><code>' + esc(o.outputMessage || '—') + '</code></td><td>' + esc((o.faults || []).join(', ') || '—') + '</td></tr>'
-    ).join('');
-    container.innerHTML =
-      '<div class="card"><h2>Контракт WS-ссылки</h2>'
-      + '<div class="grid2"><div class="field"><label>LocationURL</label><input readonly value="' + esc(doc.locationURL) + '" /></div>'
-      + '<div class="field"><label>targetNamespace</label><input readonly value="' + esc(doc.targetNamespace) + '" /></div></div></div>'
-      + '<div class="card"><h2>Порты (' + (doc.ports || []).length + ')</h2>'
-      + ((doc.ports || []).length
-        ? '<table><thead><tr><th>Сервис</th><th>Порт</th><th>Версия</th><th>Binding</th><th>Адрес</th></tr></thead><tbody>' + portsRows + '</tbody></table>'
-        : '<div class="empty">WSDL-описание не найдено или не содержит портов.</div>')
-      + '</div>'
-      + '<div class="card"><h2>Операции PortType (' + (doc.operations || []).length + ')</h2>'
-      + ((doc.operations || []).length
-        ? '<table><thead><tr><th>PortType</th><th>Операция</th><th>Input</th><th>Output</th><th>Faults</th></tr></thead><tbody>' + opRows + '</tbody></table>'
-        : '<div class="empty">Операции в WSDL не найдены.</div>')
-      + '</div>';
+    container.replaceChildren();
+
+    const infoCard = el('div', 'card');
+    infoCard.appendChild(el('h2', '', 'Контракт WS-ссылки'));
+    const grid = el('div', 'grid2');
+    grid.append(
+      makeField('LocationURL', makeInput(doc.locationURL, '', null, true)),
+      makeField('targetNamespace', makeInput(doc.targetNamespace, '', null, true)),
+    );
+    infoCard.appendChild(grid);
+
+    const ports = doc.ports || [];
+    const portCard = el('div', 'card');
+    portCard.appendChild(el('h2', '', 'Порты (' + ports.length + ')'));
+    portCard.appendChild(ports.length
+      ? makeTable(['Сервис', 'Порт', 'Версия', 'Binding', 'Адрес'], ports.map((p) => [
+          p.serviceName || '', p.portName || '', 'SOAP ' + (p.soapVersion || 'unknown'),
+          el('code', '', p.binding || ''), el('code', '', p.address || ''),
+        ]))
+      : el('div', 'empty', 'WSDL-описание не найдено или не содержит портов.'));
+
+    const ops = doc.operations || [];
+    const opCard = el('div', 'card');
+    opCard.appendChild(el('h2', '', 'Операции PortType (' + ops.length + ')'));
+    opCard.appendChild(ops.length
+      ? makeTable(['PortType', 'Операция', 'Input', 'Output', 'Faults'], ops.map((o) => [
+          o.portType || '', el('b', '', o.name || ''),
+          el('code', '', o.inputMessage || '—'), el('code', '', o.outputMessage || '—'),
+          (o.faults || []).join(', ') || '—',
+        ]))
+      : el('div', 'empty', 'Операции в WSDL не найдены.'));
+
+    container.append(infoCard, portCard, opCard);
   }
   function renderOpList() {
     const listEl = document.getElementById('opList');
+    listEl.replaceChildren();
     const q = search.trim().toLowerCase();
     const ops = doc.operations || [];
     if (ops.length === 0) {
-      listEl.innerHTML = '<div class="empty">Нет операций. Нажмите «+».</div>';
+      listEl.appendChild(el('div', 'empty', 'Нет операций. Нажмите «+».'));
       return;
     }
-    listEl.innerHTML = ops.map((op, idx) => {
-      if (q && !(op.name || '').toLowerCase().includes(q) && !(op.procedureName || '').toLowerCase().includes(q)) {
-        return '';
+    ops.forEach((op, idx) => {
+      if (q && !(op.name || '').toLowerCase().includes(q) && !(op.procedureName || '').toLowerCase().includes(q)) return;
+      const item = el('div', 'op-item' + (idx === selectedOpIdx ? ' active' : ''));
+      const top = el('div', 'op-item-top');
+      top.appendChild(el('span', 'op-item-name', op.name || '(без имени)'));
+      top.appendChild(el('span', 'badge', (op.parameters ? op.parameters.length : 0) + 'p'));
+      if (!isReadonly) {
+        top.appendChild(makeBtn('↑', 'sm', (ev) => {
+          ev.stopPropagation();
+          if (idx === 0) return;
+          const tmp = ops[idx]; ops[idx] = ops[idx - 1]; ops[idx - 1] = tmp;
+          selectedOpIdx = idx - 1; markDirty(); renderAll();
+        }, idx === 0));
+        top.appendChild(makeBtn('↓', 'sm', (ev) => {
+          ev.stopPropagation();
+          if (idx >= ops.length - 1) return;
+          const tmp = ops[idx]; ops[idx] = ops[idx + 1]; ops[idx + 1] = tmp;
+          selectedOpIdx = idx + 1; markDirty(); renderAll();
+        }, idx >= ops.length - 1));
       }
-      const active = idx === selectedOpIdx ? ' active' : '';
       const ret = (op.returnType && op.returnType.typeName) ? op.returnType.typeName : 'void';
-      return '<div class="op-item' + active + '" data-idx="' + idx + '">'
-        + '<div class="op-item-top"><span class="op-item-name">' + esc(op.name || '(без имени)') + '</span>'
-        + '<span class="badge">' + (op.parameters ? op.parameters.length : 0) + 'p</span>'
-        + (isReadonly ? '' : '<button class="sm" data-move-op="up" data-idx="' + idx + '"' + (idx === 0 ? ' disabled' : '') + '>↑</button>')
-        + (isReadonly ? '' : '<button class="sm" data-move-op="down" data-idx="' + idx + '"' + (idx === ops.length - 1 ? ' disabled' : '') + '>↓</button>')
-        + '</div>'
-        + '<div class="op-item-meta">' + esc(ret) + ' → ' + esc(op.procedureName || '—') + '</div>'
-        + '</div>';
-    }).join('');
-    listEl.querySelectorAll('.op-item').forEach((el) => {
-      el.addEventListener('click', (ev) => {
-        if (ev.target && ev.target.closest('button')) return;
-        selectedOpIdx = Number(el.getAttribute('data-idx'));
-        renderAll();
-      });
+      item.append(top, el('div', 'op-item-meta', ret + ' → ' + (op.procedureName || '—')));
+      item.addEventListener('click', () => { selectedOpIdx = idx; renderAll(); });
+      listEl.appendChild(item);
     });
-    listEl.querySelectorAll('button[data-move-op]').forEach((btn) => {
-      btn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const idx = Number(btn.getAttribute('data-idx'));
-        const dir = btn.getAttribute('data-move-op') === 'up' ? -1 : 1;
-        const target = idx + dir;
-        if (target < 0 || target >= doc.operations.length) return;
-        const arr = doc.operations;
-        const tmp = arr[idx]; arr[idx] = arr[target]; arr[target] = tmp;
-        selectedOpIdx = target;
-        markDirty(); renderAll();
-      });
+  }
+  function renderPackagesCard() {
+    const pkgs = doc.xdtoPackages || [];
+    const card = el('div', 'card');
+    const h2 = el('h2', '', 'XDTO-пакеты (' + pkgs.length + ')');
+    h2.appendChild(el('span', 'spacer'));
+    if (!isReadonly) {
+      h2.appendChild(makeBtn('+ Пакет', 'sm', () => { pkgs.push({ kind: 'mdObjectRef', value: '' }); markDirty(); renderAll(); }));
+    }
+    card.appendChild(h2);
+    pkgs.forEach((pkg, i) => {
+      const row = el('div', 'pkg-row');
+      row.appendChild(makeSelect([['mdObjectRef', 'MDObjectRef'], ['uri', 'URI']], pkg.kind, (v) => { pkg.kind = v; markDirty(); }, isReadonly));
+      row.appendChild(makeInput(pkg.value, 'XDTOPackage.Name или URI', (v) => { pkg.value = v; markDirty(); }, isReadonly));
+      if (!isReadonly) {
+        row.appendChild(makeBtn('✕', 'sm', () => { pkgs.splice(i, 1); markDirty(); renderAll(); }));
+      }
+      card.appendChild(row);
     });
+    return card;
   }
   function renderEditor() {
     const pane = document.getElementById('editorPane');
-    const pkgHtml = '<div class="card"><h2>XDTO-пакеты (' + (doc.xdtoPackages || []).length + ')'
-      + '<span class="spacer"></span>'
-      + (isReadonly ? '' : '<button class="sm" id="btnAddPkg">+ Пакет</button>') + '</h2>'
-      + (doc.xdtoPackages || []).map((pkg, i) =>
-        '<div class="pkg-row">'
-        + '<select data-pkg-kind="' + i + '"' + (isReadonly ? ' disabled' : '') + '>'
-        + '<option value="mdObjectRef"' + (pkg.kind === 'mdObjectRef' ? ' selected' : '') + '>MDObjectRef</option>'
-        + '<option value="uri"' + (pkg.kind === 'uri' ? ' selected' : '') + '>URI</option></select>'
-        + '<input data-pkg-val="' + i + '" value="' + esc(pkg.value) + '" placeholder="XDTOPackage.Name или URI"' + (isReadonly ? ' readonly' : '') + ' />'
-        + (isReadonly ? '' : '<button class="sm" data-del-pkg="' + i + '">✕</button>')
-        + '</div>'
-      ).join('') + '</div>';
+    pane.replaceChildren();
+    pane.appendChild(renderPackagesCard());
 
     const ops = doc.operations || [];
     const op = ops[selectedOpIdx];
     if (!op) {
-      pane.innerHTML = pkgHtml + '<div class="card"><div class="empty">Выберите или создайте операцию слева.</div></div>';
-      bindPkgEvents(pane);
+      const emptyCard = el('div', 'card');
+      emptyCard.appendChild(el('div', 'empty', 'Выберите или создайте операцию слева.'));
+      pane.appendChild(emptyCard);
       return;
     }
+
+    const opCard = el('div', 'card');
+    const h2 = el('h2', '', 'Операция: ' + (op.name || '(новая)'));
+    h2.appendChild(el('span', 'spacer'));
+    if (!isReadonly) {
+      h2.appendChild(makeBtn('Удалить', 'sm', () => {
+        ops.splice(selectedOpIdx, 1);
+        selectedOpIdx = Math.max(0, selectedOpIdx - 1);
+        markDirty(); renderAll();
+      }));
+    }
+    opCard.appendChild(h2);
+
+    const g1 = el('div', 'grid3');
+    g1.append(
+      makeField('Name', makeInput(op.name, '', (v) => { op.name = v; markDirty(); renderOpList(); }, isReadonly)),
+      makeField('Синоним (ru)', makeInput(getRuSynonym(op.synonyms), '', (v) => { op.synonyms = setRuSynonym(op.synonyms, v); markDirty(); }, isReadonly)),
+      makeField('DataLockControlMode', makeSelect([['Managed', 'Managed'], ['Automatic', 'Automatic']], op.dataLockControlMode, (v) => { op.dataLockControlMode = v; markDirty(); }, isReadonly)),
+    );
+    const rt = op.returnType || { typeName: '' };
+    const g2 = el('div', 'grid3');
+    g2.style.marginTop = '8px';
+    g2.append(
+      makeField('XDTOReturningValueType', makeInput(rt.typeName, 'xs:string (пусто = void)', (v) => { op.returnType = { ...(op.returnType || {}), typeName: v }; markDirty(); renderOpList(); }, isReadonly)),
+      makeField('Return xmlns prefix', makeInput(rt.xmlnsPrefix || '', 'd6p1', (v) => { op.returnType = { ...(op.returnType || {}), xmlnsPrefix: v || undefined }; markDirty(); }, isReadonly)),
+      makeField('Return xmlns URI', makeInput(rt.xmlnsUri || '', 'http://...', (v) => { op.returnType = { ...(op.returnType || {}), xmlnsUri: v || undefined }; markDirty(); }, isReadonly)),
+    );
+
     const hKey = String(op.procedureName || '').trim().toLowerCase();
     const hInfo = hKey ? handlers[hKey] : undefined;
     const hBadge = op.procedureName
-      ? (hInfo ? '<span class="h-status h-ok">BSL: стр. ' + hInfo.lineNo + '</span>' : '<span class="h-status h-miss">Не найден</span>')
-      : '';
+      ? el('span', 'h-status ' + (hInfo ? 'h-ok' : 'h-miss'), hInfo ? ('BSL: стр. ' + hInfo.lineNo) : 'Не найден')
+      : null;
+    const procRow = el('div');
+    procRow.style.display = 'flex';
+    procRow.style.gap = '6px';
+    const postHandler = (type) => vscode.postMessage({
+      type,
+      procedureName: op.procedureName,
+      parameterNames: (op.parameters || []).map((p) => p.name),
+      hasReturnValue: Boolean(op.returnType && op.returnType.typeName.trim()),
+    });
+    procRow.append(
+      makeInput(op.procedureName, '', (v) => { op.procedureName = v; markDirty(); renderOpList(); }, isReadonly),
+      makeBtn('Открыть', 'sm', () => postHandler('openHandler')),
+      makeBtn('Создать', 'sm', () => postHandler('createHandler')),
+    );
+    const g3 = el('div', 'grid2');
+    g3.style.marginTop = '8px';
+    g3.append(
+      makeField('ProcedureName', procRow, hBadge),
+      makeField('Комментарий', makeInput(op.comment, '', (v) => { op.comment = v; markDirty(); }, isReadonly)),
+    );
+
+    const chkRow = el('div', 'check-row');
+    const makeChk = (label, checked, onChange) => {
+      const lbl = el('label');
+      const cb = el('input'); cb.type = 'checkbox'; cb.checked = Boolean(checked); cb.disabled = isReadonly;
+      cb.addEventListener('change', () => { onChange(cb.checked); markDirty(); });
+      lbl.append(cb, document.createTextNode(' ' + label));
+      return lbl;
+    };
+    chkRow.append(
+      makeChk('Nillable', op.nillable, (v) => { op.nillable = v; }),
+      makeChk('Transactioned', op.transactioned, (v) => { op.transactioned = v; }),
+    );
+    opCard.append(g1, g2, g3, chkRow);
+
     const params = op.parameters || [];
-    const paramRows = params.map((p, i) => {
-      const vt = p.valueType || { typeName: '' };
-      return '<div class="param-row">'
-        + '<input data-p-name="' + i + '" value="' + esc(p.name) + '" placeholder="Имя"' + (isReadonly ? ' readonly' : '') + ' />'
-        + '<input data-p-type="' + i + '" value="' + esc(vt.typeName) + '" placeholder="xs:string"' + (isReadonly ? ' readonly' : '') + ' />'
-        + '<input data-p-pfx="' + i + '" value="' + esc(vt.xmlnsPrefix || '') + '" placeholder="xmlns"' + (isReadonly ? ' readonly' : '') + ' />'
-        + '<input data-p-uri="' + i + '" value="' + esc(vt.xmlnsUri || '') + '" placeholder="xmlns URI"' + (isReadonly ? ' readonly' : '') + ' />'
-        + '<select data-p-dir="' + i + '"' + (isReadonly ? ' disabled' : '') + '>'
-        + ['In', 'Out', 'InOut'].map((d) => '<option value="' + d + '"' + (p.transferDirection === d ? ' selected' : '') + '>' + d + '</option>').join('')
-        + '</select>'
-        + '<label title="Nillable"><input type="checkbox" data-p-nil="' + i + '"' + (p.nillable ? ' checked' : '') + (isReadonly ? ' disabled' : '') + ' />nil</label>'
-        + (isReadonly ? '' : '<button class="sm" data-move-p="up" data-pi="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button>')
-        + (isReadonly ? '' : '<button class="sm" data-move-p="down" data-pi="' + i + '"' + (i === params.length - 1 ? ' disabled' : '') + '>↓</button>')
-        + (isReadonly ? '' : '<button class="sm" data-del-p="' + i + '">✕</button>')
-        + '</div>';
-    }).join('');
-
-    const rt = op.returnType || { typeName: '' };
-    pane.innerHTML = pkgHtml
-      + '<div class="card"><h2>Операция: ' + esc(op.name || '(новая)') + '<span class="spacer"></span>'
-      + (isReadonly ? '' : '<button class="sm" id="btnDelOp">Удалить</button>') + '</h2>'
-      + '<div class="grid3">'
-      + '<div class="field"><label>Name</label><input id="inpOpName" value="' + esc(op.name) + '"' + (isReadonly ? ' readonly' : '') + ' /></div>'
-      + '<div class="field"><label>Синоним (ru)</label><input id="inpOpSyn" value="' + esc(getRuSynonym(op.synonyms)) + '"' + (isReadonly ? ' readonly' : '') + ' /></div>'
-      + '<div class="field"><label>DataLockControlMode</label><select id="selOpLock"' + (isReadonly ? ' disabled' : '') + '>'
-      + '<option value="Managed"' + (op.dataLockControlMode === 'Managed' ? ' selected' : '') + '>Managed</option>'
-      + '<option value="Automatic"' + (op.dataLockControlMode === 'Automatic' ? ' selected' : '') + '>Automatic</option></select></div>'
-      + '</div>'
-      + '<div class="grid3" style="margin-top:8px;">'
-      + '<div class="field"><label>XDTOReturningValueType</label><input id="inpOpRet" value="' + esc(rt.typeName) + '" placeholder="xs:string (пусто = void)"' + (isReadonly ? ' readonly' : '') + ' /></div>'
-      + '<div class="field"><label>Return xmlns prefix</label><input id="inpOpRetPfx" value="' + esc(rt.xmlnsPrefix || '') + '" placeholder="d6p1"' + (isReadonly ? ' readonly' : '') + ' /></div>'
-      + '<div class="field"><label>Return xmlns URI</label><input id="inpOpRetUri" value="' + esc(rt.xmlnsUri || '') + '" placeholder="http://..."' + (isReadonly ? ' readonly' : '') + ' /></div>'
-      + '</div>'
-      + '<div class="grid2" style="margin-top:8px;">'
-      + '<div class="field"><label>ProcedureName ' + hBadge + '</label><div style="display:flex;gap:6px;">'
-      + '<input id="inpOpProc" value="' + esc(op.procedureName) + '"' + (isReadonly ? ' readonly' : '') + ' />'
-      + '<button class="sm" id="btnGotoH">Открыть</button>'
-      + '<button class="sm" id="btnCreateH">Создать</button></div></div>'
-      + '<div class="field"><label>Комментарий</label><input id="inpOpComment" value="' + esc(op.comment) + '"' + (isReadonly ? ' readonly' : '') + ' /></div>'
-      + '</div>'
-      + '<div class="check-row">'
-      + '<label><input type="checkbox" id="chkOpNil"' + (op.nillable ? ' checked' : '') + (isReadonly ? ' disabled' : '') + ' /> Nillable</label>'
-      + '<label><input type="checkbox" id="chkOpTx"' + (op.transactioned ? ' checked' : '') + (isReadonly ? ' disabled' : '') + ' /> Transactioned</label>'
-      + '</div></div>'
-      + '<div class="card"><h2>Параметры (' + params.length + ')<span class="spacer"></span>'
-      + (isReadonly ? '' : '<button class="sm primary" id="btnAddParam">+ Параметр</button>') + '</h2>'
-      + (params.length ? paramRows : '<div class="empty">Нет параметров.</div>') + '</div>';
-
-    bindPkgEvents(pane);
-    bindOpEvents(pane, op);
-  }
-  function bindPkgEvents(pane) {
-    const addBtn = pane.querySelector('#btnAddPkg');
-    if (addBtn) {
-      addBtn.addEventListener('click', () => {
-        doc.xdtoPackages.push({ kind: 'mdObjectRef', value: '' });
+    const paramCard = el('div', 'card');
+    const ph2 = el('h2', '', 'Параметры (' + params.length + ')');
+    ph2.appendChild(el('span', 'spacer'));
+    if (!isReadonly) {
+      ph2.appendChild(makeBtn('+ Параметр', 'sm primary', () => {
+        params.push({ id: '', name: 'Param' + (params.length + 1), synonyms: [], comment: '', valueType: { typeName: 'xs:string' }, nillable: false, transferDirection: 'In' });
         markDirty(); renderAll();
+      }));
+    }
+    paramCard.appendChild(ph2);
+    if (params.length === 0) {
+      paramCard.appendChild(el('div', 'empty', 'Нет параметров.'));
+    } else {
+      params.forEach((p, i) => {
+        const vt = p.valueType || { typeName: '' };
+        const row = el('div', 'param-row');
+        const nilLbl = el('label');
+        const nilCb = el('input'); nilCb.type = 'checkbox'; nilCb.checked = Boolean(p.nillable); nilCb.disabled = isReadonly;
+        nilCb.addEventListener('change', () => { p.nillable = nilCb.checked; markDirty(); });
+        nilLbl.append(nilCb, document.createTextNode('nil'));
+        row.append(
+          makeInput(p.name, 'Имя', (v) => { p.name = v; markDirty(); }, isReadonly),
+          makeInput(vt.typeName, 'xs:string', (v) => { p.valueType = { ...(p.valueType || {}), typeName: v }; markDirty(); }, isReadonly),
+          makeInput(vt.xmlnsPrefix || '', 'xmlns', (v) => { p.valueType = { ...(p.valueType || {}), xmlnsPrefix: v || undefined }; markDirty(); }, isReadonly),
+          makeInput(vt.xmlnsUri || '', 'xmlns URI', (v) => { p.valueType = { ...(p.valueType || {}), xmlnsUri: v || undefined }; markDirty(); }, isReadonly),
+          makeSelect([['In', 'In'], ['Out', 'Out'], ['InOut', 'InOut']], p.transferDirection, (v) => { p.transferDirection = v; markDirty(); }, isReadonly),
+          nilLbl,
+        );
+        if (!isReadonly) {
+          row.append(
+            makeBtn('↑', 'sm', () => { if (i === 0) return; const t = params[i]; params[i] = params[i - 1]; params[i - 1] = t; markDirty(); renderAll(); }, i === 0),
+            makeBtn('↓', 'sm', () => { if (i >= params.length - 1) return; const t = params[i]; params[i] = params[i + 1]; params[i + 1] = t; markDirty(); renderAll(); }, i >= params.length - 1),
+            makeBtn('✕', 'sm', () => { params.splice(i, 1); markDirty(); renderAll(); }),
+          );
+        }
+        paramCard.appendChild(row);
       });
     }
-    pane.querySelectorAll('[data-pkg-kind]').forEach((el) => {
-      el.addEventListener('change', () => { doc.xdtoPackages[Number(el.getAttribute('data-pkg-kind'))].kind = el.value; markDirty(); });
-    });
-    pane.querySelectorAll('[data-pkg-val]').forEach((el) => {
-      el.addEventListener('input', () => { doc.xdtoPackages[Number(el.getAttribute('data-pkg-val'))].value = el.value; markDirty(); });
-    });
-    pane.querySelectorAll('[data-del-pkg]').forEach((el) => {
-      el.addEventListener('click', () => { doc.xdtoPackages.splice(Number(el.getAttribute('data-del-pkg')), 1); markDirty(); renderAll(); });
-    });
-  }
-  function bindOpEvents(pane, op) {
-    const bindInput = (id, fn) => {
-      const el = pane.querySelector('#' + id);
-      if (el) el.addEventListener('input', () => { fn(el.value); markDirty(); });
-    };
-    bindInput('inpOpName', (v) => { op.name = v; renderOpList(); });
-    bindInput('inpOpSyn', (v) => { op.synonyms = setRuSynonym(op.synonyms, v); });
-    bindInput('inpOpComment', (v) => { op.comment = v; });
-    bindInput('inpOpProc', (v) => { op.procedureName = v; renderOpList(); });
-    bindInput('inpOpRet', (v) => { op.returnType = { ...(op.returnType || {}), typeName: v }; renderOpList(); });
-    bindInput('inpOpRetPfx', (v) => { op.returnType = { ...(op.returnType || {}), xmlnsPrefix: v || undefined }; });
-    bindInput('inpOpRetUri', (v) => { op.returnType = { ...(op.returnType || {}), xmlnsUri: v || undefined }; });
-    const lockEl = pane.querySelector('#selOpLock');
-    if (lockEl) lockEl.addEventListener('change', () => { op.dataLockControlMode = lockEl.value; markDirty(); });
-    const nilEl = pane.querySelector('#chkOpNil');
-    if (nilEl) nilEl.addEventListener('change', () => { op.nillable = nilEl.checked; markDirty(); });
-    const txEl = pane.querySelector('#chkOpTx');
-    if (txEl) txEl.addEventListener('change', () => { op.transactioned = txEl.checked; markDirty(); });
-    const delOp = pane.querySelector('#btnDelOp');
-    if (delOp) delOp.addEventListener('click', () => {
-      doc.operations.splice(selectedOpIdx, 1);
-      selectedOpIdx = Math.max(0, selectedOpIdx - 1);
-      markDirty(); renderAll();
-    });
-    const gotoH = pane.querySelector('#btnGotoH');
-    if (gotoH) gotoH.addEventListener('click', () => {
-      vscode.postMessage({ type: 'openHandler', procedureName: op.procedureName, parameterNames: (op.parameters || []).map((p) => p.name), hasReturnValue: Boolean(op.returnType && op.returnType.typeName.trim()) });
-    });
-    const createH = pane.querySelector('#btnCreateH');
-    if (createH) createH.addEventListener('click', () => {
-      vscode.postMessage({ type: 'createHandler', procedureName: op.procedureName, parameterNames: (op.parameters || []).map((p) => p.name), hasReturnValue: Boolean(op.returnType && op.returnType.typeName.trim()) });
-    });
-    const addParam = pane.querySelector('#btnAddParam');
-    if (addParam) addParam.addEventListener('click', () => {
-      op.parameters.push({ id: '', name: 'Param' + (op.parameters.length + 1), synonyms: [], comment: '', valueType: { typeName: 'xs:string' }, nillable: false, transferDirection: 'In' });
-      markDirty(); renderAll();
-    });
-    pane.querySelectorAll('[data-p-name]').forEach((el) => { el.addEventListener('input', () => { op.parameters[Number(el.getAttribute('data-p-name'))].name = el.value; markDirty(); }); });
-    pane.querySelectorAll('[data-p-type]').forEach((el) => { el.addEventListener('input', () => { const p = op.parameters[Number(el.getAttribute('data-p-type'))]; p.valueType = { ...(p.valueType || {}), typeName: el.value }; markDirty(); }); });
-    pane.querySelectorAll('[data-p-pfx]').forEach((el) => { el.addEventListener('input', () => { const p = op.parameters[Number(el.getAttribute('data-p-pfx'))]; p.valueType = { ...(p.valueType || {}), xmlnsPrefix: el.value || undefined }; markDirty(); }); });
-    pane.querySelectorAll('[data-p-uri]').forEach((el) => { el.addEventListener('input', () => { const p = op.parameters[Number(el.getAttribute('data-p-uri'))]; p.valueType = { ...(p.valueType || {}), xmlnsUri: el.value || undefined }; markDirty(); }); });
-    pane.querySelectorAll('[data-p-dir]').forEach((el) => { el.addEventListener('change', () => { op.parameters[Number(el.getAttribute('data-p-dir'))].transferDirection = el.value; markDirty(); }); });
-    pane.querySelectorAll('[data-p-nil]').forEach((el) => { el.addEventListener('change', () => { op.parameters[Number(el.getAttribute('data-p-nil'))].nillable = el.checked; markDirty(); }); });
-    pane.querySelectorAll('[data-del-p]').forEach((el) => { el.addEventListener('click', () => { op.parameters.splice(Number(el.getAttribute('data-del-p')), 1); markDirty(); renderAll(); }); });
-    pane.querySelectorAll('button[data-move-p]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const i = Number(btn.getAttribute('data-pi'));
-        const t = i + (btn.getAttribute('data-move-p') === 'up' ? -1 : 1);
-        if (t < 0 || t >= op.parameters.length) return;
-        const tmp = op.parameters[i]; op.parameters[i] = op.parameters[t]; op.parameters[t] = tmp;
-        markDirty(); renderAll();
-      });
-    });
+    pane.append(opCard, paramCard);
   }
   function renderAll() {
     renderHeader();
@@ -492,7 +536,6 @@
     if (msg.type === 'saveResult') {
       diagnostics = msg.diagnostics || [];
       if (msg.ok) {
-        dirty = false;
         document.getElementById('dirtyBadge').hidden = true;
         if (msg.document) doc = msg.document;
         if (msg.handlers) handlers = msg.handlers;

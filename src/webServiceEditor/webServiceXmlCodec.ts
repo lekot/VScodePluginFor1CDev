@@ -396,17 +396,20 @@ function createEmptyDesignerDocument(model: WebServiceModel): XmlDocument {
   return parseXmlDocument(skeleton);
 }
 
-function reconcileOperations(
+function reconcileNamedChildren<T extends { readonly id: string; readonly name: string }>(
   childObjects: XmlElement,
-  operations: readonly WebServiceOperationModel[],
-  eol: string,
+  tagName: string,
+  items: readonly T[],
+  itemIndent: string,
+  closingIndent: string,
+  updateElement: (el: XmlElement, item: T) => void,
 ): void {
   const existingById = new Map<string, XmlElement>();
   const existingByName = new Map<string, XmlElement>();
   const preservedNodes: XmlChildNode[] = [];
 
   for (const node of childObjects.children) {
-    if (node.kind === 'element' && node.localName === 'Operation') {
+    if (node.kind === 'element' && node.localName === tagName) {
       const id = getAttr(node, 'uuid');
       const name = getChildText(findChild(node, 'Properties'), 'Name');
       if (id) {
@@ -421,21 +424,34 @@ function reconcileOperations(
   }
 
   const nextChildren: XmlChildNode[] = [...preservedNodes];
-  for (const op of operations) {
-    const matched = (op.id && existingById.get(op.id))
-      || (op.name && existingByName.get(op.name.toLocaleLowerCase('ru-RU')))
+  for (const item of items) {
+    const matched = (item.id && existingById.get(item.id))
+      || (item.name && existingByName.get(item.name.toLocaleLowerCase('ru-RU')))
       || undefined;
-    const opEl = matched ?? createElement('Operation', [
-      makeAttr('uuid', op.id || randomUUID()),
-    ]);
-    updateOperationElement(opEl, op, eol);
-    nextChildren.push({ kind: 'text', text: `${eol}\t\t\t` }, opEl);
+    const el = matched ?? createElement(tagName, [makeAttr('uuid', item.id || randomUUID())]);
+    updateElement(el, item);
+    nextChildren.push({ kind: 'text', text: itemIndent }, el);
   }
   if (nextChildren.length > 0) {
-    nextChildren.push({ kind: 'text', text: `${eol}\t\t` });
+    nextChildren.push({ kind: 'text', text: closingIndent });
   }
   childObjects.children = nextChildren;
   attachParents(childObjects);
+}
+
+function reconcileOperations(
+  childObjects: XmlElement,
+  operations: readonly WebServiceOperationModel[],
+  eol: string,
+): void {
+  reconcileNamedChildren(
+    childObjects,
+    'Operation',
+    operations,
+    `${eol}\t\t\t`,
+    `${eol}\t\t`,
+    (opEl, op) => updateOperationElement(opEl, op, eol),
+  );
 }
 
 function updateOperationElement(opEl: XmlElement, op: WebServiceOperationModel, eol: string): void {
@@ -451,49 +467,14 @@ function updateOperationElement(opEl: XmlElement, op: WebServiceOperationModel, 
   setTextProperty(props, 'DataLockControlMode', op.dataLockControlMode, `${eol}\t\t\t\t\t`);
 
   const childObjects = ensureChild(opEl, 'ChildObjects', `${eol}\t\t\t\t`);
-  reconcileParameters(childObjects, op.parameters, eol);
-}
-
-function reconcileParameters(
-  childObjects: XmlElement,
-  parameters: readonly WebServiceParameterModel[],
-  eol: string,
-): void {
-  const existingById = new Map<string, XmlElement>();
-  const existingByName = new Map<string, XmlElement>();
-  const preservedNodes: XmlChildNode[] = [];
-
-  for (const node of childObjects.children) {
-    if (node.kind === 'element' && node.localName === 'Parameter') {
-      const id = getAttr(node, 'uuid');
-      const name = getChildText(findChild(node, 'Properties'), 'Name');
-      if (id) {
-        existingById.set(id, node);
-      }
-      if (name) {
-        existingByName.set(name.toLocaleLowerCase('ru-RU'), node);
-      }
-    } else if (!(node.kind === 'text' && node.text.trim() === '')) {
-      preservedNodes.push(node);
-    }
-  }
-
-  const nextChildren: XmlChildNode[] = [...preservedNodes];
-  for (const param of parameters) {
-    const matched = (param.id && existingById.get(param.id))
-      || (param.name && existingByName.get(param.name.toLocaleLowerCase('ru-RU')))
-      || undefined;
-    const paramEl = matched ?? createElement('Parameter', [
-      makeAttr('uuid', param.id || randomUUID()),
-    ]);
-    updateParameterElement(paramEl, param, eol);
-    nextChildren.push({ kind: 'text', text: `${eol}\t\t\t\t\t` }, paramEl);
-  }
-  if (nextChildren.length > 0) {
-    nextChildren.push({ kind: 'text', text: `${eol}\t\t\t\t` });
-  }
-  childObjects.children = nextChildren;
-  attachParents(childObjects);
+  reconcileNamedChildren(
+    childObjects,
+    'Parameter',
+    op.parameters,
+    `${eol}\t\t\t\t\t`,
+    `${eol}\t\t\t\t`,
+    (paramEl, param) => updateParameterElement(paramEl, param, eol),
+  );
 }
 
 function updateParameterElement(
