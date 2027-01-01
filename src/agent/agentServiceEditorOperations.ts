@@ -1,7 +1,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { AgentResult, ConfigurationScopedParams } from './types';
-import { resolveAgentPath } from './agentPathResolver';
+import { parseSourceAddress, resolveAgentPath } from './agentPathResolver';
+import {
+  httpServicePatchSchema,
+  integrationServicePatchSchema,
+  webServicePatchSchema,
+} from './mcpAdapter/catalog/serviceEditorTools';
 import { hashContent } from '../services/configurationSession/atomicFileStorage';
 import { getConfigurationMutationEngine } from '../services/configurationSession/ConfigurationMutationEngine';
 import { unwrapMutationReceipt } from '../services/configurationSession/mutationReceiptError';
@@ -563,4 +568,95 @@ export async function updateIntegrationServiceForAgent(
     serialize: serializeIntegrationServiceDesignerXml,
     buildResult: (args) => args,
   });
+}
+
+export interface AgentObjectModelGetParams extends ConfigurationScopedParams {
+  path: string;
+}
+
+export interface AgentObjectModelUpdateParams extends ConfigurationScopedParams {
+  path: string;
+  ifRev?: string;
+  dryRun?: boolean;
+  patch: Record<string, unknown>;
+}
+
+function extractRootTag(agentPath: string): string | undefined {
+  try {
+    const { dotPath } = parseSourceAddress(agentPath);
+    const segments = dotPath.split('.');
+    return segments.length === 2 ? segments[0] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Unified polymorphic reader for specialized 1C metadata object models (HTTPService, WebService, WSReference, IntegrationService). */
+export async function getObjectModelForAgent(
+  configRoot: string,
+  params: AgentObjectModelGetParams,
+): Promise<AgentResult<AgentHttpServiceGetResult | AgentWebServiceGetResult | AgentIntegrationServiceGetResult>> {
+  const rootTag = extractRootTag(params.path);
+  switch (rootTag) {
+    case 'HTTPService':
+      return getHttpServiceForAgent(configRoot, params);
+    case 'WebService':
+    case 'WSReference':
+      return getWebServiceForAgent(configRoot, params);
+    case 'IntegrationService':
+      return getIntegrationServiceForAgent(configRoot, params);
+    default:
+      return {
+        success: false,
+        code: 'INVALID_ARGUMENTS',
+        error: `Неподдерживаемый тип объекта для cdt_object_model_get: "${params.path}".`,
+      };
+  }
+}
+
+/** Unified polymorphic lossless updater for specialized 1C metadata object models with strict per-type patch validation. */
+export async function updateObjectModelForAgent(
+  configRoot: string,
+  params: AgentObjectModelUpdateParams,
+): Promise<AgentResult<AgentHttpServiceUpdateResult | AgentWebServiceUpdateResult | AgentIntegrationServiceUpdateResult>> {
+  const rootTag = extractRootTag(params.path);
+  const rawPatch = params.patch;
+  switch (rootTag) {
+    case 'HTTPService': {
+      const parsed = httpServicePatchSchema.safeParse(rawPatch);
+      if (!parsed.success) {
+        return { success: false, code: 'INVALID_ARGUMENTS', error: `Некорректный patch для HTTPService: ${parsed.error.message}` };
+      }
+      return updateHttpServiceForAgent(configRoot, {
+        ...params,
+        ...(parsed.data as Partial<AgentHttpServiceUpdateParams>),
+      });
+    }
+    case 'WebService': {
+      const parsed = webServicePatchSchema.safeParse(rawPatch);
+      if (!parsed.success) {
+        return { success: false, code: 'INVALID_ARGUMENTS', error: `Некорректный patch для WebService: ${parsed.error.message}` };
+      }
+      return updateWebServiceForAgent(configRoot, {
+        ...params,
+        ...(parsed.data as Partial<AgentWebServiceUpdateParams>),
+      });
+    }
+    case 'IntegrationService': {
+      const parsed = integrationServicePatchSchema.safeParse(rawPatch);
+      if (!parsed.success) {
+        return { success: false, code: 'INVALID_ARGUMENTS', error: `Некорректный patch для IntegrationService: ${parsed.error.message}` };
+      }
+      return updateIntegrationServiceForAgent(configRoot, {
+        ...params,
+        ...(parsed.data as Partial<AgentIntegrationServiceUpdateParams>),
+      });
+    }
+    default:
+      return {
+        success: false,
+        code: 'INVALID_ARGUMENTS',
+        error: `Неподдерживаемый тип объекта для cdt_object_model_update: "${params.path}".`,
+      };
+  }
 }
