@@ -1,8 +1,10 @@
 import * as fs from 'fs';
-import * as path from 'path';
 import type { AgentResult, ConfigurationScopedParams } from '../agent/types';
-import { resolveAgentPath } from '../agent/agentPathResolver';
 import type { DesignerLocalizedTextEntry } from '../utils/xml/designerMetadataXmlHelpers';
+import {
+  mapBundleCommitToAgentResult,
+  resolveMetadataBundleFilePath,
+} from '../utils/serviceEditor/multiFileBundleHelper';
 import type {
   EdsDataLockMode,
   ExternalDataSourceAffectedFile,
@@ -52,22 +54,6 @@ export interface AgentExternalDataSourceUpdateResult {
   readonly diagnostics: readonly ExternalDataSourceDiagnostic[];
 }
 
-function resolveEdsFilePath(configRoot: string, agentPath: string): { filePath: string; objectName: string } {
-  const resolved = resolveAgentPath(configRoot, agentPath);
-  if (resolved.nestedPath || resolved.rootTag !== 'ExternalDataSource') {
-    throw new Error(`Ожидается корневой путь ExternalDataSource.<Имя>, получено: "${agentPath}".`);
-  }
-  if (fs.existsSync(resolved.filePath)) {
-    return { filePath: resolved.filePath, objectName: resolved.objectName };
-  }
-  const mdoCandidates = [
-    path.join(configRoot, 'src', 'ExternalDataSources', resolved.objectName, `${resolved.objectName}.mdo`),
-    path.join(configRoot, 'src', 'ExternalDataSources', resolved.objectName, 'ExternalDataSource.mdo'),
-  ];
-  const mdoPath = mdoCandidates.find((candidate) => fs.existsSync(candidate));
-  return { filePath: mdoPath ?? resolved.filePath, objectName: resolved.objectName };
-}
-
 function formatError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -78,7 +64,7 @@ export async function getExternalDataSourceForAgent(
   params: AgentExternalDataSourceGetParams,
 ): Promise<AgentResult<AgentExternalDataSourceGetResult>> {
   try {
-    const target = resolveEdsFilePath(configRoot, params.path);
+    const target = resolveMetadataBundleFilePath(configRoot, params.path, 'ExternalDataSource', 'ExternalDataSources', 'ExternalDataSource.mdo');
     if (!fs.existsSync(target.filePath)) {
       return { success: false, code: 'NOT_FOUND', error: `Файл внешнего источника данных не найден: ${target.filePath}` };
     }
@@ -105,7 +91,7 @@ export async function updateExternalDataSourceForAgent(
   params: AgentExternalDataSourceUpdateParams,
 ): Promise<AgentResult<AgentExternalDataSourceUpdateResult>> {
   try {
-    const target = resolveEdsFilePath(configRoot, params.path);
+    const target = resolveMetadataBundleFilePath(configRoot, params.path, 'ExternalDataSource', 'ExternalDataSources', 'ExternalDataSource.mdo');
     if (!fs.existsSync(target.filePath)) {
       return { success: false, code: 'NOT_FOUND', error: `Файл внешнего источника данных не найден: ${target.filePath}` };
     }
@@ -159,27 +145,18 @@ export async function updateExternalDataSourceForAgent(
       expectedRev: params.ifRev ?? current.rev,
       dryRun: params.dryRun,
     });
-    if (commit.status === 'conflict') {
-      return { success: false, code: 'CONFLICT', error: commit.message ?? 'Конфликт сохранения.' };
-    }
-    if (commit.status === 'error' || !commit.model) {
-      return { success: false, code: 'INTERNAL_ERROR', error: commit.message ?? 'Ошибка сохранения.' };
-    }
-    return {
-      success: true,
-      data: {
-        path: params.path,
-        filePath: target.filePath,
-        rev: commit.rev,
-        previousRev: commit.previousRev,
-        dryRun: Boolean(params.dryRun),
-        changed: commit.changed,
-        affectedFiles: commit.affectedFiles,
-        model: commit.model,
-        formatMapping: commit.model.formatMapping,
-        diagnostics: validateExternalDataSourceModel(commit.model),
-      },
-    };
+    return mapBundleCommitToAgentResult(commit, (model) => ({
+      path: params.path,
+      filePath: target.filePath,
+      rev: commit.rev,
+      previousRev: commit.previousRev,
+      dryRun: Boolean(params.dryRun),
+      changed: commit.changed,
+      affectedFiles: commit.affectedFiles,
+      model,
+      formatMapping: model.formatMapping,
+      diagnostics: validateExternalDataSourceModel(model),
+    }));
   } catch (err) {
     return { success: false, code: 'INTERNAL_ERROR', error: formatError(err) };
   }

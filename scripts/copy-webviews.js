@@ -15,6 +15,7 @@ const sources = [
   'src/webServiceEditor/webServiceWebview.html',
   'src/integrationServiceEditor/integrationServiceWebview.html',
   'src/externalDataSourceEditor/externalDataSourceWebview.html',
+  'src/businessProcessEditor/businessProcessWebview.html',
   'src/xdtoPackageCompare/xdtoPackageCompareWebview.html',
   'src/compareMerge/configCompareWebview.html',
   'src/queryBuilder/ui/queryBuilderWebview.html',

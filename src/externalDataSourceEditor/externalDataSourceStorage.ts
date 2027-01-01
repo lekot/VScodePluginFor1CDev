@@ -1,8 +1,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { hashContent } from '../services/configurationSession/atomicFileStorage';
-import { getConfigurationMutationEngine } from '../services/configurationSession/ConfigurationMutationEngine';
-import type { MutationPlan, MutationStep } from '../services/configurationSession/mutationPlan';
+import type { MutationStep } from '../services/configurationSession/mutationPlan';
+import {
+  executeBundleMutationPlan,
+  type BundleCommitResult,
+} from '../utils/serviceEditor/multiFileBundleHelper';
 import type {
   ExternalDataSourceAffectedFile,
   ExternalDataSourceModel,
@@ -30,16 +33,7 @@ export interface ExternalDataSourceCommitOptions {
   readonly session?: { readonly id: string; readonly generation: number };
 }
 
-export interface ExternalDataSourceCommitResult {
-  readonly status: 'committed' | 'dryRun' | 'conflict' | 'error';
-  readonly rev: string;
-  readonly previousRev: string;
-  readonly changed: boolean;
-  readonly affectedFiles: readonly ExternalDataSourceAffectedFile[];
-  readonly model?: ExternalDataSourceModel;
-  readonly code?: string;
-  readonly message?: string;
-}
+export type ExternalDataSourceCommitResult = BundleCommitResult<ExternalDataSourceModel, ExternalDataSourceAffectedFile>;
 
 export function resolveExternalDataSourceTablesDir(rootFilePath: string, sourceName: string): string {
   return path.join(path.dirname(rootFilePath), sourceName, 'Tables');
@@ -207,84 +201,19 @@ export async function planAndCommitExternalDataSource(
   }
 
   const nextRev = computeExternalDataSourceRevision(nextRootXml, nextTableXmlByName);
-  const changed = affectedFiles.length > 0;
   const parsedNext = parseExternalDataSourceBundle(nextRootXml, nextTableXmlByName, rootFilePath, nextTableFilePaths);
 
-  if (options.dryRun) {
-    return {
-      status: 'dryRun',
-      rev: nextRev,
-      previousRev: current.rev,
-      changed,
-      affectedFiles,
-      model: parsedNext,
-    };
-  }
-
-  if (!changed) {
-    return {
-      status: 'committed',
-      rev: current.rev,
-      previousRev: current.rev,
-      changed: false,
-      affectedFiles: [],
-      model: parsedNext,
-    };
-  }
-
-  const snapshot: ExternalDataSourceDiskSnapshot = {
+  return executeBundleMutationPlan({
     rootFilePath,
-    rootXml: nextRootXml,
-    tableXmlByName: nextTableXmlByName,
-    tableFilePaths: nextTableFilePaths,
-    rev: nextRev,
-    model: parsedNext,
-  };
-  const plan: MutationPlan<ExternalDataSourceDiskSnapshot> = {
     kind: options.kind,
-    steps,
-    result: snapshot,
-  };
-
-  const receipt = await getConfigurationMutationEngine().executePlan(
-    rootFilePath,
-    {
-      kind: options.kind,
-      resourcePath: rootFilePath,
-      session: options.session,
-    },
-    () => plan,
-  );
-
-  if (receipt.status === 'conflict') {
-    return {
-      status: 'conflict',
-      code: receipt.code ?? 'PLAN_CONFLICT',
-      rev: current.rev,
-      previousRev: current.rev,
-      changed: false,
-      affectedFiles: [],
-      message: receipt.message ?? 'Конфликт при сохранении внешнего источника данных.',
-    };
-  }
-  if (receipt.status !== 'committed' || !receipt.result) {
-    return {
-      status: 'error',
-      code: receipt.code ?? 'MUTATION_FAILED',
-      rev: current.rev,
-      previousRev: current.rev,
-      changed: false,
-      affectedFiles: [],
-      message: receipt.message ?? 'Не удалось сохранить внешний источник данных.',
-    };
-  }
-
-  return {
-    status: 'committed',
-    rev: receipt.result.rev,
+    session: options.session,
     previousRev: current.rev,
-    changed: true,
+    nextRev,
+    dryRun: options.dryRun,
     affectedFiles,
-    model: receipt.result.model,
-  };
+    steps,
+    snapshot: { rootFilePath, rootXml: nextRootXml, tableXmlByName: nextTableXmlByName, tableFilePaths: nextTableFilePaths, rev: nextRev, model: parsedNext },
+    conflictMessage: 'Конфликт при сохранении внешнего источника данных.',
+    errorMessage: 'Не удалось сохранить внешний источник данных.',
+  });
 }

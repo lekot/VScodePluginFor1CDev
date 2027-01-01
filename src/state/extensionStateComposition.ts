@@ -28,6 +28,7 @@ import type { HttpServiceEditorProvider } from '../httpServiceEditor';
 import type { WebServiceEditorProvider } from '../webServiceEditor';
 import type { IntegrationServiceEditorProvider } from '../integrationServiceEditor';
 import type { ExternalDataSourceEditorProvider } from '../externalDataSourceEditor';
+import type { BusinessProcessEditorProvider } from '../businessProcessEditor';
 import type { TreeNode } from '../models/treeNode';
 import type { RecoveryOutcome } from '../infobases/infobaseCatalogMutationService';
 import type { ExtensionState } from './extensionState';
@@ -53,6 +54,7 @@ export interface ExtensionRuntimeHandles {
   readonly webServiceEditorProvider: WebServiceEditorProvider | null;
   readonly integrationServiceEditorProvider: IntegrationServiceEditorProvider | null;
   readonly externalDataSourceEditorProvider: ExternalDataSourceEditorProvider | null;
+  readonly businessProcessEditorProvider: BusinessProcessEditorProvider | null;
   readonly formEditorProvider: FormEditorProvider | null;
   readonly mxlPreviewProvider: MxlPreviewProvider | null;
   readonly reloadCoordinator: ReloadCoordinatorService | null;

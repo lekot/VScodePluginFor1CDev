@@ -338,6 +338,12 @@
         "icon": "$(database)"
       },
       {
+        "command": "1c-metadata-tree.editBusinessProcess",
+        "title": "Редактор карты маршрута бизнес-процесса",
+        "category": "CDT 41",
+        "icon": "$(type-hierarchy)"
+      },
+      {
         "command": "1c-metadata-tree.exportXdtoPackageToXsd",
         "title": "XDTO-пакет: экспорт в XSD",
         "category": "CDT 41"
@@ -1827,6 +1833,11 @@
           "command": "1c-metadata-tree.editExternalDataSource",
           "when": "view == 1c-metadata-tree && viewItem =~ /^(ExternalDataSource|Table|Field|Function)\\b/",
           "group": "2_eds@0"
+        },
+        {
+          "command": "1c-metadata-tree.editBusinessProcess",
+          "when": "view == 1c-metadata-tree && viewItem =~ /^BusinessProcess\\b/",
+          "group": "2_bp@0"
         },
         {
           "command": "1c-metadata-tree.exportXdtoPackageToXsd",

@@ -19,6 +19,7 @@ import {
   EDS_TABLE_DATA_TYPES,
   EDS_TABLE_TYPES,
 } from '../../../externalDataSourceEditor/externalDataSourceTypes';
+import { BP_ROUTE_POINT_KINDS } from '../../../businessProcessEditor/businessProcessTypes';
 import { configurationScopeShape, mutationOptionsShape, rootObjectPath } from './schemas';
 
 export const SUPPORTED_OBJECT_MODEL_READ_TAGS = [
@@ -27,6 +28,7 @@ export const SUPPORTED_OBJECT_MODEL_READ_TAGS = [
   'WSReference',
   'IntegrationService',
   'ExternalDataSource',
+  'BusinessProcess',
 ] as const;
 
 export const SUPPORTED_OBJECT_MODEL_WRITE_TAGS = [
@@ -34,6 +36,7 @@ export const SUPPORTED_OBJECT_MODEL_WRITE_TAGS = [
   'WebService',
   'IntegrationService',
   'ExternalDataSource',
+  'BusinessProcess',
 ] as const;
 
 function makeRootTypePath(allowedTags: readonly string[]) {
@@ -207,6 +210,54 @@ export const externalDataSourcePatchSchema = z.strictObject({
   functions: z.array(edsFunctionSchema).optional(),
 });
 
+const bpLocationSchema = z.strictObject({
+  top: z.number(),
+  left: z.number(),
+  bottom: z.number(),
+  right: z.number(),
+});
+
+const bpEventSchema = z.strictObject({
+  name: z.string(),
+  handler: z.string(),
+});
+
+const bpRoutePointSchema = z.strictObject({
+  id: z.number().int().nonnegative(),
+  uuid: z.string(),
+  kind: z.enum(BP_ROUTE_POINT_KINDS),
+  name: z.string(),
+  title: z.array(localizedEntrySchema),
+  location: bpLocationSchema,
+  taskDescription: z.string().optional(),
+  explanation: z.string().optional(),
+  group: z.boolean().optional(),
+  truePortIndex: z.number().int().min(1).max(4).optional(),
+  falsePortIndex: z.number().int().min(1).max(4).optional(),
+  events: z.array(bpEventSchema),
+});
+
+const bpLinkSchema = z.strictObject({
+  id: z.number().int().nonnegative(),
+  name: z.string(),
+  title: z.array(localizedEntrySchema),
+  fromItem: z.string(),
+  fromPortIndex: z.number().int().min(1).max(4),
+  toItem: z.string(),
+  toPortIndex: z.number().int().min(1).max(4),
+  decorative: z.boolean(),
+  branchKind: z.enum(['default', 'true', 'false', 'unresolved']),
+});
+
+export const businessProcessPatchSchema = z.strictObject({
+  synonyms: z.array(localizedEntrySchema).optional(),
+  comment: z.string().optional(),
+  taskRef: z.string().optional(),
+  createTaskInPrivilegedMode: z.boolean().optional(),
+  routePoints: z.array(bpRoutePointSchema).optional(),
+  links: z.array(bpLinkSchema).optional(),
+});
+
 const objectModelGetInput = z.strictObject({
   ...configurationScopeShape,
   path: makeRootTypePath(SUPPORTED_OBJECT_MODEL_READ_TAGS),
@@ -223,7 +274,7 @@ export const SERVICE_EDITOR_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'cdt_object_model_get',
     description:
-      'Read a specialized 1C metadata object model (HTTPService, WebService, WSReference readonly, IntegrationService, ExternalDataSource) with handlers/formatMapping, endpoint previews, unrepresentable items, and validation diagnostics.',
+      'Read a specialized 1C metadata object model (HTTPService, WebService, WSReference readonly, IntegrationService, ExternalDataSource, BusinessProcess) with handlers/formatMapping, endpoint previews, route maps, unresolved branches, and validation diagnostics.',
     command: '1c-metadata-tree.agent.objectModel.get',
     inputSchema: objectModelGetInput,
     annotations: READ_CLOSED,
@@ -231,7 +282,7 @@ export const SERVICE_EDITOR_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'cdt_object_model_update',
     description:
-      'Losslessly update a specialized 1C metadata object model (HTTPService, WebService, IntegrationService, ExternalDataSource) via typed patch with validation, platform limits, dryRun, and ifRev CAS locking.',
+      'Losslessly update a specialized 1C metadata object model (HTTPService, WebService, IntegrationService, ExternalDataSource, BusinessProcess) via typed patch with validation, platform limits, dryRun, and ifRev CAS locking.',
     command: '1c-metadata-tree.agent.objectModel.update',
     inputSchema: objectModelUpdateInput,
     annotations: WRITE_CLOSED,
