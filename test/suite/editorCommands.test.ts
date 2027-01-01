@@ -21,6 +21,7 @@ import { SubsystemCommandInterfaceProvider } from '../../src/subsystemCommandInt
 import { XdtoPackageEditorProvider } from '../../src/xdtoPackageEditor';
 import { HttpServiceEditorProvider } from '../../src/httpServiceEditor';
 import { WebServiceEditorProvider } from '../../src/webServiceEditor';
+import { IntegrationServiceEditorProvider } from '../../src/integrationServiceEditor';
 import { configureConfigurationMutationGateway } from '../../src/services/configurationSession/configurationMutationGateway';
 import {
   ConfigurationMutationEngine,
@@ -84,6 +85,7 @@ function createEditorCommandDependencies(
     xdtoPackageEditorProvider: new XdtoPackageEditorProvider(context),
     httpServiceEditorProvider: new HttpServiceEditorProvider(context),
     webServiceEditorProvider: new WebServiceEditorProvider(context),
+    integrationServiceEditorProvider: new IntegrationServiceEditorProvider(context),
   }, context);
   return {
     state: createEditorCommandsContext(stateFixture.state, context),
@@ -146,6 +148,7 @@ suite('editorCommands', () => {
       '1c-metadata-tree.editSubsystemCommandInterface',
       '1c-metadata-tree.editHttpService',
       '1c-metadata-tree.editWebService',
+      '1c-metadata-tree.editIntegrationService',
       '1c-metadata-tree.editXdtoPackageSchema',
       '1c-metadata-tree.exportXdtoPackageToXsd',
       '1c-metadata-tree.importXsdIntoXdtoPackage',

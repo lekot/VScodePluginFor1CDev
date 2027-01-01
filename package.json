@@ -326,6 +326,12 @@
         "icon": "$(globe)"
       },
       {
+        "command": "1c-metadata-tree.editIntegrationService",
+        "title": "Редактор сервиса интеграции",
+        "category": "CDT 41",
+        "icon": "$(plug)"
+      },
+      {
         "command": "1c-metadata-tree.exportXdtoPackageToXsd",
         "title": "XDTO-пакет: экспорт в XSD",
         "category": "CDT 41"
@@ -1805,6 +1811,11 @@
           "command": "1c-metadata-tree.editWebService",
           "when": "view == 1c-metadata-tree && viewItem =~ /^(WebService|Operation|Parameter|WSReference)\\b/",
           "group": "2_web@0"
+        },
+        {
+          "command": "1c-metadata-tree.editIntegrationService",
+          "when": "view == 1c-metadata-tree && viewItem =~ /^(IntegrationService|IntegrationServiceChannel)\\b/",
+          "group": "2_integration@0"
         },
         {
           "command": "1c-metadata-tree.exportXdtoPackageToXsd",

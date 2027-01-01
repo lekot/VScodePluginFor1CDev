@@ -368,6 +368,7 @@ export const coreSuiteFiles: string[] = [
   'suite/xdtoPackageEditorProvider.test.js',
   'suite/httpServiceEditor.test.js',
   'suite/webServiceEditor.test.js',
+  'suite/integrationServiceEditor.test.js',
   'suite/agentServiceEditor.test.js',
   'suite/xdtoPackageWebviewContent.test.js',
   'suite/xdtoXsdConverter.test.js',

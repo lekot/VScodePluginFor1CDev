@@ -13,6 +13,7 @@ const sources = [
   'src/xdtoPackageEditor/xdtoPackageWebview.html',
   'src/httpServiceEditor/httpServiceWebview.html',
   'src/webServiceEditor/webServiceWebview.html',
+  'src/integrationServiceEditor/integrationServiceWebview.html',
   'src/xdtoPackageCompare/xdtoPackageCompareWebview.html',
   'src/compareMerge/configCompareWebview.html',
   'src/queryBuilder/ui/queryBuilderWebview.html',

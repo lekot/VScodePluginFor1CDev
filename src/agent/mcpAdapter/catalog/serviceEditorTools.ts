@@ -8,6 +8,7 @@ import {
   WEB_SERVICE_REUSE_SESSIONS_VALUES,
   WEB_SERVICE_TRANSFER_DIRECTIONS,
 } from '../../../webServiceEditor/webServiceTypes';
+import { INTEGRATION_CHANNEL_DIRECTIONS } from '../../../integrationServiceEditor/integrationServiceTypes';
 import { configurationScopeShape, mutationOptionsShape, rootObjectPath } from './schemas';
 
 function makeRootTypePath(allowedTags: readonly string[]) {
@@ -89,6 +90,33 @@ const webServiceOperationSchema = z.strictObject({
 const httpServicePath = makeRootTypePath(['HTTPService']);
 const webServiceReadPath = makeRootTypePath(['WebService', 'WSReference']);
 const webServiceWritePath = makeRootTypePath(['WebService']);
+const integrationServicePath = makeRootTypePath(['IntegrationService']);
+
+const integrationChannelSchema = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  synonyms: z.array(localizedEntrySchema),
+  comment: z.string(),
+  externalChannelName: z.string(),
+  messageDirection: z.enum(INTEGRATION_CHANNEL_DIRECTIONS as [string, ...string[]]),
+  receiveMessageProcessing: z.string(),
+  transactioned: z.boolean(),
+});
+
+const integrationServiceGetInput = z.strictObject({
+  ...configurationScopeShape,
+  path: integrationServicePath,
+});
+
+const integrationServiceUpdateInput = z.strictObject({
+  ...configurationScopeShape,
+  ...mutationOptionsShape,
+  path: integrationServicePath,
+  synonyms: z.array(localizedEntrySchema).optional(),
+  comment: z.string().optional(),
+  externalIntegrationServiceAddress: z.string().optional(),
+  channels: z.array(integrationChannelSchema).optional(),
+});
 
 const httpServiceGetInput = z.strictObject({
   ...configurationScopeShape,
@@ -153,6 +181,20 @@ export const SERVICE_EDITOR_TOOLS: readonly McpToolDefinition[] = [
     description: 'Update a 1C WebService Designer XML losslessly with validation, dryRun, and ifRev optimistic locking.',
     command: '1c-metadata-tree.agent.webService.update',
     inputSchema: webServiceUpdateInput,
+    annotations: WRITE_CLOSED,
+  },
+  {
+    name: 'cdt_integration_service_get',
+    description: 'Read a 1C IntegrationService model, channel handlers, and platform validation diagnostics.',
+    command: '1c-metadata-tree.agent.integrationService.get',
+    inputSchema: integrationServiceGetInput,
+    annotations: READ_CLOSED,
+  },
+  {
+    name: 'cdt_integration_service_update',
+    description: 'Update a 1C IntegrationService Designer XML losslessly with platform limits, dryRun, and ifRev CAS locking.',
+    command: '1c-metadata-tree.agent.integrationService.update',
+    inputSchema: integrationServiceUpdateInput,
     annotations: WRITE_CLOSED,
   },
 ] as const;

@@ -3,11 +3,15 @@ import type { AgentResult, ConfigurationScopedParams } from './types';
 import type { ConfigurationIdentity } from '../services/configurationSession/types';
 import {
   getHttpServiceForAgent,
+  getIntegrationServiceForAgent,
   getWebServiceForAgent,
   updateHttpServiceForAgent,
+  updateIntegrationServiceForAgent,
   updateWebServiceForAgent,
   type AgentHttpServiceGetParams,
   type AgentHttpServiceUpdateParams,
+  type AgentIntegrationServiceGetParams,
+  type AgentIntegrationServiceUpdateParams,
   type AgentWebServiceGetParams,
   type AgentWebServiceUpdateParams,
 } from './agentServiceEditorOperations';
@@ -44,6 +48,16 @@ export function registerAgentServiceEditorCommands(deps: {
       '1c-metadata-tree.agent.webService.update',
       (params: AgentWebServiceUpdateParams) =>
         runForConfiguration(params, 'write', 'agent.webService.update', (root) => updateWebServiceForAgent(root, params)),
+    ),
+    vscode.commands.registerCommand(
+      '1c-metadata-tree.agent.integrationService.get',
+      (params: AgentIntegrationServiceGetParams) =>
+        runForConfiguration(params, 'read', undefined, (root) => getIntegrationServiceForAgent(root, params)),
+    ),
+    vscode.commands.registerCommand(
+      '1c-metadata-tree.agent.integrationService.update',
+      (params: AgentIntegrationServiceUpdateParams) =>
+        runForConfiguration(params, 'write', 'agent.integrationService.update', (root) => updateIntegrationServiceForAgent(root, params)),
     ),
   ];
 }
