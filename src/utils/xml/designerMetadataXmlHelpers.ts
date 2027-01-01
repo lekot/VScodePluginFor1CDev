@@ -217,3 +217,43 @@ export function reconcileNamedChildren<T extends { readonly id: string; readonly
   childObjects.children = nextChildren;
   attachParents(childObjects);
 }
+
+/** Ensures `<InternalInfo>` has `<xr:GeneratedType name="..." category="...">`, preserving sibling entries. */
+export function ensureGeneratedType(
+  ownerEl: XmlElement,
+  expectedName: string,
+  category: string,
+  infoIndent: string,
+  genIndent: string,
+  leafIndent: string,
+): void {
+  const internalInfo = ensureChild(ownerEl, 'InternalInfo', infoIndent);
+  const existing = elementChildren(internalInfo).find(
+    (el) => el.localName === 'GeneratedType' && getAttr(el, 'category') === category,
+  );
+  if (existing) {
+    const nameAttr = existing.attributes.find((a) => a.name === 'name');
+    if (nameAttr) {
+      nameAttr.value = expectedName;
+    } else {
+      existing.attributes.unshift(makeAttr('name', expectedName));
+    }
+    return;
+  }
+
+  const genEl = createElement('xr:GeneratedType', [
+    makeAttr('name', expectedName),
+    makeAttr('category', category),
+  ]);
+  const typeIdEl = createElement('xr:TypeId');
+  typeIdEl.children = [{ kind: 'text', text: randomUUID() }];
+  const valueIdEl = createElement('xr:ValueId');
+  valueIdEl.children = [{ kind: 'text', text: randomUUID() }];
+  genEl.children = [
+    { kind: 'text', text: leafIndent }, typeIdEl,
+    { kind: 'text', text: leafIndent }, valueIdEl,
+    { kind: 'text', text: genIndent },
+  ];
+  appendWithIndent(internalInfo, genEl, genIndent);
+  attachParents(internalInfo);
+}

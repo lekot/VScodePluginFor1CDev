@@ -7,14 +7,12 @@ import {
   type XmlElement,
 } from '../compareMerge/xml/xmlDom';
 import {
-  attachParents,
-  createElement,
   ensureChild,
+  ensureGeneratedType,
   ensureUuidAttr,
   findChild,
   getAttr,
   getChildText,
-  makeAttr,
   parseDesignerSynonyms,
   parseEdtSynonyms,
   reconcileNamedChildren,
@@ -94,6 +92,7 @@ export function serializeIntegrationServiceDesignerXml(
   ensureGeneratedType(
     svcEl,
     `IntegrationServiceManager.${model.name}`,
+    'Manager',
     `${eol}\t\t`,
     `${eol}\t\t\t`,
     `${eol}\t\t\t\t`,
@@ -191,6 +190,7 @@ function updateChannelElement(
   ensureGeneratedType(
     chEl,
     `IntegrationServiceChannelManager.${serviceName}.${ch.name}`,
+    'Manager',
     `${eol}\t\t\t\t`,
     `${eol}\t\t\t\t\t`,
     `${eol}\t\t\t\t\t\t`,
@@ -203,47 +203,6 @@ function updateChannelElement(
   setTextProperty(props, 'MessageDirection', ch.messageDirection, `${eol}\t\t\t\t\t`);
   setTextProperty(props, 'ReceiveMessageProcessing', ch.receiveMessageProcessing, `${eol}\t\t\t\t\t`);
   setTextProperty(props, 'Transactioned', String(ch.transactioned), `${eol}\t\t\t\t\t`);
-}
-
-function ensureGeneratedType(
-  ownerEl: XmlElement,
-  expectedName: string,
-  infoIndent: string,
-  genIndent: string,
-  leafIndent: string,
-): void {
-  const internalInfo = ensureChild(ownerEl, 'InternalInfo', infoIndent);
-  const existing = elementChildren(internalInfo).find(
-    (el) => el.localName === 'GeneratedType' && getAttr(el, 'category') === 'Manager',
-  );
-  if (existing) {
-    const nameAttr = existing.attributes.find((a) => a.name === 'name');
-    if (nameAttr) {
-      nameAttr.value = expectedName;
-    } else {
-      existing.attributes.unshift(makeAttr('name', expectedName));
-    }
-    return;
-  }
-
-  const genEl = createElement('xr:GeneratedType', [
-    makeAttr('name', expectedName),
-    makeAttr('category', 'Manager'),
-  ]);
-  const typeIdEl = createElement('xr:TypeId');
-  typeIdEl.children = [{ kind: 'text', text: randomUUID() }];
-  const valueIdEl = createElement('xr:ValueId');
-  valueIdEl.children = [{ kind: 'text', text: randomUUID() }];
-  genEl.children = [
-    { kind: 'text', text: leafIndent }, typeIdEl,
-    { kind: 'text', text: leafIndent }, valueIdEl,
-    { kind: 'text', text: genIndent },
-  ];
-  internalInfo.children = [
-    { kind: 'text', text: genIndent }, genEl,
-    { kind: 'text', text: infoIndent },
-  ];
-  attachParents(internalInfo);
 }
 
 function createEmptyDesignerDocument(model: IntegrationServiceModel): XmlDocument {

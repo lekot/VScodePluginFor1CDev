@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Внешний источник данных 1С</title>
+<style>
+  :root {
+    --bg: var(--vscode-editor-background);
+    --fg: var(--vscode-editor-foreground);
+    --muted: var(--vscode-descriptionForeground, #8c8c8c);
+    --border: var(--vscode-panel-border, rgba(128,128,128,0.28));
+    --card: var(--vscode-sideBar-background, rgba(128,128,128,0.06));
+    --accent: var(--vscode-button-background, #0e639c);
+    --accent-fg: var(--vscode-button-foreground, #ffffff);
+    --sec-bg: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.18));
+    --sec-fg: var(--vscode-button-secondaryForeground, var(--fg));
+    --hover: var(--vscode-list-hoverBackground, rgba(128,128,128,0.14));
+    --active: var(--vscode-list-activeSelectionBackground, rgba(14,99,156,0.25));
+    --err: var(--vscode-errorForeground, #f14c4c);
+    --warn: var(--vscode-editorWarning-foreground, #cca700);
+    --ok: #2ea043;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; background: var(--bg); color: var(--fg); font: 12px var(--vscode-font-family, 'Segoe UI', sans-serif); }
+  .app { display: flex; flex-direction: column; height: 100%; }
+  .topbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--card); flex-wrap: wrap; }
+  .topbar h1 { margin: 0; font-size: 13px; font-weight: 600; }
+  .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--border); }
+  .badge.ro { color: var(--warn); border-color: var(--warn); }
+  .badge.dirty { color: var(--warn); }
+  .badge.unrep { color: var(--warn); border-color: #cca70066; }
+  .badge.ok { color: var(--ok); border-color: #2ea04366; }
+  .spacer { flex: 1; }
+  button { font: inherit; padding: 4px 10px; border-radius: 3px; border: 1px solid var(--border); background: var(--sec-bg); color: var(--sec-fg); cursor: pointer; }
+  button:hover:not(:disabled) { filter: brightness(1.08); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+  button.sm { padding: 2px 6px; font-size: 11px; }
+  input, select {
+    font: inherit; color: var(--vscode-input-foreground, var(--fg));
+    background: var(--vscode-input-background, var(--bg));
+    border: 1px solid var(--vscode-input-border, var(--border));
+    border-radius: 3px; padding: 4px 6px; width: 100%;
+  }
+  input[type="checkbox"] { width: auto; }
+  .tabs { display: flex; gap: 4px; padding: 6px 12px 0; border-bottom: 1px solid var(--border); background: var(--card); }
+  .tab-btn { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom: none; background: transparent; }
+  .tab-btn.active { background: var(--bg); font-weight: 600; border-color: var(--border); }
+  .banner { padding: 6px 12px; font-size: 11px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 2px; max-height: 88px; overflow: auto; }
+  .banner.hidden { display: none; }
+  .banner-err { color: var(--err); }
+  .banner-warn { color: var(--warn); }
+  .pane { flex: 1; min-height: 0; overflow: auto; }
+  .pane.hidden { display: none; }
+  .split { display: grid; grid-template-columns: 260px minmax(0, 1fr); height: 100%; min-height: 0; }
+  .sidebar { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--card); }
+  .sidebar-head { display: flex; gap: 4px; padding: 8px; border-bottom: 1px solid var(--border); }
+  .list { flex: 1; overflow: auto; padding: 4px; }
+  .list-item { padding: 6px 8px; border-radius: 4px; cursor: pointer; margin-bottom: 2px; }
+  .list-item:hover { background: var(--hover); }
+  .list-item.active { background: var(--active); }
+  .list-item-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .list-item-meta { font-family: var(--vscode-editor-font-family, monospace); font-size: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .editor { overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+  .card { border: 1px solid var(--border); border-radius: 5px; padding: 10px 12px; background: var(--card); }
+  .card h2 { margin: 0 0 8px 0; font-size: 12px; display: flex; align-items: center; gap: 8px; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .field label { display: block; font-size: 10px; color: var(--muted); margin-bottom: 2px; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  th { color: var(--muted); font-weight: 600; }
+  code { font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border: 1px solid var(--border); border-radius: 4px; font-size: 11px; }
+  .status-line { font-size: 11px; color: var(--muted); padding: 4px 12px; border-top: 1px solid var(--border); background: var(--card); }
+  .status-line.ok { color: var(--ok); }
+  .status-line.err { color: var(--err); }
+  .empty { padding: 20px; text-align: center; color: var(--muted); }
+  .mono { font-family: var(--vscode-editor-font-family, monospace); }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <h1 id="edsTitle">Внешний источник данных</h1>
+    <span class="badge" id="fmtBadge">Designer XML</span>
+    <span class="badge ro" id="roBadge" hidden>Только чтение</span>
+    <span class="badge dirty" id="dirtyBadge" hidden>Не сохранено</span>
+    <span class="spacer"></span>
+    <button id="btnCopy">Копировать схему</button>
+    <button id="btnXml">Открыть XML</button>
+    <button id="btnSave" class="primary">Сохранить</button>
+  </div>
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="tables">Таблицы и поля</button>
+    <button class="tab-btn" data-tab="source">Источник и функции</button>
+    <button class="tab-btn" data-tab="mapping">Designer ↔ EDT и ограничения</button>
+  </div>
+  <div class="banner hidden" id="diagBanner"></div>
+  <div class="pane" id="paneTables">
+    <div class="split">
+      <div class="sidebar">
+        <div class="sidebar-head">
+          <input id="inpSearch" placeholder="Поиск таблицы..." />
+          <button id="btnAddTable" class="sm primary" title="Добавить таблицу">+</button>
+        </div>
+        <div class="list" id="tableList"></div>
+      </div>
+      <div class="editor" id="tableEditor"></div>
+    </div>
+  </div>
+  <div class="pane hidden" id="paneSource">
+    <div class="editor" id="sourceEditor"></div>
+  </div>
+  <div class="pane hidden" id="paneMapping">
+    <div class="editor" id="mappingEditor"></div>
+  </div>
+  <div class="status-line" id="statusLine"></div>
+</div>
+<script nonce="${nonce}">
+(function () {
+  const vscode = acquireVsCodeApi();
+  // __EXTERNAL_DATA_SOURCE_DATA_PLACEHOLDER__
+  const initial = window.__EXTERNAL_DATA_SOURCE_DATA__;
+  let model = initial.model;
+  let diagnostics = initial.diagnostics || [];
+  let selectedTableIdx = initial.initialTableIdx >= 0 ? initial.initialTableIdx : 0;
+  let activeTab = 'tables';
+  let search = '';
+  let dirty = false;
+  const isReadonly = model.mode === 'readonly';
+
+  const LOCK_MODES = ['Automatic', 'Managed'];
+  const TABLE_TYPES = ['Table', 'Expression'];
+  const TABLE_DATA_TYPES = ['ObjectData', 'NonobjectData'];
+  const ISOLATION_LEVELS = ['Auto', 'ReadUncommitted', 'ReadCommitted', 'RepeatableRead', 'Serializable'];
+  const SIMPLE_TYPES = ['xs:string', 'xs:decimal', 'xs:boolean', 'xs:dateTime', 'xs:base64Binary', 'v8:UUID'];
+  const DATE_FRACTIONS = ['Date', 'Time', 'DateTime'];
+  const STRING_MODES = ['Variable', 'Fixed'];
+  const NUMBER_SIGNS = ['Any', 'Nonnegative'];
+
+  function makeEl(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function makeTdText(text, isCode) {
+    const td = document.createElement('td');
+    if (isCode) {
+      td.appendChild(makeEl('code', '', text));
+    } else {
+      td.textContent = text;
+    }
+    return td;
+  }
+
+  function makeInputField(labelText, value, onChange, disabled) {
+    const wrap = makeEl('div', 'field');
+    wrap.appendChild(makeEl('label', '', labelText));
+    const inp = document.createElement('input');
+    inp.value = value || '';
+    inp.disabled = Boolean(disabled || isReadonly);
+    inp.addEventListener('input', () => { onChange(inp.value); markDirty(); });
+    wrap.appendChild(inp);
+    return wrap;
+  }
+
+  function makeSelectField(labelText, options, value, onChange, disabled) {
+    const wrap = makeEl('div', 'field');
+    wrap.appendChild(makeEl('label', '', labelText));
+    const sel = document.createElement('select');
+    for (const opt of options) {
+      const o = document.createElement('option');
+      o.value = opt;
+      o.textContent = opt === '' ? '— не задано —' : opt;
+      if (opt === value) o.selected = true;
+      sel.appendChild(o);
+    }
+    sel.disabled = Boolean(disabled || isReadonly);
+    sel.addEventListener('change', () => { onChange(sel.value); markDirty(); });
+    wrap.appendChild(sel);
+    return wrap;
+  }
+
+  function markDirty() {
+    dirty = true;
+    document.getElementById('dirtyBadge').hidden = false;
+  }
+
+  function setStatus(text, kind) {
+    const el = document.getElementById('statusLine');
+    el.textContent = text;
+    el.className = 'status-line' + (kind ? ' ' + kind : '');
+  }
+
+  function getRuSynonym(entries) {
+    const ru = (entries || []).find((e) => e.lang === 'ru');
+    return ru ? ru.content : '';
+  }
+
+  function setRuSynonym(entries, content) {
+    const list = (entries || []).slice();
+    const idx = list.findIndex((e) => e.lang === 'ru');
+    if (content) {
+      if (idx >= 0) list[idx] = { lang: 'ru', content };
+      else list.push({ lang: 'ru', content });
+    } else if (idx >= 0) {
+      list.splice(idx, 1);
+    }
+    return list;
+  }
+
+  function renderHeader() {
+    document.getElementById('edsTitle').textContent = 'Внешний источник: ' + (model.name || '');
+    document.getElementById('fmtBadge').textContent = model.format === 'designer' ? 'Designer XML' : model.format;
+    document.getElementById('roBadge').hidden = !isReadonly;
+    document.getElementById('btnSave').disabled = isReadonly;
+    document.getElementById('btnAddTable').disabled = isReadonly;
+  }
+
+  function renderDiagnostics() {
+    const banner = document.getElementById('diagBanner');
+    banner.replaceChildren();
+    if (!diagnostics || diagnostics.length === 0) {
+      banner.classList.add('hidden');
+      return;
+    }
+    banner.classList.remove('hidden');
+    for (const d of diagnostics) {
+      const line = makeEl('div', d.severity === 'error' ? 'banner-err' : 'banner-warn', '[' + d.code + '] ' + d.message);
+      banner.appendChild(line);
+    }
+  }
+
+  function renderTableList() {
+    const list = document.getElementById('tableList');
+    list.replaceChildren();
+    const query = search.trim().toLowerCase();
+    const items = model.tables
+      .map((t, idx) => ({ t, idx }))
+      .filter(({ t }) => !query || t.name.toLowerCase().includes(query) || (t.nameInDataSource || '').toLowerCase().includes(query));
+    if (items.length === 0) {
+      list.appendChild(makeEl('div', 'empty', 'Нет таблиц'));
+      return;
+    }
+    for (const { t, idx } of items) {
+      const row = makeEl('div', 'list-item' + (idx === selectedTableIdx ? ' active' : ''));
+      row.appendChild(makeEl('div', 'list-item-name', t.name + (t.missingFile ? ' (нет файла)' : '')));
+      row.appendChild(makeEl('div', 'list-item-meta', t.tableType + ' · ' + t.tableDataType + ' · полей: ' + (t.fields || []).length));
+      row.addEventListener('click', () => {
+        selectedTableIdx = idx;
+        renderTableList();
+        renderTableEditor();
+      });
+      list.appendChild(row);
+    }
+  }
+
+  function renderTableEditor() {
+    const host = document.getElementById('tableEditor');
+    host.replaceChildren();
+    const table = model.tables[selectedTableIdx];
+    if (!table) {
+      host.appendChild(makeEl('div', 'empty', 'Выберите таблицу или нажмите «+», чтобы добавить новую.'));
+      return;
+    }
+
+    const headCard = makeEl('div', 'card');
+    const h2 = makeEl('h2', '', 'Таблица: ' + table.name);
+    const sp = makeEl('span', 'spacer');
+    h2.appendChild(sp);
+    if (!table.missingFile && model.format === 'designer') {
+      const btnOpenTbl = makeEl('button', 'sm', 'Открыть XML таблицы');
+      btnOpenTbl.addEventListener('click', () => vscode.postMessage({ type: 'openTableXml', tableName: table.name }));
+      h2.appendChild(btnOpenTbl);
+    }
+    const btnDelTbl = makeEl('button', 'sm', 'Удалить таблицу');
+    btnDelTbl.disabled = isReadonly;
+    btnDelTbl.addEventListener('click', () => {
+      model.tables.splice(selectedTableIdx, 1);
+      selectedTableIdx = Math.max(0, selectedTableIdx - 1);
+      markDirty();
+      renderAll();
+    });
+    h2.appendChild(btnDelTbl);
+    headCard.appendChild(h2);
+
+    const fieldOptions = [''].concat((table.fields || []).map((f) => f.name));
+    const g1 = makeEl('div', 'grid3');
+    g1.appendChild(makeInputField('Имя', table.name, (v) => { table.name = v; renderTableList(); }));
+    g1.appendChild(makeInputField('Синоним (ru)', getRuSynonym(table.synonyms), (v) => { table.synonyms = setRuSynonym(table.synonyms, v); }));
+    g1.appendChild(makeInputField('Комментарий', table.comment, (v) => { table.comment = v; }));
+    headCard.appendChild(g1);
+
+    const g2 = makeEl('div', 'grid3');
+    g2.style.marginTop = '8px';
+    g2.appendChild(makeSelectField('TableType', TABLE_TYPES, table.tableType, (v) => { table.tableType = v; }));
+    g2.appendChild(makeInputField('NameInDataSource', table.nameInDataSource, (v) => { table.nameInDataSource = v; }));
+    g2.appendChild(makeInputField('ExpressionInDataSource', table.expressionInDataSource, (v) => { table.expressionInDataSource = v; }));
+    headCard.appendChild(g2);
+
+    const g3 = makeEl('div', 'grid3');
+    g3.style.marginTop = '8px';
+    g3.appendChild(makeSelectField('TableDataType', TABLE_DATA_TYPES, table.tableDataType, (v) => { table.tableDataType = v; }));
+    g3.appendChild(makeSelectField('PresentationField', fieldOptions, table.presentationField, (v) => { table.presentationField = v; }));
+    g3.appendChild(makeSelectField('ParentField', fieldOptions, table.parentField, (v) => { table.parentField = v; }));
+    headCard.appendChild(g3);
+
+    const g4 = makeEl('div', 'grid3');
+    g4.style.marginTop = '8px';
+    g4.appendChild(makeSelectField('TransactionsIsolationLevel', ISOLATION_LEVELS, table.transactionsIsolationLevel, (v) => { table.transactionsIsolationLevel = v; }));
+    g4.appendChild(makeSelectField('DataLockControlMode', LOCK_MODES, table.dataLockControlMode, (v) => { table.dataLockControlMode = v; }));
+    const roWrap = makeEl('div', 'field');
+    roWrap.appendChild(makeEl('label', '', 'ReadOnly'));
+    const roChk = document.createElement('input');
+    roChk.type = 'checkbox';
+    roChk.checked = Boolean(table.readOnly);
+    roChk.disabled = isReadonly;
+    roChk.addEventListener('change', () => { table.readOnly = roChk.checked; markDirty(); });
+    roWrap.appendChild(roChk);
+    g4.appendChild(roWrap);
+    headCard.appendChild(g4);
+
+    const keySection = makeEl('div', 'field');
+    keySection.style.marginTop = '8px';
+    keySection.appendChild(makeEl('label', '', 'KeyFields (ключевые поля для ObjectData)'));
+    const chips = makeEl('div', 'chips');
+    for (const f of table.fields || []) {
+      const chip = makeEl('label', 'chip');
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = (table.keyFields || []).includes(f.name);
+      chk.disabled = isReadonly;
+      chk.addEventListener('change', () => {
+        const next = new Set(table.keyFields || []);
+        if (chk.checked) next.add(f.name);
+        else next.delete(f.name);
+        table.keyFields = Array.from(next);
+        markDirty();
+      });
+      chip.appendChild(chk);
+      chip.appendChild(makeEl('span', '', f.name));
+      chips.appendChild(chip);
+    }
+    if ((table.fields || []).length === 0) {
+      chips.appendChild(makeEl('span', 'list-item-meta', 'Добавьте поля таблицы ниже'));
+    }
+    keySection.appendChild(chips);
+    headCard.appendChild(keySection);
+    host.appendChild(headCard);
+
+    const fieldsCard = makeEl('div', 'card');
+    const fh2 = makeEl('h2', '', 'Поля таблицы (' + (table.fields || []).length + ')');
+    fh2.appendChild(makeEl('span', 'spacer'));
+    const btnAddField = makeEl('button', 'sm primary', '+ Поле');
+    btnAddField.disabled = isReadonly;
+    btnAddField.addEventListener('click', () => {
+      const idx = (table.fields || []).length + 1;
+      const name = 'Field' + idx;
+      table.fields.push({
+        id: '', name, synonyms: [], comment: '', nameInDataSource: name,
+        readOnly: false, allowNull: false,
+        type: { kind: 'simple', rawTypes: ['xs:string'], primitiveType: 'xs:string', stringLength: 50, stringAllowedLength: 'Variable' },
+      });
+      markDirty();
+      renderTableEditor();
+    });
+    fh2.appendChild(btnAddField);
+    fieldsCard.appendChild(fh2);
+
+    const tbl = document.createElement('table');
+    const thead = document.createElement('thead');
+    const htr = document.createElement('tr');
+    for (const title of ['Имя', 'NameInDataSource', 'Тип', 'Параметры типа', 'RO', 'Null', '']) {
+      htr.appendChild(makeEl('th', '', title));
+    }
+    thead.appendChild(htr);
+    tbl.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    table.fields.forEach((field, fIdx) => {
+      const tr = document.createElement('tr');
+
+      const tdName = document.createElement('td');
+      const nameInp = document.createElement('input');
+      nameInp.value = field.name;
+      nameInp.disabled = isReadonly;
+      nameInp.addEventListener('input', () => { field.name = nameInp.value; markDirty(); });
+      tdName.appendChild(nameInp);
+      tr.appendChild(tdName);
+
+      const tdSrc = document.createElement('td');
+      const srcInp = document.createElement('input');
+      srcInp.value = field.nameInDataSource;
+      srcInp.disabled = isReadonly;
+      srcInp.addEventListener('input', () => { field.nameInDataSource = srcInp.value; markDirty(); });
+      tdSrc.appendChild(srcInp);
+      tr.appendChild(tdSrc);
+
+      const tdType = document.createElement('td');
+      if (field.type.kind === 'unrepresentable') {
+        tdType.appendChild(makeEl('span', 'badge unrep', 'Preserved: ' + ((field.type.rawTypes || []).join(', ') || 'opaque')));
+      } else {
+        const typeSel = document.createElement('select');
+        for (const tName of SIMPLE_TYPES) {
+          const o = document.createElement('option');
+          o.value = tName;
+          o.textContent = tName;
+          if (tName === field.type.primitiveType) o.selected = true;
+          typeSel.appendChild(o);
+        }
+        typeSel.disabled = isReadonly;
+        typeSel.addEventListener('change', () => {
+          field.type = { kind: 'simple', rawTypes: [typeSel.value], primitiveType: typeSel.value };
+          if (typeSel.value === 'xs:string') {
+            field.type.stringLength = 50;
+            field.type.stringAllowedLength = 'Variable';
+          } else if (typeSel.value === 'xs:decimal') {
+            field.type.numberDigits = 10;
+            field.type.numberFractionDigits = 0;
+            field.type.numberAllowedSign = 'Any';
+          } else if (typeSel.value === 'xs:dateTime') {
+            field.type.dateFractions = 'DateTime';
+          }
+          markDirty();
+          renderTableEditor();
+        });
+        tdType.appendChild(typeSel);
+      }
+      tr.appendChild(tdType);
+
+      const tdQual = document.createElement('td');
+      if (field.type.kind === 'simple' && field.type.primitiveType === 'xs:string') {
+        const wrap = makeEl('div', 'chips');
+        const lenInp = document.createElement('input');
+        lenInp.type = 'number';
+        lenInp.style.width = '70px';
+        lenInp.value = String(field.type.stringLength ?? 50);
+        lenInp.disabled = isReadonly;
+        lenInp.addEventListener('input', () => { field.type.stringLength = Number(lenInp.value) || 0; markDirty(); });
+        const modeSel = document.createElement('select');
+        modeSel.style.width = '90px';
+        for (const m of STRING_MODES) {
+          const o = document.createElement('option'); o.value = m; o.textContent = m;
+          if (m === (field.type.stringAllowedLength || 'Variable')) o.selected = true;
+          modeSel.appendChild(o);
+        }
+        modeSel.disabled = isReadonly;
+        modeSel.addEventListener('change', () => { field.type.stringAllowedLength = modeSel.value; markDirty(); });
+        wrap.appendChild(lenInp);
+        wrap.appendChild(modeSel);
+        tdQual.appendChild(wrap);
+      } else if (field.type.kind === 'simple' && field.type.primitiveType === 'xs:decimal') {
+        const wrap = makeEl('div', 'chips');
+        const digInp = document.createElement('input');
+        digInp.type = 'number'; digInp.style.width = '54px';
+        digInp.value = String(field.type.numberDigits ?? 10);
+        digInp.disabled = isReadonly;
+        digInp.addEventListener('input', () => { field.type.numberDigits = Number(digInp.value) || 10; markDirty(); });
+        const fracInp = document.createElement('input');
+        fracInp.type = 'number'; fracInp.style.width = '50px';
+        fracInp.value = String(field.type.numberFractionDigits ?? 0);
+        fracInp.disabled = isReadonly;
+        fracInp.addEventListener('input', () => { field.type.numberFractionDigits = Number(fracInp.value) || 0; markDirty(); });
+        const signSel = document.createElement('select'); signSel.style.width = '96px';
+        for (const s of NUMBER_SIGNS) {
+          const o = document.createElement('option'); o.value = s; o.textContent = s;
+          if (s === (field.type.numberAllowedSign || 'Any')) o.selected = true;
+          signSel.appendChild(o);
+        }
+        signSel.disabled = isReadonly;
+        signSel.addEventListener('change', () => { field.type.numberAllowedSign = signSel.value; markDirty(); });
+        wrap.appendChild(digInp); wrap.appendChild(fracInp); wrap.appendChild(signSel);
+        tdQual.appendChild(wrap);
+      } else if (field.type.kind === 'simple' && field.type.primitiveType === 'xs:dateTime') {
+        const dfSel = document.createElement('select');
+        for (const df of DATE_FRACTIONS) {
+          const o = document.createElement('option'); o.value = df; o.textContent = df;
+          if (df === (field.type.dateFractions || 'DateTime')) o.selected = true;
+          dfSel.appendChild(o);
+        }
+        dfSel.disabled = isReadonly;
+        dfSel.addEventListener('change', () => { field.type.dateFractions = dfSel.value; markDirty(); });
+        tdQual.appendChild(dfSel);
+      } else {
+        tdQual.textContent = field.type.unrepresentableReason || '—';
+      }
+      tr.appendChild(tdQual);
+
+      const tdRo = document.createElement('td');
+      const fRo = document.createElement('input'); fRo.type = 'checkbox'; fRo.checked = Boolean(field.readOnly); fRo.disabled = isReadonly;
+      fRo.addEventListener('change', () => { field.readOnly = fRo.checked; markDirty(); });
+      tdRo.appendChild(fRo);
+      tr.appendChild(tdRo);
+
+      const tdNull = document.createElement('td');
+      const fNull = document.createElement('input'); fNull.type = 'checkbox'; fNull.checked = Boolean(field.allowNull); fNull.disabled = isReadonly;
+      fNull.addEventListener('change', () => { field.allowNull = fNull.checked; markDirty(); });
+      tdNull.appendChild(fNull);
+      tr.appendChild(tdNull);
+
+      const tdAct = document.createElement('td');
+      const delBtn = makeEl('button', 'sm', '×'); delBtn.disabled = isReadonly;
+      delBtn.addEventListener('click', () => {
+        const removed = field.name;
+        table.fields.splice(fIdx, 1);
+        table.keyFields = (table.keyFields || []).filter((k) => k !== removed);
+        if (table.presentationField === removed) table.presentationField = '';
+        if (table.parentField === removed) table.parentField = '';
+        markDirty();
+        renderTableEditor();
+      });
+      tdAct.appendChild(delBtn);
+      tr.appendChild(tdAct);
+
+      tbody.appendChild(tr);
+    });
+    tbl.appendChild(tbody);
+    fieldsCard.appendChild(tbl);
+    host.appendChild(fieldsCard);
+  }
+
+  function renderSourceEditor() {
+    const host = document.getElementById('sourceEditor');
+    host.replaceChildren();
+    const srcCard = makeEl('div', 'card');
+    srcCard.appendChild(makeEl('h2', '', 'Свойства источника данных'));
+    const grid = makeEl('div', 'grid2');
+    grid.appendChild(makeInputField('Имя', model.name, (v) => { model.name = v; renderHeader(); }, true));
+    grid.appendChild(makeSelectField('DataLockControlMode', LOCK_MODES, model.dataLockControlMode, (v) => { model.dataLockControlMode = v; }));
+    grid.appendChild(makeInputField('Синоним (ru)', getRuSynonym(model.synonyms), (v) => { model.synonyms = setRuSynonym(model.synonyms, v); }));
+    grid.appendChild(makeInputField('Комментарий', model.comment, (v) => { model.comment = v; }));
+    srcCard.appendChild(grid);
+    host.appendChild(srcCard);
+
+    const fnCard = makeEl('div', 'card');
+    const fh2 = makeEl('h2', '', 'Функции источника (' + (model.functions || []).length + ')');
+    fh2.appendChild(makeEl('span', 'spacer'));
+    const btnAddFn = makeEl('button', 'sm primary', '+ Функция');
+    btnAddFn.disabled = isReadonly;
+    btnAddFn.addEventListener('click', () => {
+      const idx = (model.functions || []).length + 1;
+      const name = 'Function' + idx;
+      model.functions.push({ id: '', name, synonyms: [], comment: '', expressionInDataSource: '' });
+      markDirty();
+      renderSourceEditor();
+    });
+    fh2.appendChild(btnAddFn);
+    fnCard.appendChild(fh2);
+
+    const tbl = document.createElement('table');
+    const thead = document.createElement('thead');
+    const htr = document.createElement('tr');
+    for (const col of ['Имя', 'ExpressionInDataSource', 'Комментарий', '']) {
+      htr.appendChild(makeEl('th', '', col));
+    }
+    thead.appendChild(htr);
+    tbl.appendChild(thead);
+    const tbody = document.createElement('tbody');
+    model.functions.forEach((fn, idx) => {
+      const tr = document.createElement('tr');
+      for (const key of ['name', 'expressionInDataSource', 'comment']) {
+        const td = document.createElement('td');
+        const inp = document.createElement('input');
+        inp.value = fn[key] || '';
+        inp.disabled = isReadonly;
+        inp.addEventListener('input', () => { fn[key] = inp.value; markDirty(); });
+        td.appendChild(inp);
+        tr.appendChild(td);
+      }
+      const tdAct = document.createElement('td');
+      const del = makeEl('button', 'sm', '×'); del.disabled = isReadonly;
+      del.addEventListener('click', () => { model.functions.splice(idx, 1); markDirty(); renderSourceEditor(); });
+      tdAct.appendChild(del);
+      tr.appendChild(tdAct);
+      tbody.appendChild(tr);
+    });
+    tbl.appendChild(tbody);
+    fnCard.appendChild(tbl);
+    host.appendChild(fnCard);
+  }
+
+  function renderMappingEditor() {
+    const host = document.getElementById('mappingEditor');
+    host.replaceChildren();
+
+    const unrepCard = makeEl('div', 'card');
+    const unrep = model.unrepresentableItems || [];
+    unrepCard.appendChild(makeEl('h2', '', 'Непредставимые и сохранённые без изменений элементы (' + unrep.length + ')'));
+    if (unrep.length === 0) {
+      unrepCard.appendChild(makeEl('div', 'list-item-meta', 'Все поля и свойства представлены в редакторе без ограничений.'));
+    } else {
+      const ut = document.createElement('table');
+      const uh = document.createElement('tr');
+      for (const col of ['Категория', 'Элемент', 'XML-тег', 'Пояснение']) uh.appendChild(makeEl('th', '', col));
+      const uthead = document.createElement('thead'); uthead.appendChild(uh); ut.appendChild(uthead);
+      const utbody = document.createElement('tbody');
+      for (const item of unrep) {
+        const tr = document.createElement('tr');
+        tr.appendChild(makeTdText(item.kind, true));
+        tr.appendChild(makeTdText(item.location, true));
+        tr.appendChild(makeTdText(item.xmlTag, true));
+        tr.appendChild(makeTdText(item.reason, false));
+        utbody.appendChild(tr);
+      }
+      ut.appendChild(utbody);
+      unrepCard.appendChild(ut);
+    }
+    host.appendChild(unrepCard);
+
+    const mapCard = makeEl('div', 'card');
+    const entries = (model.formatMapping && model.formatMapping.entries) || [];
+    mapCard.appendChild(makeEl('h2', '', 'Сопоставление форматов Designer ↔ EDT (' + entries.length + ')'));
+    const mt = document.createElement('table');
+    const mthead = document.createElement('thead');
+    const mh = document.createElement('tr');
+    for (const col of ['Тип', 'Объект', 'Designer XML', 'EDT .mdo', 'Статус']) mh.appendChild(makeEl('th', '', col));
+    mthead.appendChild(mh); mt.appendChild(mthead);
+    const mtbody = document.createElement('tbody');
+    for (const e of entries) {
+      const tr = document.createElement('tr');
+      tr.appendChild(makeTdText(e.objectKind, false));
+      tr.appendChild(makeTdText(e.name, true));
+      tr.appendChild(makeTdText(e.designerPath, true));
+      tr.appendChild(makeTdText(e.edtPath, true));
+      tr.appendChild(makeTdText(e.status + (e.note ? ' — ' + e.note : ''), false));
+      mtbody.appendChild(tr);
+    }
+    mt.appendChild(mtbody);
+    mapCard.appendChild(mt);
+    host.appendChild(mapCard);
+  }
+
+  function renderAll() {
+    renderHeader();
+    renderDiagnostics();
+    renderTableList();
+    renderTableEditor();
+    renderSourceEditor();
+    renderMappingEditor();
+  }
+
+  function switchTab(tab) {
+    activeTab = tab;
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tab === tab);
+    });
+    document.getElementById('paneTables').classList.toggle('hidden', tab !== 'tables');
+    document.getElementById('paneSource').classList.toggle('hidden', tab !== 'source');
+    document.getElementById('paneMapping').classList.toggle('hidden', tab !== 'mapping');
+  }
+
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+  document.getElementById('inpSearch').addEventListener('input', (e) => { search = e.target.value; renderTableList(); });
+  document.getElementById('btnAddTable').addEventListener('click', () => {
+    const idx = model.tables.length + 1;
+    const name = 'Table' + idx;
+    model.tables.push({
+      id: '', name, synonyms: [], comment: '', tableType: 'Table',
+      nameInDataSource: name, expressionInDataSource: '', tableDataType: 'NonobjectData',
+      keyFields: [], presentationField: '', parentField: '', readOnly: false,
+      transactionsIsolationLevel: 'Auto', dataLockControlMode: 'Automatic', fields: [],
+    });
+    selectedTableIdx = model.tables.length - 1;
+    markDirty();
+    renderAll();
+  });
+  document.getElementById('btnXml').addEventListener('click', () => vscode.postMessage({ type: 'openXml' }));
+  document.getElementById('btnCopy').addEventListener('click', () => vscode.postMessage({ type: 'copySchema', model }));
+  document.getElementById('btnSave').addEventListener('click', () => {
+    setStatus('Сохранение...', '');
+    vscode.postMessage({ type: 'save', model, filePath: initial.filePath, generation: initial.generation });
+  });
+
+  window.addEventListener('message', (event) => {
+    const msg = event.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'saveResult') {
+      diagnostics = msg.diagnostics || diagnostics;
+      if (msg.ok) {
+        model = msg.model || model;
+        dirty = false;
+        document.getElementById('dirtyBadge').hidden = true;
+        const count = (msg.affectedFiles || []).length;
+        setStatus('Сохранено (затронуто файлов: ' + count + ').', 'ok');
+        renderAll();
+      } else {
+        setStatus(msg.error || 'Ошибка сохранения.', 'err');
+        renderDiagnostics();
+      }
+    }
+  });
+
+  renderAll();
+  switchTab(activeTab);
+  setStatus(isReadonly ? (model.readonlyReason || 'Только чтение') : 'Готово к редактированию.');
+})();
+</script>
+</body>
+</html>

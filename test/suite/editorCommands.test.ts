@@ -22,6 +22,7 @@ import { XdtoPackageEditorProvider } from '../../src/xdtoPackageEditor';
 import { HttpServiceEditorProvider } from '../../src/httpServiceEditor';
 import { WebServiceEditorProvider } from '../../src/webServiceEditor';
 import { IntegrationServiceEditorProvider } from '../../src/integrationServiceEditor';
+import { ExternalDataSourceEditorProvider } from '../../src/externalDataSourceEditor';
 import { configureConfigurationMutationGateway } from '../../src/services/configurationSession/configurationMutationGateway';
 import {
   ConfigurationMutationEngine,
@@ -86,6 +87,7 @@ function createEditorCommandDependencies(
     httpServiceEditorProvider: new HttpServiceEditorProvider(context),
     webServiceEditorProvider: new WebServiceEditorProvider(context),
     integrationServiceEditorProvider: new IntegrationServiceEditorProvider(context),
+    externalDataSourceEditorProvider: new ExternalDataSourceEditorProvider(context),
   }, context);
   return {
     state: createEditorCommandsContext(stateFixture.state, context),
@@ -149,6 +151,7 @@ suite('editorCommands', () => {
       '1c-metadata-tree.editHttpService',
       '1c-metadata-tree.editWebService',
       '1c-metadata-tree.editIntegrationService',
+      '1c-metadata-tree.editExternalDataSource',
       '1c-metadata-tree.editXdtoPackageSchema',
       '1c-metadata-tree.exportXdtoPackageToXsd',
       '1c-metadata-tree.importXsdIntoXdtoPackage',
@@ -614,5 +617,94 @@ suite('editorCommands', () => {
     registerEditorCommandsForTest();
     await handlers['1c-metadata-tree.validateCurrentXml']();
     assert.ok(warnings.some((m) => m.includes('только для активного XML')));
+  });
+
+  test('editExternalDataSource traverses Table and Field nodes up to ExternalDataSource and passes initialTableName', async () => {
+    const handlers: Record<string, (node?: any) => Promise<void> | void> = {};
+    (vscode.commands as any).registerCommand = (id: string, handler: any) => {
+      handlers[id] = handler;
+      return { dispose: () => undefined };
+    };
+    const deps = createEditorCommandDependencies();
+    const calls: Array<{ name: string; initialTableName?: string }> = [];
+    (deps.state.externalDataSourceEditorProvider as any).show = async (node: any, initialTableName?: string) => {
+      calls.push({ name: node.name, initialTableName });
+    };
+    registerEditorCommands(deps);
+
+    const edsNode = {
+      id: 'eds1', name: 'Warehouse', type: MetadataType.ExternalDataSource,
+      properties: { name: 'Warehouse' }, filePath: 'C:/tmp/ExternalDataSources/Warehouse.xml',
+    };
+    const tableNode = {
+      id: 'tbl1', name: 'Orders', type: MetadataType.Table,
+      properties: { name: 'Orders' }, parent: edsNode,
+    };
+    const fieldNode = {
+      id: 'fld1', name: 'OrderId', type: MetadataType.Field,
+      properties: { name: 'OrderId' }, parent: tableNode,
+    };
+
+    await handlers['1c-metadata-tree.editExternalDataSource'](edsNode);
+    await handlers['1c-metadata-tree.editExternalDataSource'](tableNode);
+    await handlers['1c-metadata-tree.editExternalDataSource'](fieldNode);
+
+    assert.deepStrictEqual(calls, [
+      { name: 'Warehouse', initialTableName: undefined },
+      { name: 'Warehouse', initialTableName: 'Orders' },
+      { name: 'Warehouse', initialTableName: 'Orders' },
+    ]);
+  });
+
+  test('specialized editor commands warn when invoked with no node or non-matching node', async () => {
+    const handlers: Record<string, (node?: any) => Promise<void> | void> = {};
+    (vscode.commands as any).registerCommand = (id: string, handler: any) => {
+      handlers[id] = handler;
+      return { dispose: () => undefined };
+    };
+    const warnings: string[] = [];
+    const origWarn = vscode.window.showWarningMessage;
+    (vscode.window as any).showWarningMessage = async (msg: string) => {
+      warnings.push(msg);
+      return undefined;
+    };
+    try {
+      const deps = createEditorCommandDependencies();
+      registerEditorCommands(deps);
+      const wrongNode = {
+        id: 'cat1', name: 'Goods', type: MetadataType.Catalog,
+        properties: { name: 'Goods' }, filePath: 'C:/tmp/Catalogs/Goods.xml',
+      };
+      for (const cmd of [
+        '1c-metadata-tree.editHttpService',
+        '1c-metadata-tree.editWebService',
+        '1c-metadata-tree.editIntegrationService',
+        '1c-metadata-tree.editExternalDataSource',
+      ]) {
+        await handlers[cmd](undefined);
+        await handlers[cmd](wrongNode);
+      }
+      assert.strictEqual(warnings.length, 8);
+
+      const called: string[] = [];
+      (deps.state.httpServiceEditorProvider as any).show = async () => { called.push('http'); };
+      (deps.state.webServiceEditorProvider as any).show = async () => { called.push('ws'); };
+      (deps.state.integrationServiceEditorProvider as any).show = async () => { called.push('is'); };
+      await handlers['1c-metadata-tree.editHttpService']({
+        id: 'u', name: 'Tpl', type: MetadataType.URLTemplate, properties: {},
+        parent: { id: 'h', name: 'Api', type: MetadataType.HTTPService, properties: {}, filePath: 'C:/h.xml' },
+      });
+      await handlers['1c-metadata-tree.editWebService']({
+        id: 'o', name: 'Op', type: MetadataType.Operation, properties: {},
+        parent: { id: 'w', name: 'Soap', type: MetadataType.WebService, properties: {}, filePath: 'C:/w.xml' },
+      });
+      await handlers['1c-metadata-tree.editIntegrationService']({
+        id: 'c', name: 'Ch', type: MetadataType.IntegrationServiceChannel, properties: {},
+        parent: { id: 'i', name: 'Bus', type: MetadataType.IntegrationService, properties: {}, filePath: 'C:/i.xml' },
+      });
+      assert.deepStrictEqual(called, ['http', 'ws', 'is']);
+    } finally {
+      (vscode.window as any).showWarningMessage = origWarn;
+    }
   });
 });

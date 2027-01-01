@@ -332,6 +332,12 @@
         "icon": "$(plug)"
       },
       {
+        "command": "1c-metadata-tree.editExternalDataSource",
+        "title": "Редактор внешнего источника данных",
+        "category": "CDT 41",
+        "icon": "$(database)"
+      },
+      {
         "command": "1c-metadata-tree.exportXdtoPackageToXsd",
         "title": "XDTO-пакет: экспорт в XSD",
         "category": "CDT 41"
@@ -1816,6 +1822,11 @@
           "command": "1c-metadata-tree.editIntegrationService",
           "when": "view == 1c-metadata-tree && viewItem =~ /^(IntegrationService|IntegrationServiceChannel)\\b/",
           "group": "2_integration@0"
+        },
+        {
+          "command": "1c-metadata-tree.editExternalDataSource",
+          "when": "view == 1c-metadata-tree && viewItem =~ /^(ExternalDataSource|Table|Field|Function)\\b/",
+          "group": "2_eds@0"
         },
         {
           "command": "1c-metadata-tree.exportXdtoPackageToXsd",

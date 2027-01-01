@@ -3,10 +3,26 @@ import * as path from 'path';
 import type { AgentResult, ConfigurationScopedParams } from './types';
 import { parseSourceAddress, resolveAgentPath } from './agentPathResolver';
 import {
+  externalDataSourcePatchSchema,
   httpServicePatchSchema,
   integrationServicePatchSchema,
   webServicePatchSchema,
 } from './mcpAdapter/catalog/serviceEditorTools';
+import {
+  getExternalDataSourceForAgent,
+  updateExternalDataSourceForAgent,
+  type AgentExternalDataSourceGetResult,
+  type AgentExternalDataSourceUpdateParams,
+  type AgentExternalDataSourceUpdateResult,
+} from '../externalDataSourceEditor/externalDataSourceAgentOps';
+export {
+  getExternalDataSourceForAgent,
+  updateExternalDataSourceForAgent,
+  type AgentExternalDataSourceGetParams,
+  type AgentExternalDataSourceGetResult,
+  type AgentExternalDataSourceUpdateParams,
+  type AgentExternalDataSourceUpdateResult,
+} from '../externalDataSourceEditor/externalDataSourceAgentOps';
 import { hashContent } from '../services/configurationSession/atomicFileStorage';
 import { getConfigurationMutationEngine } from '../services/configurationSession/ConfigurationMutationEngine';
 import { unwrapMutationReceipt } from '../services/configurationSession/mutationReceiptError';
@@ -591,11 +607,11 @@ function extractRootTag(agentPath: string): string | undefined {
   }
 }
 
-/** Unified polymorphic reader for specialized 1C metadata object models (HTTPService, WebService, WSReference, IntegrationService). */
+/** Unified polymorphic reader for specialized 1C metadata object models (HTTPService, WebService, WSReference, IntegrationService, ExternalDataSource). */
 export async function getObjectModelForAgent(
   configRoot: string,
   params: AgentObjectModelGetParams,
-): Promise<AgentResult<AgentHttpServiceGetResult | AgentWebServiceGetResult | AgentIntegrationServiceGetResult>> {
+): Promise<AgentResult<AgentHttpServiceGetResult | AgentWebServiceGetResult | AgentIntegrationServiceGetResult | AgentExternalDataSourceGetResult>> {
   const rootTag = extractRootTag(params.path);
   switch (rootTag) {
     case 'HTTPService':
@@ -605,6 +621,8 @@ export async function getObjectModelForAgent(
       return getWebServiceForAgent(configRoot, params);
     case 'IntegrationService':
       return getIntegrationServiceForAgent(configRoot, params);
+    case 'ExternalDataSource':
+      return getExternalDataSourceForAgent(configRoot, params);
     default:
       return {
         success: false,
@@ -618,7 +636,7 @@ export async function getObjectModelForAgent(
 export async function updateObjectModelForAgent(
   configRoot: string,
   params: AgentObjectModelUpdateParams,
-): Promise<AgentResult<AgentHttpServiceUpdateResult | AgentWebServiceUpdateResult | AgentIntegrationServiceUpdateResult>> {
+): Promise<AgentResult<AgentHttpServiceUpdateResult | AgentWebServiceUpdateResult | AgentIntegrationServiceUpdateResult | AgentExternalDataSourceUpdateResult>> {
   const rootTag = extractRootTag(params.path);
   const rawPatch = params.patch;
   switch (rootTag) {
@@ -650,6 +668,16 @@ export async function updateObjectModelForAgent(
       return updateIntegrationServiceForAgent(configRoot, {
         ...params,
         ...(parsed.data as Partial<AgentIntegrationServiceUpdateParams>),
+      });
+    }
+    case 'ExternalDataSource': {
+      const parsed = externalDataSourcePatchSchema.safeParse(rawPatch);
+      if (!parsed.success) {
+        return { success: false, code: 'INVALID_ARGUMENTS', error: `Некорректный patch для ExternalDataSource: ${parsed.error.message}` };
+      }
+      return updateExternalDataSourceForAgent(configRoot, {
+        ...params,
+        ...(parsed.data as Partial<AgentExternalDataSourceUpdateParams>),
       });
     }
     default:
