@@ -34,6 +34,7 @@ function createEmptyHandles(): MutableHandles {
     httpServiceEditorProvider: null,
     webServiceEditorProvider: null,
     integrationServiceEditorProvider: null,
+    externalDataSourceEditorProvider: null,
     formEditorProvider: null,
     mxlPreviewProvider: null,
     reloadCoordinator: null,

@@ -34,6 +34,7 @@ import { CONFIGURATION_XML } from '../constants/fileNames';
 import { validateElementName } from '../utils/elementNameValidator';
 import { isSameOrDescendantPath } from '../utils/configurationPathIdentity';
 import { registerQueryBuilderCommands } from '../queryBuilder/queryBuilderCommands';
+import { registerSpecializedEditorCommands } from './specializedEditorCommands';
 
 type RegisterEditorCommandsDeps = {
   state: EditorCommandsContext;
@@ -551,98 +552,7 @@ export function registerEditorCommands(deps: RegisterEditorCommandsDeps): vscode
     }
   );
 
-  const editHttpServiceCommand = vscode.commands.registerCommand(
-    '1c-metadata-tree.editHttpService',
-    async (node?: TreeNode) => {
-      const selected = getSelectedNode(state, node);
-      if (!selected) {
-        vscode.window.showWarningMessage('Выберите HTTP-сервис в дереве метаданных.');
-        return;
-      }
-      let cursor: TreeNode | undefined = selected;
-      let initialTemplateName: string | undefined;
-      while (cursor && cursor.type !== MetadataType.HTTPService) {
-        if (cursor.type === MetadataType.URLTemplate && !initialTemplateName) {
-          initialTemplateName = cursor.name;
-        }
-        cursor = cursor.parent;
-      }
-      if (!cursor?.filePath) {
-        vscode.window.showWarningMessage('Выберите HTTP-сервис, шаблон URL или метод в дереве метаданных.');
-        return;
-      }
-      try {
-        await state.httpServiceEditorProvider.show(cursor, initialTemplateName);
-      } catch (err) {
-        Logger.error('Failed to open HTTPService editor', err);
-        vscode.window.showErrorMessage(
-          `CDT 41: ошибка открытия редактора HTTP-сервиса: ${err instanceof Error ? err.message : String(err)}`
-        );
-      }
-    }
-  );
-
-  const editWebServiceCommand = vscode.commands.registerCommand(
-    '1c-metadata-tree.editWebService',
-    async (node?: TreeNode) => {
-      const selected = getSelectedNode(state, node);
-      if (!selected) {
-        vscode.window.showWarningMessage('Выберите Web-сервис или WS-ссылку в дереве метаданных.');
-        return;
-      }
-      let cursor: TreeNode | undefined = selected;
-      let initialOperationName: string | undefined;
-      while (cursor && cursor.type !== MetadataType.WebService && cursor.type !== MetadataType.WSReference) {
-        if (cursor.type === MetadataType.Operation && !initialOperationName) {
-          initialOperationName = cursor.name;
-        }
-        cursor = cursor.parent;
-      }
-      if (!cursor?.filePath) {
-        vscode.window.showWarningMessage('Выберите Web-сервис, операцию, параметр или WS-ссылку в дереве метаданных.');
-        return;
-      }
-      try {
-        await state.webServiceEditorProvider.show(cursor, initialOperationName);
-      } catch (err) {
-        Logger.error('Failed to open WebService editor', err);
-        vscode.window.showErrorMessage(
-          `CDT 41: ошибка открытия редактора Web-сервиса: ${err instanceof Error ? err.message : String(err)}`
-        );
-      }
-    }
-  );
-
-  const editIntegrationServiceCommand = vscode.commands.registerCommand(
-    '1c-metadata-tree.editIntegrationService',
-    async (node?: TreeNode) => {
-      const selected = getSelectedNode(state, node);
-      if (!selected) {
-        vscode.window.showWarningMessage('Выберите сервис интеграции в дереве метаданных.');
-        return;
-      }
-      let cursor: TreeNode | undefined = selected;
-      let initialChannelName: string | undefined;
-      while (cursor && cursor.type !== MetadataType.IntegrationService) {
-        if (cursor.type === MetadataType.IntegrationServiceChannel && !initialChannelName) {
-          initialChannelName = cursor.name;
-        }
-        cursor = cursor.parent;
-      }
-      if (!cursor?.filePath) {
-        vscode.window.showWarningMessage('Выберите сервис интеграции или канал в дереве метаданных.');
-        return;
-      }
-      try {
-        await state.integrationServiceEditorProvider.show(cursor, initialChannelName);
-      } catch (err) {
-        Logger.error('Failed to open IntegrationService editor', err);
-        vscode.window.showErrorMessage(
-          `CDT 41: ошибка открытия редактора сервиса интеграции: ${err instanceof Error ? err.message : String(err)}`
-        );
-      }
-    }
-  );
+  const specializedEditorCommands = registerSpecializedEditorCommands(state);
 
   const editXdtoPackageSchemaCommand = vscode.commands.registerCommand(
     '1c-metadata-tree.editXdtoPackageSchema',
@@ -919,10 +829,8 @@ export function registerEditorCommands(deps: RegisterEditorCommandsDeps): vscode
     editFunctionalOptionContentCommand,
     editFilterCriterionContentCommand,
     editSubsystemCommandInterfaceCommand,
+    ...specializedEditorCommands,
     editXdtoPackageSchemaCommand,
-    editHttpServiceCommand,
-    editWebServiceCommand,
-    editIntegrationServiceCommand,
     exportXdtoPackageToXsdCommand,
     importXsdIntoXdtoPackageCommand,
     importXsdAsNewXdtoPackageCommand,

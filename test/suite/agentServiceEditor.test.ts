@@ -3,10 +3,12 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  getExternalDataSourceForAgent,
   getHttpServiceForAgent,
   getIntegrationServiceForAgent,
   getObjectModelForAgent,
   getWebServiceForAgent,
+  updateExternalDataSourceForAgent,
   updateHttpServiceForAgent,
   updateIntegrationServiceForAgent,
   updateObjectModelForAgent,
@@ -321,5 +323,57 @@ suite('Agent service editor operations (HTTPService + WebService)', () => {
       patch: { comment: 'Unified' },
     });
     assert.strictEqual(okIs.success, true);
+
+    const edsPath = path.join(root, 'ExternalDataSources', 'ExtDb.xml');
+    const edsTablePath = path.join(root, 'ExternalDataSources', 'ExtDb', 'Tables', 'Orders.xml');
+    fs.mkdirSync(path.dirname(edsTablePath), { recursive: true });
+    fs.writeFileSync(path.join(root, 'Configuration.xml'), '<?xml version="1.0" encoding="UTF-8"?><MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration><Properties><Name>TestCfg</Name></Properties><ChildObjects/></Configuration></MetaDataObject>', 'utf8');
+    fs.writeFileSync(edsPath, `\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r\n<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20">\r\n\t<ExternalDataSource uuid="77777777-7777-4777-8777-777777777777">\r\n\t\t<InternalInfo/>\r\n\t\t<Properties><Name>ExtDb</Name><Synonym/><Comment>OldEds</Comment><DataLockControlMode>Automatic</DataLockControlMode></Properties>\r\n\t\t<ChildObjects><Table>Orders</Table></ChildObjects>\r\n\t</ExternalDataSource>\r\n</MetaDataObject>`, 'utf8');
+    fs.writeFileSync(edsTablePath, `\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r\n<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20">\r\n\t<Table uuid="88888888-8888-4888-8888-888888888888">\r\n\t\t<InternalInfo/>\r\n\t\t<Properties><Name>Orders</Name><Synonym/><Comment/><TableType>Table</TableType><NameInDataSource>orders</NameInDataSource><ExpressionInDataSource/><TableDataType>NonobjectData</TableDataType><KeyFields/><PresentationField/><ParentField/><ReadOnly>false</ReadOnly><TransactionsIsolationLevel>Auto</TransactionsIsolationLevel><DataLockControlMode>Automatic</DataLockControlMode></Properties>\r\n\t\t<ChildObjects><Field uuid="99999999-9999-4999-8999-999999999999"><Properties><Name>Id</Name><Synonym/><Comment/><Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>20</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type><NameInDataSource>id</NameInDataSource><ReadOnly>true</ReadOnly><AllowNull>false</AllowNull></Properties></Field></ChildObjects>\r\n\t</Table>\r\n</MetaDataObject>`, 'utf8');
+
+    const edsGot = await getObjectModelForAgent(root, { path: 'ExternalDataSource.ExtDb' });
+    assert.strictEqual(edsGot.success, true);
+    assert.strictEqual((await getExternalDataSourceForAgent(root, { path: 'Catalog.Goods' })).code, 'INVALID_ARGUMENTS');
+    assert.strictEqual((await updateObjectModelForAgent(root, { path: 'ExternalDataSource.ExtDb', patch: { badKey: 1 } })).code, 'INVALID_ARGUMENTS');
+    const edsDry = await updateObjectModelForAgent(root, {
+      path: 'ExternalDataSource.ExtDb',
+      dryRun: true,
+      patch: { comment: 'UpdatedEds' },
+    });
+    assert.strictEqual(edsDry.success, true);
+    const edsConflict = await updateExternalDataSourceForAgent(root, {
+      path: 'ExternalDataSource.ExtDb',
+      ifRev: 'stale',
+      comment: 'Fail',
+    });
+    assert.strictEqual(edsConflict.code, 'CONFLICT');
+    const edsSaved = await updateObjectModelForAgent(root, {
+      path: 'ExternalDataSource.ExtDb',
+      ifRev: edsGot.data?.rev,
+      patch: { comment: 'UpdatedEds', dataLockControlMode: 'Managed' },
+    });
+    assert.strictEqual(edsSaved.success, true);
+    assert.ok(fs.readFileSync(edsPath, 'utf8').includes('<Comment>UpdatedEds</Comment>'));
+
+    // Missing EDS, validation error, and EDT readonly rejection
+    assert.strictEqual((await getExternalDataSourceForAgent(root, { path: 'ExternalDataSource.NoSuch' })).code, 'NOT_FOUND');
+    assert.strictEqual((await updateExternalDataSourceForAgent(root, { path: 'ExternalDataSource.NoSuch' })).code, 'NOT_FOUND');
+    assert.strictEqual(
+      (await updateExternalDataSourceForAgent(root, {
+        path: 'ExternalDataSource.ExtDb',
+        tables: [{
+          id: '', name: 'Bad Table', synonyms: [], comment: '', tableType: 'Table',
+          nameInDataSource: '', expressionInDataSource: '', tableDataType: 'ObjectData',
+          keyFields: [], presentationField: '', parentField: '', readOnly: false,
+          transactionsIsolationLevel: 'Auto', dataLockControlMode: 'Automatic', fields: [],
+        }],
+      })).code,
+      'VALIDATION_ERROR',
+    );
+    const mdoPath = path.join(root, 'src', 'ExternalDataSources', 'RoEds', 'RoEds.mdo');
+    fs.mkdirSync(path.dirname(mdoPath), { recursive: true });
+    fs.writeFileSync(mdoPath, '<?xml version="1.0" encoding="UTF-8"?><mdclass:ExternalDataSource xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="11111111-1111-4111-8111-111111111111"><name>RoEds</name></mdclass:ExternalDataSource>', 'utf8');
+    assert.strictEqual((await getExternalDataSourceForAgent(root, { path: 'ExternalDataSource.RoEds' })).success, true);
+    assert.strictEqual((await updateExternalDataSourceForAgent(root, { path: 'ExternalDataSource.RoEds', comment: 'x' })).code, 'READONLY_TARGET');
   });
 });
