@@ -36,6 +36,7 @@ export const SUPPORTED_OBJECT_MODEL_READ_TAGS = [
   'ExternalDataSource',
   'BusinessProcess',
   'Task',
+  'Language',
 ] as const;
 
 export const SUPPORTED_OBJECT_MODEL_WRITE_TAGS = [
@@ -45,6 +46,7 @@ export const SUPPORTED_OBJECT_MODEL_WRITE_TAGS = [
   'ExternalDataSource',
   'BusinessProcess',
   'Task',
+  'Language',
 ] as const;
 
 function makeRootTypePath(allowedTags: readonly string[]) {
@@ -290,23 +292,61 @@ export const taskPatchSchema = z.strictObject({
   addressingAttributes: z.array(taskAddressingAttributeSchema).optional(),
 });
 
+const localizationEntryPatchSchema = z.strictObject({
+  key: z.string().min(1),
+  values: z.array(localizedEntrySchema),
+});
+
+export const localizationPatchSchema = z.strictObject({
+  languageCode: z.string().optional(),
+  comment: z.string().optional(),
+  preserveUnknownLanguages: z.boolean().optional(),
+  entries: z.array(localizationEntryPatchSchema).optional(),
+});
+
+function validateObjectModelPath(
+  input: { path: string; aspect?: 'default' | 'localization' },
+  allowedTags: readonly string[],
+  ctx: z.RefinementCtx,
+): void {
+  if (input.aspect === 'localization') {
+    if (!rootObjectPath.safeParse(input.path).success) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['path'],
+        message: 'must have the form <RootTag>.Name for aspect="localization"',
+      });
+    }
+    return;
+  }
+  if (!makeRootTypePath(allowedTags).safeParse(input.path).success) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['path'],
+      message: `must have the form <${allowedTags.join('|')}>.Name`,
+    });
+  }
+}
+
 const objectModelGetInput = z.strictObject({
   ...configurationScopeShape,
-  path: makeRootTypePath(SUPPORTED_OBJECT_MODEL_READ_TAGS),
-});
+  path: z.string().min(1),
+  aspect: z.enum(['default', 'localization']).optional(),
+}).superRefine((input, ctx) => validateObjectModelPath(input, SUPPORTED_OBJECT_MODEL_READ_TAGS, ctx));
 
 const objectModelUpdateInput = z.strictObject({
   ...configurationScopeShape,
   ...mutationOptionsShape,
-  path: makeRootTypePath(SUPPORTED_OBJECT_MODEL_WRITE_TAGS),
+  path: z.string().min(1),
+  aspect: z.enum(['default', 'localization']).optional(),
   patch: z.record(z.string(), z.unknown()),
-});
+}).superRefine((input, ctx) => validateObjectModelPath(input, SUPPORTED_OBJECT_MODEL_WRITE_TAGS, ctx));
 
 export const SERVICE_EDITOR_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'cdt_object_model_get',
     description:
-      'Read a specialized 1C metadata object model (HTTPService, WebService, WSReference readonly, IntegrationService, ExternalDataSource, BusinessProcess, Task) with handlers/formatMapping, endpoint previews, route maps, unresolved branches, addressing rules, and validation diagnostics.',
+      'Read a specialized 1C metadata object model (HTTPService, WebService, WSReference readonly, IntegrationService, ExternalDataSource, BusinessProcess, Task, Language), or multilingual localization entries for any root object with aspect="localization".',
     command: '1c-metadata-tree.agent.objectModel.get',
     inputSchema: objectModelGetInput,
     annotations: READ_CLOSED,
@@ -314,7 +354,7 @@ export const SERVICE_EDITOR_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'cdt_object_model_update',
     description:
-      'Losslessly update a specialized 1C metadata object model (HTTPService, WebService, IntegrationService, ExternalDataSource, BusinessProcess, Task) via typed patch with validation, platform limits, dryRun, and ifRev CAS locking.',
+      'Losslessly update a specialized 1C metadata object model (HTTPService, WebService, IntegrationService, ExternalDataSource, BusinessProcess, Task, Language), or multilingual localization entries for any root object with aspect="localization" (preserving unknown languages by default).',
     command: '1c-metadata-tree.agent.objectModel.update',
     inputSchema: objectModelUpdateInput,
     annotations: WRITE_CLOSED,

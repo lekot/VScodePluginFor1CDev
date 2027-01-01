@@ -25,6 +25,7 @@ import { IntegrationServiceEditorProvider } from '../../src/integrationServiceEd
 import { ExternalDataSourceEditorProvider } from '../../src/externalDataSourceEditor';
 import { BusinessProcessEditorProvider } from '../../src/businessProcessEditor';
 import { TaskEditorProvider } from '../../src/taskEditor';
+import { LocalizationEditorProvider } from '../../src/localizationEditor';
 import { configureConfigurationMutationGateway } from '../../src/services/configurationSession/configurationMutationGateway';
 import {
   ConfigurationMutationEngine,
@@ -92,6 +93,7 @@ function createEditorCommandDependencies(
     externalDataSourceEditorProvider: new ExternalDataSourceEditorProvider(context),
     businessProcessEditorProvider: new BusinessProcessEditorProvider(context),
     taskEditorProvider: new TaskEditorProvider(context),
+    localizationEditorProvider: new LocalizationEditorProvider(context),
   }, context);
   return {
     state: createEditorCommandsContext(stateFixture.state, context),
@@ -158,6 +160,7 @@ suite('editorCommands', () => {
       '1c-metadata-tree.editExternalDataSource',
       '1c-metadata-tree.editBusinessProcess',
       '1c-metadata-tree.editTaskAddressing',
+      '1c-metadata-tree.editLocalization',
       '1c-metadata-tree.editXdtoPackageSchema',
       '1c-metadata-tree.exportXdtoPackageToXsd',
       '1c-metadata-tree.importXsdIntoXdtoPackage',
@@ -692,7 +695,11 @@ suite('editorCommands', () => {
         await handlers[cmd](undefined);
         await handlers[cmd](wrongNode);
       }
-      assert.strictEqual(warnings.length, 12);
+      await handlers['1c-metadata-tree.editLocalization'](undefined);
+      await handlers['1c-metadata-tree.editLocalization']({
+        id: 'nofp', name: 'Empty', type: MetadataType.Catalog, properties: {},
+      });
+      assert.strictEqual(warnings.length, 14);
 
       const called: string[] = [];
       (deps.state.httpServiceEditorProvider as any).show = async () => { called.push('http'); };
@@ -700,6 +707,7 @@ suite('editorCommands', () => {
       (deps.state.integrationServiceEditorProvider as any).show = async () => { called.push('is'); };
       (deps.state.businessProcessEditorProvider as any).show = async () => { called.push('bp'); };
       (deps.state.taskEditorProvider as any).show = async () => { called.push('task'); };
+      (deps.state.localizationEditorProvider as any).show = async () => { called.push('loc'); };
       await handlers['1c-metadata-tree.editHttpService']({
         id: 'u', name: 'Tpl', type: MetadataType.URLTemplate, properties: {},
         parent: { id: 'h', name: 'Api', type: MetadataType.HTTPService, properties: {}, filePath: 'C:/h.xml' },
@@ -719,7 +727,11 @@ suite('editorCommands', () => {
         id: 'aa', name: 'Exec', type: MetadataType.AddressingAttribute, properties: {},
         parent: { id: 'tk', name: 'MyTask', type: MetadataType.Task, properties: {}, filePath: 'C:/t.xml' },
       });
-      assert.deepStrictEqual(called, ['http', 'ws', 'is', 'bp', 'task']);
+      await handlers['1c-metadata-tree.editLocalization']({
+        id: 'attr', name: 'CodeExt', type: MetadataType.Attribute, properties: {},
+        parent: { id: 'cat', name: 'Goods', type: MetadataType.Catalog, properties: {}, filePath: 'C:/cat.xml' },
+      });
+      assert.deepStrictEqual(called, ['http', 'ws', 'is', 'bp', 'task', 'loc']);
     } finally {
       (vscode.window as any).showWarningMessage = origWarn;
     }

@@ -7,9 +7,25 @@ import {
   externalDataSourcePatchSchema,
   httpServicePatchSchema,
   integrationServicePatchSchema,
+  localizationPatchSchema,
   taskPatchSchema,
   webServicePatchSchema,
 } from './mcpAdapter/catalog/serviceEditorTools';
+import {
+  getLocalizationForAgent,
+  updateLocalizationForAgent,
+  type AgentLocalizationGetResult,
+  type AgentLocalizationUpdateParams,
+  type AgentLocalizationUpdateResult,
+} from '../localizationEditor/localizationAgentOps';
+export {
+  getLocalizationForAgent,
+  updateLocalizationForAgent,
+  type AgentLocalizationGetParams,
+  type AgentLocalizationGetResult,
+  type AgentLocalizationUpdateParams,
+  type AgentLocalizationUpdateResult,
+} from '../localizationEditor/localizationAgentOps';
 import {
   getTaskForAgent,
   updateTaskForAgent,
@@ -620,10 +636,12 @@ export async function updateIntegrationServiceForAgent(
 
 export interface AgentObjectModelGetParams extends ConfigurationScopedParams {
   path: string;
+  aspect?: 'default' | 'localization';
 }
 
 export interface AgentObjectModelUpdateParams extends ConfigurationScopedParams {
   path: string;
+  aspect?: 'default' | 'localization';
   ifRev?: string;
   dryRun?: boolean;
   patch: Record<string, unknown>;
@@ -639,12 +657,15 @@ function extractRootTag(agentPath: string): string | undefined {
   }
 }
 
-/** Unified polymorphic reader for specialized 1C metadata object models (HTTPService, WebService, WSReference, IntegrationService, ExternalDataSource, BusinessProcess, Task). */
+/** Unified polymorphic reader for specialized 1C metadata object models and `aspect="localization"`. */
 export async function getObjectModelForAgent(
   configRoot: string,
   params: AgentObjectModelGetParams,
-): Promise<AgentResult<AgentHttpServiceGetResult | AgentWebServiceGetResult | AgentIntegrationServiceGetResult | AgentExternalDataSourceGetResult | AgentBusinessProcessGetResult | AgentTaskGetResult>> {
+): Promise<AgentResult<AgentHttpServiceGetResult | AgentWebServiceGetResult | AgentIntegrationServiceGetResult | AgentExternalDataSourceGetResult | AgentBusinessProcessGetResult | AgentTaskGetResult | AgentLocalizationGetResult>> {
   const rootTag = extractRootTag(params.path);
+  if (params.aspect === 'localization' || rootTag === 'Language') {
+    return getLocalizationForAgent(configRoot, params);
+  }
   switch (rootTag) {
     case 'HTTPService':
       return getHttpServiceForAgent(configRoot, params);
@@ -668,13 +689,23 @@ export async function getObjectModelForAgent(
   }
 }
 
-/** Unified polymorphic lossless updater for specialized 1C metadata object models with strict per-type patch validation. */
+/** Unified polymorphic lossless updater for specialized 1C metadata object models and `aspect="localization"`. */
 export async function updateObjectModelForAgent(
   configRoot: string,
   params: AgentObjectModelUpdateParams,
-): Promise<AgentResult<AgentHttpServiceUpdateResult | AgentWebServiceUpdateResult | AgentIntegrationServiceUpdateResult | AgentExternalDataSourceUpdateResult | AgentBusinessProcessUpdateResult | AgentTaskUpdateResult>> {
+): Promise<AgentResult<AgentHttpServiceUpdateResult | AgentWebServiceUpdateResult | AgentIntegrationServiceUpdateResult | AgentExternalDataSourceUpdateResult | AgentBusinessProcessUpdateResult | AgentTaskUpdateResult | AgentLocalizationUpdateResult>> {
   const rootTag = extractRootTag(params.path);
   const rawPatch = params.patch;
+  if (params.aspect === 'localization' || rootTag === 'Language') {
+    const parsed = localizationPatchSchema.safeParse(rawPatch);
+    if (!parsed.success) {
+      return { success: false, code: 'INVALID_ARGUMENTS', error: `Некорректный patch для локализации: ${parsed.error.message}` };
+    }
+    return updateLocalizationForAgent(configRoot, {
+      ...params,
+      ...(parsed.data as Partial<AgentLocalizationUpdateParams>),
+    });
+  }
   switch (rootTag) {
     case 'HTTPService': {
       const parsed = httpServicePatchSchema.safeParse(rawPatch);

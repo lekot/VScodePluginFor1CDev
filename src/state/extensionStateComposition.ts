@@ -30,6 +30,7 @@ import type { IntegrationServiceEditorProvider } from '../integrationServiceEdit
 import type { ExternalDataSourceEditorProvider } from '../externalDataSourceEditor';
 import type { BusinessProcessEditorProvider } from '../businessProcessEditor';
 import type { TaskEditorProvider } from '../taskEditor';
+import type { LocalizationEditorProvider } from '../localizationEditor';
 import type { TreeNode } from '../models/treeNode';
 import type { RecoveryOutcome } from '../infobases/infobaseCatalogMutationService';
 import type { ExtensionState } from './extensionState';
@@ -57,6 +58,7 @@ export interface ExtensionRuntimeHandles {
   readonly externalDataSourceEditorProvider: ExternalDataSourceEditorProvider | null;
   readonly businessProcessEditorProvider: BusinessProcessEditorProvider | null;
   readonly taskEditorProvider: TaskEditorProvider | null;
+  readonly localizationEditorProvider: LocalizationEditorProvider | null;
   readonly formEditorProvider: FormEditorProvider | null;
   readonly mxlPreviewProvider: MxlPreviewProvider | null;
   readonly reloadCoordinator: ReloadCoordinatorService | null;

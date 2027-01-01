@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { AgentResult } from '../../agent/types';
 import { resolveAgentPath } from '../../agent/agentPathResolver';
+import { hashContent } from '../../services/configurationSession/atomicFileStorage';
 import { getConfigurationMutationEngine } from '../../services/configurationSession/ConfigurationMutationEngine';
 import type { MutationPlan, MutationStep } from '../../services/configurationSession/mutationPlan';
 
@@ -128,4 +129,74 @@ export function mapBundleCommitToAgentResult<TModel, TAffected, TResult>(
     return { success: false, code: 'INTERNAL_ERROR', error: commit.message ?? 'Ошибка сохранения.' };
   }
   return { success: true, data: buildSuccess(commit.model) };
+}
+
+/** Atomically commits a single-XML metadata bundle update via `ConfigurationMutationEngine`. */
+export async function commitSingleXmlBundle<
+  TModel extends { readonly mode: 'editable' | 'readonly'; readonly readonlyReason?: string },
+>(args: {
+  readonly filePath: string;
+  readonly currentXml: string;
+  readonly currentRev: string;
+  readonly currentModel: TModel;
+  readonly expectedRev?: string;
+  readonly kind: string;
+  readonly dryRun?: boolean;
+  readonly session?: { readonly id: string; readonly generation: number };
+  readonly serialize: () => string;
+  readonly parseNext: (nextXml: string) => TModel;
+  readonly readonlyMessage: string;
+  readonly staleRevMessage: (expected: string, actual: string) => string;
+  readonly conflictMessage: string;
+  readonly errorMessage: string;
+}): Promise<BundleCommitResult<TModel, { readonly action: 'updated'; readonly filePath: string }>> {
+  if (args.currentModel.mode === 'readonly') {
+    return {
+      status: 'error',
+      code: 'READONLY_TARGET',
+      rev: args.currentRev,
+      previousRev: args.currentRev,
+      changed: false,
+      affectedFiles: [],
+      message: args.currentModel.readonlyReason ?? args.readonlyMessage,
+    };
+  }
+  if (args.expectedRev !== undefined && args.expectedRev !== args.currentRev) {
+    return {
+      status: 'conflict',
+      code: 'STALE_TARGET_REVISION',
+      rev: args.currentRev,
+      previousRev: args.currentRev,
+      changed: false,
+      affectedFiles: [],
+      message: args.staleRevMessage(args.expectedRev, args.currentRev),
+    };
+  }
+  const nextXml = args.serialize();
+  const nextRev = hashContent(nextXml);
+  const parsedNext = args.parseNext(nextXml);
+  const changed = nextXml !== args.currentXml;
+  const affectedFiles = changed ? [{ action: 'updated' as const, filePath: args.filePath }] : [];
+  const steps: MutationStep[] = changed
+    ? [{
+        type: 'writeFile',
+        targetPath: args.filePath,
+        content: nextXml,
+        encoding: 'utf8',
+        expected: { state: 'file', hash: args.currentRev },
+      }]
+    : [];
+  return executeBundleMutationPlan({
+    rootFilePath: args.filePath,
+    kind: args.kind,
+    session: args.session,
+    previousRev: args.currentRev,
+    nextRev,
+    dryRun: args.dryRun,
+    affectedFiles,
+    steps,
+    snapshot: { filePath: args.filePath, xml: nextXml, rev: nextRev, model: parsedNext },
+    conflictMessage: args.conflictMessage,
+    errorMessage: args.errorMessage,
+  });
 }

@@ -350,6 +350,12 @@
         "icon": "$(checklist)"
       },
       {
+        "command": "1c-metadata-tree.editLocalization",
+        "title": "Редактор локализации",
+        "category": "CDT 41",
+        "icon": "$(globe)"
+      },
+      {
         "command": "1c-metadata-tree.exportXdtoPackageToXsd",
         "title": "XDTO-пакет: экспорт в XSD",
         "category": "CDT 41"
@@ -1849,6 +1855,11 @@
           "command": "1c-metadata-tree.editTaskAddressing",
           "when": "view == 1c-metadata-tree && viewItem =~ /^(Task|AddressingAttribute)\\b/",
           "group": "2_task@0"
+        },
+        {
+          "command": "1c-metadata-tree.editLocalization",
+          "when": "view == 1c-metadata-tree && viewItem =~ /^(Language|Catalog|Document|Enum|InformationRegister|AccumulationRegister|AccountingRegister|CalculationRegister|Constant|DataProcessor|Report|ChartOfCharacteristicTypes|ChartOfAccounts|ChartOfCalculationTypes|BusinessProcess|Task|ExchangePlan|DocumentJournal|CommonAttribute|FilterCriterion|FunctionalOption|CommandGroup|CommonCommand|Subsystem|HTTPService|WebService|IntegrationService|ExternalDataSource|EventSubscription|ScheduledJob|Role|Configuration)\\b/",
+          "group": "2_localization@0"
         },
         {
           "command": "1c-metadata-tree.exportXdtoPackageToXsd",

@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Локализация 1С</title>
+<style>
+  :root {
+    --bg: var(--vscode-editor-background);
+    --fg: var(--vscode-editor-foreground);
+    --muted: var(--vscode-descriptionForeground, #8c8c8c);
+    --border: var(--vscode-panel-border, rgba(128,128,128,0.28));
+    --card: var(--vscode-sideBar-background, rgba(128,128,128,0.06));
+    --accent: var(--vscode-button-background, #0e639c);
+    --accent-fg: var(--vscode-button-foreground, #ffffff);
+    --sec-bg: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.18));
+    --sec-fg: var(--vscode-button-secondaryForeground, var(--fg));
+    --err: var(--vscode-errorForeground, #f14c4c);
+    --warn: var(--vscode-editorWarning-foreground, #cca700);
+    --ok: #2ea043;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; background: var(--bg); color: var(--fg); font: 12px var(--vscode-font-family, 'Segoe UI', sans-serif); }
+  .app { display: flex; flex-direction: column; height: 100%; }
+  .topbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--card); flex-wrap: wrap; }
+  .topbar h1 { margin: 0; font-size: 13px; font-weight: 600; }
+  .toolbar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); flex-wrap: wrap; font-size: 11px; }
+  .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--border); }
+  .badge.ro, .badge.warn { color: var(--warn); border-color: var(--warn); }
+  .badge.lang-btn { cursor: pointer; background: var(--sec-bg); color: var(--sec-fg); }
+  .badge.def { border-color: var(--accent); color: var(--fg); font-weight: 600; }
+  .spacer { flex: 1; }
+  button { font: inherit; padding: 4px 10px; border-radius: 3px; border: 1px solid var(--border); background: var(--sec-bg); color: var(--sec-fg); cursor: pointer; }
+  button:hover:not(:disabled) { filter: brightness(1.08); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+  input[type="text"], input[type="search"] {
+    font: inherit; color: var(--vscode-input-foreground, var(--fg));
+    background: var(--vscode-input-background, var(--bg));
+    border: 1px solid var(--vscode-input-border, var(--border));
+    border-radius: 3px; padding: 3px 6px;
+  }
+  .cell-input { width: 100%; min-width: 140px; }
+  .banner { padding: 6px 12px; font-size: 11px; border-bottom: 1px solid var(--border); max-height: 92px; overflow: auto; }
+  .banner.hidden { display: none; }
+  .banner-err { color: var(--err); }
+  .banner-warn { color: var(--warn); }
+  .content { flex: 1; overflow: auto; padding: 10px 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  th { color: var(--muted); position: sticky; top: 0; background: var(--card); z-index: 1; }
+  tr.group-row td { background: var(--card); font-weight: 600; color: var(--muted); padding: 4px 6px; }
+  td.key-cell { font-family: var(--vscode-editor-font-family, monospace); white-space: nowrap; }
+  .lang-meta { display: flex; align-items: center; gap: 6px; }
+  .chk { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+  .status-line { font-size: 11px; color: var(--muted); padding: 4px 12px; border-top: 1px solid var(--border); background: var(--card); }
+  .status-line.ok { color: var(--ok); }
+  .status-line.err { color: var(--err); }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <h1 id="locTitle">Локализация</h1>
+    <span class="badge" id="fmtBadge">Designer XML</span>
+    <span class="badge ro" id="roBadge" hidden>Только чтение</span>
+    <span class="badge warn" id="dirtyBadge" hidden>Не сохранено</span>
+    <span id="langBadges"></span>
+    <span class="spacer"></span>
+    <button id="btnCopy">Копировать таблицу</button>
+    <button id="btnXml">Открыть XML</button>
+    <button id="btnSave" class="primary">Сохранить</button>
+  </div>
+  <div class="toolbar">
+    <input type="search" id="filterInput" placeholder="Фильтр по ключу или тексту…" style="width: 240px;" />
+    <label class="chk"><input type="checkbox" id="chkIncomplete" />Только неполные переводы</label>
+    <label class="chk"><input type="checkbox" id="chkPreserve" checked />Сохранять неизвестные языки (рекомендуется)</label>
+    <span id="langCodeWrap" hidden>
+      Код языка: <input type="text" id="langCodeInput" style="width: 90px;" />
+    </span>
+    <span class="spacer"></span>
+    <input type="text" id="addLangInput" placeholder="Код (напр. en, kk)" style="width: 130px;" />
+    <button id="btnAddLang">+ Язык</button>
+  </div>
+  <div class="banner hidden" id="unknownBanner"></div>
+  <div class="banner hidden" id="diagBanner"></div>
+  <div class="content">
+    <table id="locTable"></table>
+  </div>
+  <div class="status-line" id="statusLine"></div>
+</div>
+<script nonce="${nonce}">
+(function () {
+  const vscode = acquireVsCodeApi();
+  // __LOCALIZATION_DATA_PLACEHOLDER__
+  const initial = window.__LOCALIZATION_DATA__;
+  let model = initial.model;
+  let diagnostics = initial.diagnostics || [];
+  const isReadonly = model.mode === 'readonly';
+  let extraLangs = [];
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+  function markDirty() { document.getElementById('dirtyBadge').hidden = false; }
+  function setStatus(text, kind) {
+    const s = document.getElementById('statusLine');
+    s.textContent = text;
+    s.className = 'status-line' + (kind ? ' ' + kind : '');
+  }
+  function configuredSet() {
+    const s = new Set();
+    for (const l of (model.workspaceContext && model.workspaceContext.languages) || []) {
+      if (l.languageCode) s.add(l.languageCode.toLowerCase());
+    }
+    return s;
+  }
+  function allLanguageCodes() {
+    const seen = new Set();
+    const out = [];
+    const add = (c) => {
+      const t = (c || '').trim();
+      const k = t.toLowerCase();
+      if (t && !seen.has(k)) { seen.add(k); out.push(t); }
+    };
+    for (const l of (model.workspaceContext && model.workspaceContext.languages) || []) add(l.languageCode);
+    for (const e of model.entries || []) {
+      for (const v of e.values || []) add(v.lang);
+    }
+    for (const c of extraLangs) add(c);
+    return out;
+  }
+  function renderHeader() {
+    document.getElementById('locTitle').textContent = 'Локализация: ' + model.objectTag + '.' + model.name;
+    document.getElementById('fmtBadge').textContent = model.format === 'designer' ? 'Designer XML' : 'EDT .mdo';
+    document.getElementById('roBadge').hidden = !isReadonly;
+    document.getElementById('btnSave').disabled = isReadonly;
+    document.getElementById('btnAddLang').disabled = isReadonly;
+    document.getElementById('chkPreserve').checked = model.preserveUnknownLanguages !== false;
+    document.getElementById('chkPreserve').disabled = isReadonly;
+    const langWrap = document.getElementById('langCodeWrap');
+    const langInput = document.getElementById('langCodeInput');
+    if (model.objectTag === 'Language') {
+      langWrap.hidden = false;
+      langInput.value = model.languageCode || '';
+      langInput.disabled = isReadonly;
+    } else {
+      langWrap.hidden = true;
+    }
+    const host = document.getElementById('langBadges');
+    host.textContent = '';
+    for (const l of (model.workspaceContext && model.workspaceContext.languages) || []) {
+      const b = el('button', 'badge lang-btn' + (l.isDefault ? ' def' : ''), l.name + ' (' + (l.languageCode || '?') + ')');
+      b.title = 'Открыть XML языка';
+      b.addEventListener('click', () => vscode.postMessage({ type: 'openLanguageXml', name: l.name }));
+      host.appendChild(b);
+    }
+    const unknown = model.unknownLanguageCodes || [];
+    const ub = document.getElementById('unknownBanner');
+    if (unknown.length > 0) {
+      ub.className = 'banner banner-warn';
+      ub.textContent = 'Обнаружены языки вне Languages/*.xml: ' + unknown.join(', ') + '. При включённом сохранении неизвестные языки не удаляются.';
+    } else {
+      ub.className = 'banner hidden';
+      ub.textContent = '';
+    }
+  }
+  function renderDiagnostics() {
+    const db = document.getElementById('diagBanner');
+    db.textContent = '';
+    if (!diagnostics.length) { db.className = 'banner hidden'; return; }
+    db.className = 'banner';
+    for (const d of diagnostics) {
+      db.appendChild(el('div', d.severity === 'error' ? 'banner-err' : 'banner-warn', (d.severity === 'error' ? 'Ошибка: ' : 'Предупреждение: ') + d.message));
+    }
+  }
+  function scopeLabel(scope) {
+    if (scope === 'object') return 'Объект';
+    if (scope === 'standardAttribute') return 'Стандартные реквизиты';
+    return 'Подчинённые объекты';
+  }
+  function renderTable() {
+    const table = document.getElementById('locTable');
+    table.textContent = '';
+    const langs = allLanguageCodes();
+    const cfgSet = configuredSet();
+    const filter = (document.getElementById('filterInput').value || '').trim().toLowerCase();
+    const onlyIncomplete = document.getElementById('chkIncomplete').checked;
+
+    const thead = document.createElement('thead');
+    const htr = document.createElement('tr');
+    htr.appendChild(el('th', '', 'Слот'));
+    for (const lang of langs) {
+      const th = document.createElement('th');
+      const wrap = el('div', 'lang-meta');
+      wrap.appendChild(el('span', '', lang));
+      if (cfgSet.size > 0 && !cfgSet.has(lang.toLowerCase())) {
+        wrap.appendChild(el('span', 'badge warn', 'неизвестный'));
+      }
+      th.appendChild(wrap);
+      htr.appendChild(th);
+    }
+    thead.appendChild(htr);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    const groups = ['object', 'standardAttribute', 'childObject'];
+    const cfgLangs = Array.from(cfgSet);
+    for (const scope of groups) {
+      const rows = (model.entries || []).filter((e) => {
+        if (e.scope !== scope) return false;
+        if (filter) {
+          const hay = (e.key + ' ' + e.tagName + ' ' + (e.values || []).map((v) => v.content).join(' ')).toLowerCase();
+          if (!hay.includes(filter)) return false;
+        }
+        if (onlyIncomplete && cfgLangs.length > 1) {
+          const filled = new Set((e.values || []).filter((v) => (v.content || '').trim()).map((v) => v.lang.toLowerCase()));
+          if (filled.size === 0 || cfgLangs.every((c) => filled.has(c))) return false;
+        }
+        return true;
+      });
+      if (!rows.length) continue;
+      const gtr = el('tr', 'group-row');
+      const gtd = el('td', '', scopeLabel(scope) + ' (' + rows.length + ')');
+      gtd.colSpan = Math.max(2, langs.length + 1);
+      gtr.appendChild(gtd);
+      tbody.appendChild(gtr);
+
+      for (const entry of rows) {
+        const tr = document.createElement('tr');
+        const keyTd = el('td', 'key-cell', entry.key);
+        keyTd.title = entry.tagName;
+        tr.appendChild(keyTd);
+        const byLower = new Map((entry.values || []).map((v) => [v.lang.toLowerCase(), v]));
+        for (const lang of langs) {
+          const td = document.createElement('td');
+          const inp = document.createElement('input');
+          inp.type = 'text';
+          inp.className = 'cell-input';
+          inp.value = byLower.get(lang.toLowerCase()) ? byLower.get(lang.toLowerCase()).content : '';
+          inp.disabled = isReadonly;
+          inp.addEventListener('input', () => {
+            const nextVals = (entry.values || []).slice();
+            const idx = nextVals.findIndex((v) => v.lang.toLowerCase() === lang.toLowerCase());
+            if (inp.value === '' && idx >= 0 && (cfgSet.size === 0 || cfgSet.has(lang.toLowerCase()))) {
+              nextVals.splice(idx, 1);
+            } else if (idx >= 0) {
+              nextVals[idx] = { lang: nextVals[idx].lang, content: inp.value };
+            } else if (inp.value !== '') {
+              nextVals.push({ lang, content: inp.value });
+            }
+            entry.values = nextVals;
+            markDirty();
+          });
+          td.appendChild(inp);
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+    }
+    table.appendChild(tbody);
+  }
+
+  document.getElementById('filterInput').value = initial.initialFilter || '';
+  document.getElementById('filterInput').addEventListener('input', renderTable);
+  document.getElementById('chkIncomplete').addEventListener('change', renderTable);
+  document.getElementById('chkPreserve').addEventListener('change', (ev) => {
+    model.preserveUnknownLanguages = Boolean(ev.target.checked);
+    markDirty();
+  });
+  document.getElementById('langCodeInput').addEventListener('input', (ev) => {
+    model.languageCode = ev.target.value;
+    markDirty();
+  });
+  document.getElementById('btnAddLang').addEventListener('click', () => {
+    const inp = document.getElementById('addLangInput');
+    const code = (inp.value || '').trim();
+    if (!code) return;
+    if (!extraLangs.includes(code)) extraLangs.push(code);
+    inp.value = '';
+    renderTable();
+  });
+  document.getElementById('btnXml').addEventListener('click', () => vscode.postMessage({ type: 'openXml' }));
+  document.getElementById('btnCopy').addEventListener('click', () => vscode.postMessage({ type: 'copyLocalization', model }));
+  document.getElementById('btnSave').addEventListener('click', () => {
+    setStatus('Сохранение…', '');
+    vscode.postMessage({ type: 'save', model, filePath: initial.filePath, generation: initial.generation });
+  });
+  window.addEventListener('message', (event) => {
+    const msg = event.data;
+    if (!msg || msg.type !== 'saveResult') return;
+    if (msg.diagnostics) { diagnostics = msg.diagnostics; renderDiagnostics(); }
+    if (msg.ok) {
+      model = msg.model;
+      document.getElementById('dirtyBadge').hidden = true;
+      renderHeader();
+      renderTable();
+      setStatus('Сохранено.', 'ok');
+    } else {
+      setStatus(msg.error || 'Ошибка сохранения.', 'err');
+    }
+  });
+
+  renderHeader();
+  renderDiagnostics();
+  renderTable();
+  setStatus(isReadonly ? (model.readonlyReason || 'Только чтение.') : 'Готово к редактированию.', '');
+})();
+</script>
+</body>
+</html>
