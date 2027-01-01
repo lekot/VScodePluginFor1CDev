@@ -41,7 +41,12 @@ export class RightsValidator {
    */
   validateRights(
     roleModel: RoleModel,
-    options?: { readonly workspaceContext?: RlsWorkspaceContext; readonly configRoot?: string; readonly rightsXml?: string },
+    options?: {
+      readonly workspaceContext?: RlsWorkspaceContext;
+      readonly configRoot?: string;
+      readonly rightsXml?: string;
+      readonly deferMalformedRlsXml?: boolean;
+    },
   ): ValidationResult {
     const errors: string[] = [];
     const workspaceContext = options?.workspaceContext
@@ -59,7 +64,7 @@ export class RightsValidator {
         workspaceContext,
       );
       for (const diag of rlsResult.diagnostics) {
-        if (diag.severity === 'error') {
+        if (diag.severity === 'error' && !(options?.deferMalformedRlsXml && diag.code === 'MALFORMED_RLS_XML')) {
           errors.push(diag.message);
         }
       }

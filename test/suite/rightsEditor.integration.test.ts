@@ -92,7 +92,7 @@ suite('rightsEditor integration', () => {
       const tmpRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), '1cviewer-rights-engine-edt-'));
       const rolePath = path.join(tmpRoot, 'src', 'Roles', 'Power.xml');
       const rightsPath = path.join(tmpRoot, 'src', 'Roles', 'Power', 'Ext', 'Rights.xml');
-      const rls = '<restrictionTemplate><condition>KEEP_EDT_RLS</condition></restrictionTemplate>';
+      const rls = '<restrictionTemplate><name>KeepEdtRls</name><condition>KEEP_EDT_RLS</condition></restrictionTemplate>';
       const initialRightsXml = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<Rights xmlns="http://v8.1c.ru/8.2/roles" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:ext="urn:future-rights" xsi:type="Rights" version="2.20">',
@@ -154,7 +154,7 @@ suite('rightsEditor integration', () => {
     test('Designer Role.xml transforms its current source and preserves explicit false, extension rights, and RLS', async () => {
       const tmpRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), '1cviewer-rights-engine-designer-'));
       const rolePath = path.join(tmpRoot, 'Roles', 'Power', 'Role.xml');
-      const rls = '<restrictionTemplate><condition>KEEP_DESIGNER_RLS</condition></restrictionTemplate>';
+      const rls = '<restrictionTemplate><name>KeepDesignerRls</name><condition>KEEP_DESIGNER_RLS</condition></restrictionTemplate>';
       const initialRoleXml = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<Role xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:ext="urn:future-rights" version="2.20">',
@@ -342,7 +342,7 @@ suite('rightsEditor integration', () => {
             command: 'updateRight',
             data: { objectName: 'Catalog.Products', rightType: 'read', value: true },
           });
-          const rlsFromWebview = '<restrictionTemplate>REGRESSION_BTN_SAVE</restrictionTemplate>';
+          const rlsFromWebview = '<restrictionTemplate><name>RegressionBtnSave</name><condition>REGRESSION_BTN_SAVE</condition></restrictionTemplate>';
           await h({
             command: 'save',
             data: { restrictionTemplatesText: rlsFromWebview },
@@ -385,7 +385,7 @@ suite('rightsEditor integration', () => {
         let baseXml = serializeRightsDomToXml(createMinimalRightsDom());
         baseXml = baseXml.replace(
           /<\/(?:[a-zA-Z0-9_.]+:)?Rights\s*>/i,
-          '<restrictionTemplate>ALREADY_IN_MODEL</restrictionTemplate>\n</Rights>'
+          '<restrictionTemplate><name>AlreadyInModel</name><condition>ALREADY_IN_MODEL</condition></restrictionTemplate>\n</Rights>'
         );
         await fs.promises.writeFile(rightsPath, baseXml, 'utf-8');
 
@@ -584,7 +584,7 @@ suite('rightsEditor integration', () => {
       const roleDir = path.join(tmpRoot, 'Roles');
       const rolePath = path.join(roleDir, 'RlsRole.xml');
       const rightsPath = path.join(roleDir, 'RlsRole', 'Ext', 'Rights.xml');
-      const rlsMarker = '<restrictionTemplate>RLS_FLUSH_TEST</restrictionTemplate>';
+      const rlsMarker = '<restrictionTemplate><name>RlsFlushTest</name><condition>RLS_FLUSH_TEST</condition></restrictionTemplate>';
       try {
         await fs.promises.mkdir(path.dirname(rightsPath), { recursive: true });
         await fs.promises.writeFile(
@@ -666,14 +666,14 @@ suite('rightsEditor integration', () => {
               command: 'savePayload',
               data: {
                 requestId: '00000000-0000-0000-0000-000000000001',
-                restrictionTemplatesText: '<restrictionTemplate>WRONG_UUID_PAYLOAD</restrictionTemplate>',
+                restrictionTemplatesText: '<restrictionTemplate><name>WrongUuidPayload</name><condition>WRONG_UUID_PAYLOAD</condition></restrictionTemplate>',
               },
             });
             await h({
               command: 'savePayload',
               data: {
                 requestId: m.data.requestId,
-                restrictionTemplatesText: '<restrictionTemplate>VALID_AFTER_BAD_UUID</restrictionTemplate>',
+                restrictionTemplatesText: '<restrictionTemplate><name>ValidAfterBadUuid</name><condition>VALID_AFTER_BAD_UUID</condition></restrictionTemplate>',
               },
             });
           },
@@ -1786,7 +1786,7 @@ suite('rightsEditor integration', () => {
                   command: 'savePayload',
                   data: {
                     requestId: currentRequestId,
-                    restrictionTemplatesText: '<restrictionTemplate>HACKED_FROM_A</restrictionTemplate>',
+                    restrictionTemplatesText: '<restrictionTemplate><name>HackedFromA</name><condition>HACKED_FROM_A</condition></restrictionTemplate>',
                   },
                 });
               }
@@ -1832,7 +1832,7 @@ suite('rightsEditor integration', () => {
           assert.strictEqual(priv.currentRoleModel?.name, 'RoleB', 'Current role model must still be Role B');
 
           // Now actively save Role B — it must save its own data cleanly
-          await priv.handleSave({ command: 'save', data: { restrictionTemplatesText: '<restrictionTemplate>ROLE_B_RLS</restrictionTemplate>' } });
+          await priv.handleSave({ command: 'save', data: { restrictionTemplatesText: '<restrictionTemplate><name>RoleBRls</name><condition>ROLE_B_RLS</condition></restrictionTemplate>' } });
           const diskBAfter = await fs.promises.readFile(rightsPathB, 'utf-8');
           assert.ok(diskBAfter.includes('Document.Orders'), 'Role B must have its rights saved');
           assert.ok(diskBAfter.includes('ROLE_B_RLS'), 'Role B must have its own RLS saved');

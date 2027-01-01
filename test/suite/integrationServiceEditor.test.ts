@@ -291,6 +291,9 @@ suite('IntegrationService specialized editor (Issue #31)', () => {
     fs.writeFileSync(isPath, RICH_IS_XML, 'utf8');
 
     const posted: Array<Record<string, unknown>> = [];
+    const saveWaiters: Array<(m: Record<string, unknown>) => void> = [];
+    const waitForNextSave = (): Promise<Record<string, unknown>> =>
+      new Promise((resolve) => { saveWaiters.push(resolve); });
     let receiveHandler: ((msg: unknown) => void) | undefined;
     const fakePanel = {
       title: '',
@@ -301,7 +304,14 @@ suite('IntegrationService specialized editor (Issue #31)', () => {
         html: '',
         cspSource: 'vscode-webview://test',
         asWebviewUri: (u: vscode.Uri) => u,
-        postMessage: async (m: Record<string, unknown>) => { posted.push(m); return true; },
+        postMessage: async (m: Record<string, unknown>) => {
+          posted.push(m);
+          if (m?.type === 'saveResult' && saveWaiters.length > 0) {
+            const resolve = saveWaiters.shift()!;
+            setImmediate(() => resolve(m));
+          }
+          return true;
+        },
         onDidReceiveMessage: (cb: (msg: unknown) => void) => { receiveHandler = cb; return { dispose: () => undefined }; },
       },
     };
@@ -328,6 +338,7 @@ suite('IntegrationService specialized editor (Issue #31)', () => {
       assert.strictEqual(posted.length, 0);
 
       // Platform limit rejects Send with ReceiveMessageProcessing
+      const invalidSave = waitForNextSave();
       receiveHandler?.({
         type: 'save',
         model: {
@@ -335,21 +346,20 @@ suite('IntegrationService specialized editor (Issue #31)', () => {
           channels: [{ ...parsed.channels[0], messageDirection: 'Send', receiveMessageProcessing: 'BadHandler' }],
         },
       });
-      await new Promise((r) => setTimeout(r, 30));
-      assert.strictEqual(posted[posted.length - 1]?.ok, false);
+      assert.strictEqual((await invalidSave)?.ok, false);
 
       // Valid save succeeds
       const updated = { ...parsed, comment: 'Saved Bus' };
+      const validSave = waitForNextSave();
       receiveHandler?.({ type: 'save', model: updated, filePath: isPath, generation: provider.sessionGeneration });
-      await new Promise((r) => setTimeout(r, 60));
-      assert.strictEqual(posted[posted.length - 1]?.ok, true);
+      assert.strictEqual((await validSave)?.ok, true);
       assert.ok(fs.readFileSync(isPath, 'utf8').includes('<Comment>Saved Bus</Comment>'));
 
       // External modification triggers CAS conflict
       fs.writeFileSync(isPath, RICH_IS_XML.replace('Old &amp; note', 'External'), 'utf8');
+      const conflictSave = waitForNextSave();
       receiveHandler?.({ type: 'save', model: { ...updated, comment: 'Conflict' } });
-      await new Promise((r) => setTimeout(r, 60));
-      assert.strictEqual(posted[posted.length - 1]?.ok, false);
+      assert.strictEqual((await conflictSave)?.ok, false);
 
       // Auxiliary messages
       receiveHandler?.({ type: 'copyContract', model: updated });

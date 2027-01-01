@@ -235,8 +235,8 @@ export function verifyRegistryAgainstParityMatrix(): { readonly ok: boolean; rea
       issues.push(`Missing matrix entry for registry type "${type}".`);
       continue;
     }
-    const expected = [...ROLE_RIGHTS_BY_TYPE[type]].sort();
-    const actual = [...entry.allowedRights].sort();
+    const expected = [...ROLE_RIGHTS_BY_TYPE[type]].sort((a, b) => a.localeCompare(b, 'en-US'));
+    const actual = [...entry.allowedRights].sort((a, b) => a.localeCompare(b, 'en-US'));
     if (expected.join(',') !== actual.join(',')) {
       issues.push(`Allowed rights drift for "${type}".`);
     }
