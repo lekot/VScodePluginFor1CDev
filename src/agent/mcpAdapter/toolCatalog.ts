@@ -20,7 +20,11 @@ import { SYNTAX_HELP_TOOLS } from './catalog/syntaxHelpTools';
 import { TASK_TOOLS } from './catalog/taskTools';
 import { REPOSITORY_TOOLS } from './catalog/repositoryTools';
 import { SERVICE_EDITOR_TOOLS } from './catalog/serviceEditorTools';
-import type { McpToolAnnotations, McpToolDefinition } from './catalog/types';
+import {
+  DEPRECATED_OPERATION_MIGRATIONS,
+  OBJECT_MODEL_ACTION_TOOLS,
+} from './catalog/objectModelActionTools';
+import type { McpToolAnnotations, McpToolDefinition, McpToolDeprecation } from './catalog/types';
 import {
   READ_CLOSED,
   READ_OPEN,
@@ -49,6 +53,7 @@ export const LEGACY_MCP_TOOL_CATALOG: readonly McpToolDefinition[] = [
   ...TASK_TOOLS,
   ...REPOSITORY_TOOLS,
   ...SERVICE_EDITOR_TOOLS,
+  ...OBJECT_MODEL_ACTION_TOOLS,
 ];
 
 export type McpToolProfile =
@@ -61,6 +66,7 @@ export type McpToolProfile =
 
 export interface McpOperationDefinition extends McpToolDefinition {
   readonly profile: McpToolProfile;
+  readonly deprecated?: McpToolDeprecation;
 }
 
 export interface CompactMcpToolDefinition {
@@ -91,21 +97,38 @@ function profileForAnnotations(annotations: McpToolAnnotations): McpToolProfile 
   return profile;
 }
 
-/** Complete closed operation registry, including the new role-rights command. */
-export const MCP_OPERATION_CATALOG: readonly McpOperationDefinition[] = [
+/** Complete closed operation registry including deprecated legacy aliases (115 total, #449). */
+export const ALL_MCP_OPERATIONS: readonly McpOperationDefinition[] = [
   ...LEGACY_MCP_TOOL_CATALOG,
   ...ROLE_RIGHTS_TOOLS,
   ...SYNTAX_HELP_TOOLS,
-].map((tool) => ({ ...tool, profile: profileForAnnotations(tool.annotations) }));
+].map((tool) => {
+  const deprecated = tool.deprecated ?? DEPRECATED_OPERATION_MIGRATIONS[tool.name];
+  return {
+    ...tool,
+    profile: profileForAnnotations(tool.annotations),
+    ...(deprecated ? { deprecated } : {}),
+  };
+});
 
-const operationByName = new Map(MCP_OPERATION_CATALOG.map((operation) => [operation.name, operation]));
+/** Active canonical MCP operations (90 total after #449 consolidation). */
+export const MCP_OPERATION_CATALOG: readonly McpOperationDefinition[] =
+  ALL_MCP_OPERATIONS.filter((operation) => !operation.deprecated);
+
+/** Deprecated narrow MCP operations retained as migration aliases (25 total, #449). */
+export const DEPRECATED_MCP_OPERATIONS: readonly McpOperationDefinition[] =
+  ALL_MCP_OPERATIONS.filter((operation) => Boolean(operation.deprecated));
+
+const allOperationByName = new Map(ALL_MCP_OPERATIONS.map((operation) => [operation.name, operation]));
+const activeOperationByName = new Map(MCP_OPERATION_CATALOG.map((operation) => [operation.name, operation]));
 
 function makeProfileTool(
   name: string,
   profile: McpToolProfile,
   description: string,
+  sourceOperations: readonly McpOperationDefinition[] = MCP_OPERATION_CATALOG,
 ): CompactMcpToolDefinition {
-  const operations = MCP_OPERATION_CATALOG.filter((operation) => operation.profile === profile);
+  const operations = sourceOperations.filter((operation) => operation.profile === profile);
   const operationNames = operations.map((operation) => operation.name);
   if (operationNames.length === 0) {
     throw new Error(`MCP profile ${profile} has no operations.`);
@@ -123,31 +146,36 @@ function makeProfileTool(
   };
 }
 
-const profileTools: readonly CompactMcpToolDefinition[] = [
-  makeProfileTool('cdt_read', 'read', 'Run one closed-world read-only Agent operation.'),
-  makeProfileTool('cdt_write', 'write', 'Run one closed-world Agent operation that writes configuration files.'),
-  makeProfileTool(
-    'cdt_write_idempotent',
-    'write_idempotent',
-    'Run one closed-world, repeat-safe Agent write operation.',
-  ),
-  makeProfileTool('cdt_read_live', 'read_live', 'Run one read operation that inspects a live external system.'),
-  makeProfileTool('cdt_write_live', 'write_live', 'Run one write operation against a live external system.'),
-  makeProfileTool('cdt_verify_live', 'verify_live', 'Run one verification operation against a live external system.'),
-];
+function buildCompactCatalog(sourceOperations: readonly McpOperationDefinition[]): readonly CompactMcpToolDefinition[] {
+  return [
+    makeProfileTool('cdt_read', 'read', 'Run one closed-world read-only Agent operation.', sourceOperations),
+    makeProfileTool('cdt_write', 'write', 'Run one closed-world Agent operation that writes configuration files.', sourceOperations),
+    makeProfileTool(
+      'cdt_write_idempotent',
+      'write_idempotent',
+      'Run one closed-world, repeat-safe Agent write operation.',
+      sourceOperations,
+    ),
+    makeProfileTool('cdt_read_live', 'read_live', 'Run one read operation that inspects a live external system.', sourceOperations),
+    makeProfileTool('cdt_write_live', 'write_live', 'Run one write operation against a live external system.', sourceOperations),
+    makeProfileTool('cdt_verify_live', 'verify_live', 'Run one verification operation against a live external system.', sourceOperations),
+    catalogTool,
+  ];
+}
 
 const catalogTool: CompactMcpToolDefinition = {
   name: 'cdt_catalog',
-  description: 'List Agent operations and profiles, or describe one operation schema.',
-  inputSchema: z.strictObject({ operation: z.string().optional() }),
+  description: 'List active canonical Agent operations and profiles (or include deprecated aliases with includeDeprecated=true), or describe one operation schema.',
+  inputSchema: z.strictObject({
+    operation: z.string().optional(),
+    includeDeprecated: z.boolean().optional(),
+  }),
   annotations: READ_CLOSED,
 };
 
-/** The seven tools visible in MCP tools/list by default. */
-export const MCP_TOOL_CATALOG: readonly CompactMcpToolDefinition[] = [
-  ...profileTools,
-  catalogTool,
-];
+/** The seven tools visible in MCP tools/list by default (backed by the 90 canonical operations). */
+export const MCP_TOOL_CATALOG: readonly CompactMcpToolDefinition[] = buildCompactCatalog(MCP_OPERATION_CATALOG);
+const LEGACY_COMPACT_TOOL_CATALOG: readonly CompactMcpToolDefinition[] = buildCompactCatalog(ALL_MCP_OPERATIONS);
 
 export type AgentCommandExecutor = (
   command: string,
@@ -197,21 +225,23 @@ function toInputJsonSchema(operation: McpOperationDefinition): Record<string, un
   return schema;
 }
 
-function catalogResult(operationName?: string): AgentResult<unknown> {
+function catalogResult(operationName?: string, includeDeprecated = false): AgentResult<unknown> {
   if (operationName === undefined) {
+    const source = includeDeprecated ? ALL_MCP_OPERATIONS : MCP_OPERATION_CATALOG;
     return {
       success: true,
       data: {
-        operations: MCP_OPERATION_CATALOG.map(({ name, description, profile }) => ({
+        operations: source.map(({ name, description, profile, deprecated }) => ({
           name,
           description,
           profile,
+          ...(deprecated ? { deprecated: true, replacement: deprecated.replacement, migrationHint: deprecated.migrationHint } : {}),
         })),
       },
     };
   }
 
-  const operation = operationByName.get(operationName);
+  const operation = allOperationByName.get(operationName);
   if (!operation) {
     return agentFailure('MCP_OPERATION_NOT_FOUND', `Unknown Agent operation: ${operationName}`);
   }
@@ -225,6 +255,13 @@ function catalogResult(operationName?: string): AgentResult<unknown> {
           description: operation.description,
           profile: operation.profile,
           inputSchema: toInputJsonSchema(operation),
+          ...(operation.deprecated
+            ? {
+                deprecated: true,
+                replacement: operation.deprecated.replacement,
+                migrationHint: operation.deprecated.migrationHint,
+              }
+            : {}),
         },
       },
     };
@@ -269,6 +306,7 @@ function registerCompactTool(
   server: McpServer,
   tool: CompactMcpToolDefinition,
   executeCommand: AgentCommandExecutor,
+  lookup: ReadonlyMap<string, McpOperationDefinition>,
 ): void {
   server.registerTool(
     tool.name,
@@ -288,11 +326,14 @@ function registerCompactTool(
       }
 
       if (tool.name === catalogTool.name) {
-        const result = catalogResult(outer.data.operation as string | undefined);
+        const result = catalogResult(
+          outer.data.operation as string | undefined,
+          Boolean(outer.data.includeDeprecated),
+        );
         return mapAgentResult(result);
       }
 
-      const operation = operationByName.get(outer.data.operation as string);
+      const operation = lookup.get(outer.data.operation as string);
       if (!operation) {
         return mapAgentResult(agentFailure('MCP_OPERATION_NOT_FOUND', 'Agent operation was not found.'));
       }
@@ -366,12 +407,15 @@ export function registerMcpTools(
   server: McpServer,
   executeCommand: AgentCommandExecutor = defaultExecutor,
 ): void {
-  for (const tool of MCP_TOOL_CATALOG) {
-    registerCompactTool(server, tool, executeCommand);
+  const legacyEnabled = process.env.CDT_MCP_LEGACY_TOOLS === '1';
+  const compactCatalog = legacyEnabled ? LEGACY_COMPACT_TOOL_CATALOG : MCP_TOOL_CATALOG;
+  const lookup = legacyEnabled ? allOperationByName : activeOperationByName;
+  for (const tool of compactCatalog) {
+    registerCompactTool(server, tool, executeCommand, lookup);
   }
 
-  if (process.env.CDT_MCP_LEGACY_TOOLS === '1') {
-    for (const tool of MCP_OPERATION_CATALOG) {
+  if (legacyEnabled) {
+    for (const tool of ALL_MCP_OPERATIONS) {
       registerOperationTool(server, tool, executeCommand);
     }
   }

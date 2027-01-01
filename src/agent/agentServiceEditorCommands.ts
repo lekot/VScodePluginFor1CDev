@@ -2,11 +2,16 @@ import * as vscode from 'vscode';
 import type { AgentResult, ConfigurationScopedParams } from './types';
 import type { ConfigurationIdentity } from '../services/configurationSession/types';
 import {
-  getObjectModelForAgent,
-  updateObjectModelForAgent,
-  type AgentObjectModelGetParams,
-  type AgentObjectModelUpdateParams,
-} from './agentServiceEditorOperations';
+  dispatchObjectModelAction,
+  dispatchObjectModelGet,
+  dispatchObjectModelLiveAction,
+  dispatchObjectModelUpdate,
+  type AgentCommandDispatch,
+  type UnifiedObjectModelActionParams,
+  type UnifiedObjectModelGetParams,
+  type UnifiedObjectModelLiveActionParams,
+  type UnifiedObjectModelUpdateParams,
+} from './agentObjectModelRouter';
 
 export type AgentServiceEditorRunner = <T>(
   params: ConfigurationScopedParams,
@@ -15,21 +20,31 @@ export type AgentServiceEditorRunner = <T>(
   operation: (configRoot: string) => Promise<AgentResult<T>>,
 ) => Promise<AgentResult<T>>;
 
-/** Registers the unified polymorphic Agent API commands for specialized 1C metadata object models. */
+/** Registers the 4 unified polymorphic Agent API commands for 1C metadata object models (#449). */
 export function registerAgentServiceEditorCommands(deps: {
   readonly runForConfiguration: AgentServiceEditorRunner;
+  readonly executeCommand?: AgentCommandDispatch;
 }): vscode.Disposable[] {
   const { runForConfiguration } = deps;
+  const exec: AgentCommandDispatch = deps.executeCommand
+    ?? ((command, args, cancellation) => Promise.resolve(vscode.commands.executeCommand(command, args, cancellation)));
   return [
     vscode.commands.registerCommand(
       '1c-metadata-tree.agent.objectModel.get',
-      (params: AgentObjectModelGetParams) =>
-        runForConfiguration(params, 'read', undefined, (root) => getObjectModelForAgent(root, params)),
+      (params: UnifiedObjectModelGetParams) => dispatchObjectModelGet(params, runForConfiguration, exec),
     ),
     vscode.commands.registerCommand(
       '1c-metadata-tree.agent.objectModel.update',
-      (params: AgentObjectModelUpdateParams) =>
-        runForConfiguration(params, 'write', 'agent.objectModel.update', (root) => updateObjectModelForAgent(root, params)),
+      (params: UnifiedObjectModelUpdateParams) => dispatchObjectModelUpdate(params, runForConfiguration, exec),
+    ),
+    vscode.commands.registerCommand(
+      '1c-metadata-tree.agent.objectModel.action',
+      (params: UnifiedObjectModelActionParams) => dispatchObjectModelAction(params, exec),
+    ),
+    vscode.commands.registerCommand(
+      '1c-metadata-tree.agent.objectModel.liveAction',
+      (params: UnifiedObjectModelLiveActionParams, cancellation?: vscode.CancellationToken) =>
+        dispatchObjectModelLiveAction(params, cancellation, exec),
     ),
   ];
 }

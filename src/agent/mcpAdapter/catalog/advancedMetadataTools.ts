@@ -20,7 +20,7 @@ const setTypeInput = z.strictObject({
   types: z.array(metadataType),
 });
 
-const sourceType = z.string().refine((value) => {
+export const sourceType = z.string().refine((value) => {
   try {
     ObjectTypeParser.parseSingleType(value);
     return true;
@@ -70,7 +70,7 @@ const commandVisibilityInput = z.strictObject({
   common: z.enum(['visible', 'hidden']).nullable(),
 });
 
-const commandOrderEntry = z.strictObject({
+export const commandOrderEntry = z.strictObject({
   commandName: z.string(),
   commandGroup: z.string(),
 });

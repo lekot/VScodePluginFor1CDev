@@ -26,9 +26,9 @@
 
 Legacy endpoint `/command` остаётся доступен для совместимости, но MCP-клиентам рекомендуется стандартное подключение через `mcp.url`.
 
-## Обзор 111 операций Agent API
+## Обзор 90 канонических операций MCP (115 команд Agent API)
 
-CDT 41 предоставляет **111** runtime-операций Agent API для программного управления метаданными, Хранилищем конфигурации, фоновыми задачами, сравнением и объединением конфигураций, сборкой файлов поставки (.cf / .cfu), ролями, CFE-проектами, поддержкой конфигурации, EPF/ERF, отладкой и замерами производительности, формами, справкой по синтаксису и стандартам разработки, СКД и XDTO-пакетами 1С.
+CDT 41 предоставляет **115** runtime-команд Agent API (включая **25 deprecated legacy-алиасов** для обратной совместимости) и **90 активных канонических операций MCP** после консолидации `#449`.
 
 Основной способ подключения — встроенный **Streamable HTTP MCP endpoint**; команды также доступны через `vscode.commands.executeCommand`, а legacy HTTP bridge сохранён только для совместимости. AI-агент (Claude Code, Copilot, MCP-клиент) может:
 
@@ -51,15 +51,33 @@ CDT 41 предоставляет **111** runtime-операций Agent API д�
 - **СКД** (4 команды) — `agent.skd.{compile, info, edit, validate}`: PowerShell-скрипты внутри расширения, JSON DSL → `Template.xml`, 26 операций редактирования.
 - **XDTO-пакеты** (7 команд) — `agent.xdto.{listPackages, getPackage, exportXsd, importXsd, createFromXsd, compare, merge}`: чтение `Package.bin`, экспорт/импорт XSD, создание пакетов из XSD, сравнение и объединение XDTO/XSD/XML/BIN.
 - **Сравнение и объединение конфигураций** (6 команд) — `agent.compare.{start, list, pair, preview, execute, close}` (`cdt_compare_*`): запуск сессий сравнения CF/CFE (с поддержкой `background: true` для `start`/`pair`), фильтрация и пагинация различий, ручное сопоставление пар `CF↔CF`, dry-run preview и применение через `executeApprovedPreview` с CAS, backup и явным `destructiveConfirmed: true` при деструктивных операциях; до 8 активных сессий с LRU-вытеснением.
-- **Специализированные модели объектов (`#31`)** (2 единые полиморфные команды вместо отдельных команд на каждый тип) — `agent.objectModel.{get, update}` (`cdt_object_model_get`, `cdt_object_model_update`): поддерживают `HTTPService`, `WebService`, `WSReference` (только чтение WSDL) и `IntegrationService` по полю `path` (`<Тип>.<Имя>`). Возвращают модель, превью маршрутов/endpoint, обработчики `Module.bsl` и диагностику ограничений платформы; `update` проверяет строгий `patch` по типу объекта, поддерживает `dryRun: true` и `ifRev` CAS-блокировку. Новые срезы `#31` (`ExternalDataSource`, `BusinessProcess`, `Task`, локализация) подключаются в ту же пару команд без роста каталога MCP.
+- **Единый полиморфный фасад объектов (`#31`, `#449`)** (4 команды вместо 25 узких операций) —
+  - `agent.objectModel.get` (`cdt_object_model_get`, профиль `read`): `HTTPService`, `WebService`, `WSReference` (readonly), `IntegrationService`, `ExternalDataSource`, `BusinessProcess`, `Task`, `Language`, `EventSubscription`, `Subsystem` (включая вложенные `Subsystem.A.Subsystem.B`), `ChartOfCharacteristicTypes` (предопределённые и регистры значений), `XDTOPackage` (`get` / `aspect: "xdtoList"` / `aspect: "xdtoCompare"`), статические формы (`aspect: "form"` / `"formValidate"` с `formPath`), локализация любого корневого объекта (`aspect: "localization"`).
+  - `agent.objectModel.update` (`cdt_object_model_update`, профиль `write`): lossless-обновление всех перечисленных `#31` типов, `Role` (DSL прав), `EventSubscription` (`types`), `Subsystem` (командный интерфейс: `commandVisibility`, `commandOrder`, `subsystemsOrder`), `ChartOfCharacteristicTypes` (`predefinedName` + `types`), статические формы (`aspect: "form"` + `operations`), локализация (`aspect: "localization"`, по умолчанию сохраняет неизвестные языки).
+  - `agent.objectModel.action` (`cdt_object_model_action`, профиль `write`): закрытые действия XDTO (`xdto.exportXsd`, `xdto.importXsd`, `xdto.createFromXsd`, `xdto.merge`).
+  - `agent.objectModel.liveAction` (`cdt_object_model_live_action`, профиль `write_live`): PowerShell-действия СКД (`skd.compile`, `skd.info`, `skd.edit`, `skd.validate`).
+
+### Миграция с 25 deprecated legacy-операций (`#449`)
+
+Старые узкие операции сохранены в runtime VS Code (и HTTP `/command`) без удаления, но скрыты из дефолтного enum и `cdt_catalog({})`:
+- `cdt_xdto_list_packages` / `cdt_xdto_get_package` / `cdt_xdto_compare` → `cdt_object_model_get`
+- `cdt_xdto_export_xsd` / `cdt_xdto_import_xsd` / `cdt_xdto_create_from_xsd` / `cdt_xdto_merge` → `cdt_object_model_action`
+- `cdt_skd_{compile,info,edit,validate}` → `cdt_object_model_live_action`
+- `cdt_form_{inspect,validate}` → `cdt_object_model_get` (`aspect: "form"|"formValidate"`); `cdt_form_edit` → `cdt_object_model_update` (`aspect: "form"`)
+- `cdt_roles_set_rights` → `cdt_object_model_update` (`path: "Role.<Name>"`, `patch: { objects }`)
+- `cdt_{get,set}_event_subscription_source` → `cdt_object_model_{get,update}` (`path: "EventSubscription.<Name>"`)
+- `cdt_get_subsystem_command_interface` / `cdt_set_subsystem_*` → `cdt_object_model_{get,update}` (`path: "Subsystem.<Name>"`)
+- `cdt_list_predefined_characteristics` / `cdt_get_predefined_characteristic_type` / `cdt_set_predefined_characteristic_type` / `cdt_get_characteristic_value_registers` → `cdt_object_model_{get,update}` (`path: "ChartOfCharacteristicTypes.<Name>"`)
+
+Для просмотра legacy-алиасов вызовите `cdt_catalog({ includeDeprecated: true })`; для включения их в `tools/list` и компактных диспетчерах запустите расширение с `CDT_MCP_LEGACY_TOOLS=1`.
 - **CFE-проекты** (9 команд) — `agent.cfe.{listProjects, getContext, validate, createProject, borrowObject, createInterceptor, createOwnForm, borrowForm, extendForm}`: создание расширения, структурные BSL-перехваты, собственные и заимствованные формы `Catalog`/`Document`. Заимствованную форму можно менять только через `extendForm`; зависимости должны быть уже заимствованы в CFE.
 - **Права ролей** — создайте роль через `agent.createObject` с `type: "Role"`, затем задайте права операцией `roles.setRights`. В DSL доступны пресеты `@view`, `@edit`, `@post` (только для `Document`), `@admin` и явный список прав, например `Catalog.Товары: @edit`. Права хранятся отдельно от метаданных роли в `Roles/<имя>/Ext/Rights.xml` (Designer) или `src/Roles/<имя>/Ext/Rights.xml` (EDT); для Designer метаданные роли находятся в `Roles/<имя>.xml`. Команда сохраняет настройки наследования и существующие явные права реквизитов, табличных частей и колонок.
 
 ## Компактный MCP-интерфейс и правила безопасности
 
-MCP-клиент находит endpoint через discovery-файл `.vscode/cdt-agent-bridge.json`: URL находится в `mcp.url`, Bearer token — в верхнеуровневом поле `token`. По умолчанию MCP публикует семь компактных tools: шесть диспетчеров (`cdt_read`, `cdt_write`, `cdt_write_idempotent`, `cdt_read_live`, `cdt_write_live`, `cdt_verify_live`) и `cdt_catalog`. Каждый диспетчер принимает `{ operation, arguments }`, где `operation` выбирает одну из **113 операций**, а `arguments` содержит её параметры.
+MCP-клиент находит endpoint через discovery-файл `.vscode/cdt-agent-bridge.json`: URL находится в `mcp.url`, Bearer token — в верхнеуровневом поле `token`. По умолчанию MCP публикует семь компактных tools: шесть диспетчеров (`cdt_read`, `cdt_write`, `cdt_write_idempotent`, `cdt_read_live`, `cdt_write_live`, `cdt_verify_live`) и `cdt_catalog`. Каждый диспетчер принимает `{ operation, arguments }`, где `operation` выбирает одну из **90 активных канонических операций** (все **115** вместе с 25 deprecated-алиасами доступны при `CDT_MCP_LEGACY_TOOLS=1`), а `arguments` содержит её параметры.
 
-- `cdt_catalog({})` перечисляет операции и профили; `cdt_catalog({ operation: "cdt_syntax_help" })` возвращает схему справки по синтаксису и стандартам.
+- `cdt_catalog({})` перечисляет 90 активных канонических операций и профили; `cdt_catalog({ includeDeprecated: true })` добавляет 25 deprecated-алиасов с `replacement` и `migrationHint`; `cdt_catalog({ operation: "cdt_syntax_help" })` возвращает схему конкретной операции.
 - Отдельные tools для каждой операции включаются только при запуске расширения с `CDT_MCP_LEGACY_TOOLS=1`; legacy `/command` остаётся доступен для совместимости.
 - Длительные deploy/pull, операции Хранилища, сборка EPF/ERF, команды СКД, поддержка конфигураций, `cdt_forms_launch`/`cdt_forms_start`/`cdt_forms_shot`/`cdt_forms_native` и ожидание/запуск debug по умолчанию возвращают MCP task receipt. Проверяйте состояние через `cdt_read({ operation: "cdt_task_status", arguments: { taskId } })`, а результат получайте через `cdt_read({ operation: "cdt_task_result", arguments: { taskId } })`; запрос отмены отправляйте через `cdt_write_live({ operation: "cdt_task_cancel", arguments: { taskId } })`. Для синхронного вызова задайте `background: false`. У прямых Agent-команд эти операции, кроме мутаций Хранилища, сохраняют синхронный режим без `background`; мутации Хранилища уже по умолчанию возвращают receipt.
 - Объекты адресуются через dot-path: `Catalog.Товары`, `Document.ПриходТовара.Attribute.Склад`. `cdt_list_children` помогает найти вложенные элементы, свойства которых затем читаются и изменяются по dot-path, например `HTTPService.Api.URLTemplate.Items.Method.Get` и `WebService.Api.Operation.Find.Parameter.Query`.

@@ -11,7 +11,7 @@ import {
   xdtoSelectorShape,
 } from './schemas';
 
-const xsdOutputPath = trimmedNonEmptyString.refine(
+export const xsdOutputPath = trimmedNonEmptyString.refine(
   (value) => value.trim().toLocaleLowerCase().endsWith('.xsd'),
   { message: 'must have the .xsd extension' },
 );
@@ -44,7 +44,7 @@ const createFromXsdInput = z.strictObject({
   source: z.string().optional(),
 }).refine(hasExactlyOneExternalSource, { message: 'exactly one of inputPath or source is required' });
 
-const joinStrategy = z.enum(['left', 'right', 'full']);
+export const joinStrategy = z.enum(['left', 'right', 'full']);
 
 const compareInput = z.strictObject({
   ...xdtoSelectorShape,
