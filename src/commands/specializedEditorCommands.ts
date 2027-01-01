@@ -130,10 +130,38 @@ export function registerSpecializedEditorCommands(state: EditorCommandsContext):
     },
   );
 
+  const editBusinessProcessCommand = vscode.commands.registerCommand(
+    '1c-metadata-tree.editBusinessProcess',
+    async (node?: TreeNode) => {
+      const selected = getSelectedNode(state, node);
+      if (!selected) {
+        vscode.window.showWarningMessage('Выберите бизнес-процесс в дереве метаданных.');
+        return;
+      }
+      let cursor: TreeNode | undefined = selected;
+      while (cursor && cursor.type !== MetadataType.BusinessProcess) {
+        cursor = cursor.parent;
+      }
+      if (!cursor?.filePath) {
+        vscode.window.showWarningMessage('Выберите бизнес-процесс в дереве метаданных.');
+        return;
+      }
+      try {
+        await state.businessProcessEditorProvider.show(cursor);
+      } catch (err) {
+        Logger.error('Failed to open BusinessProcess editor', err);
+        vscode.window.showErrorMessage(
+          `CDT 41: ошибка открытия карты маршрута бизнес-процесса: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
   return [
     editHttpServiceCommand,
     editWebServiceCommand,
     editIntegrationServiceCommand,
     editExternalDataSourceCommand,
+    editBusinessProcessCommand,
   ];
 }

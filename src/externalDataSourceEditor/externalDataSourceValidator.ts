@@ -1,3 +1,4 @@
+import { isValid1cIdentifier } from '../utils/xml/designerMetadataXmlHelpers';
 import {
   EDS_DATA_LOCK_MODES,
   EDS_ISOLATION_LEVELS,
@@ -8,37 +9,12 @@ import {
   type ExternalDataSourceTableModel,
 } from './externalDataSourceTypes';
 
+export { isValid1cIdentifier };
+
 const VALID_LOCK_MODES = new Set<string>(EDS_DATA_LOCK_MODES);
 const VALID_TABLE_TYPES = new Set<string>(EDS_TABLE_TYPES);
 const VALID_TABLE_DATA_TYPES = new Set<string>(EDS_TABLE_DATA_TYPES);
 const VALID_ISOLATION_LEVELS = new Set<string>(EDS_ISOLATION_LEVELS);
-
-/** Linear-time 1C metadata identifier check (ASCII + Cyrillic letters, digits, underscore). */
-export function isValid1cIdentifier(name: string): boolean {
-  if (name.length === 0) {
-    return false;
-  }
-  const first = name.charCodeAt(0);
-  if (!isIdentStartChar(first)) {
-    return false;
-  }
-  for (let i = 1; i < name.length; i += 1) {
-    const code = name.charCodeAt(i);
-    if (!isIdentStartChar(code) && !(code >= 0x30 && code <= 0x39)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function isIdentStartChar(code: number): boolean {
-  return code === 0x5f // _
-    || (code >= 0x41 && code <= 0x5a) // A-Z
-    || (code >= 0x61 && code <= 0x7a) // a-z
-    || (code >= 0x410 && code <= 0x44f) // А-я
-    || code === 0x401 // Ё
-    || code === 0x451; // ё
-}
 
 /** Validates an ExternalDataSource model against 1C platform constraints and Designer/EDT rules. */
 export function validateExternalDataSourceModel(

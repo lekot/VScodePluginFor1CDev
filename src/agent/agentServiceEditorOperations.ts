@@ -3,11 +3,27 @@ import * as path from 'path';
 import type { AgentResult, ConfigurationScopedParams } from './types';
 import { parseSourceAddress, resolveAgentPath } from './agentPathResolver';
 import {
+  businessProcessPatchSchema,
   externalDataSourcePatchSchema,
   httpServicePatchSchema,
   integrationServicePatchSchema,
   webServicePatchSchema,
 } from './mcpAdapter/catalog/serviceEditorTools';
+import {
+  getBusinessProcessForAgent,
+  updateBusinessProcessForAgent,
+  type AgentBusinessProcessGetResult,
+  type AgentBusinessProcessUpdateParams,
+  type AgentBusinessProcessUpdateResult,
+} from '../businessProcessEditor/businessProcessAgentOps';
+export {
+  getBusinessProcessForAgent,
+  updateBusinessProcessForAgent,
+  type AgentBusinessProcessGetParams,
+  type AgentBusinessProcessGetResult,
+  type AgentBusinessProcessUpdateParams,
+  type AgentBusinessProcessUpdateResult,
+} from '../businessProcessEditor/businessProcessAgentOps';
 import {
   getExternalDataSourceForAgent,
   updateExternalDataSourceForAgent,
@@ -607,11 +623,11 @@ function extractRootTag(agentPath: string): string | undefined {
   }
 }
 
-/** Unified polymorphic reader for specialized 1C metadata object models (HTTPService, WebService, WSReference, IntegrationService, ExternalDataSource). */
+/** Unified polymorphic reader for specialized 1C metadata object models (HTTPService, WebService, WSReference, IntegrationService, ExternalDataSource, BusinessProcess). */
 export async function getObjectModelForAgent(
   configRoot: string,
   params: AgentObjectModelGetParams,
-): Promise<AgentResult<AgentHttpServiceGetResult | AgentWebServiceGetResult | AgentIntegrationServiceGetResult | AgentExternalDataSourceGetResult>> {
+): Promise<AgentResult<AgentHttpServiceGetResult | AgentWebServiceGetResult | AgentIntegrationServiceGetResult | AgentExternalDataSourceGetResult | AgentBusinessProcessGetResult>> {
   const rootTag = extractRootTag(params.path);
   switch (rootTag) {
     case 'HTTPService':
@@ -623,6 +639,8 @@ export async function getObjectModelForAgent(
       return getIntegrationServiceForAgent(configRoot, params);
     case 'ExternalDataSource':
       return getExternalDataSourceForAgent(configRoot, params);
+    case 'BusinessProcess':
+      return getBusinessProcessForAgent(configRoot, params);
     default:
       return {
         success: false,
@@ -636,7 +654,7 @@ export async function getObjectModelForAgent(
 export async function updateObjectModelForAgent(
   configRoot: string,
   params: AgentObjectModelUpdateParams,
-): Promise<AgentResult<AgentHttpServiceUpdateResult | AgentWebServiceUpdateResult | AgentIntegrationServiceUpdateResult | AgentExternalDataSourceUpdateResult>> {
+): Promise<AgentResult<AgentHttpServiceUpdateResult | AgentWebServiceUpdateResult | AgentIntegrationServiceUpdateResult | AgentExternalDataSourceUpdateResult | AgentBusinessProcessUpdateResult>> {
   const rootTag = extractRootTag(params.path);
   const rawPatch = params.patch;
   switch (rootTag) {
@@ -678,6 +696,16 @@ export async function updateObjectModelForAgent(
       return updateExternalDataSourceForAgent(configRoot, {
         ...params,
         ...(parsed.data as Partial<AgentExternalDataSourceUpdateParams>),
+      });
+    }
+    case 'BusinessProcess': {
+      const parsed = businessProcessPatchSchema.safeParse(rawPatch);
+      if (!parsed.success) {
+        return { success: false, code: 'INVALID_ARGUMENTS', error: `Некорректный patch для BusinessProcess: ${parsed.error.message}` };
+      }
+      return updateBusinessProcessForAgent(configRoot, {
+        ...params,
+        ...(parsed.data as Partial<AgentBusinessProcessUpdateParams>),
       });
     }
     default:

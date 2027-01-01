@@ -257,3 +257,29 @@ export function ensureGeneratedType(
   appendWithIndent(internalInfo, genEl, genIndent);
   attachParents(internalInfo);
 }
+
+/** Linear-time 1C metadata identifier check (ASCII + Cyrillic letters, digits, underscore). */
+export function isValid1cIdentifier(name: string): boolean {
+  if (name.length === 0) {
+    return false;
+  }
+  if (!isIdentStartChar(name.charCodeAt(0))) {
+    return false;
+  }
+  for (let i = 1; i < name.length; i += 1) {
+    const code = name.charCodeAt(i);
+    if (!isIdentStartChar(code) && !(code >= 0x30 && code <= 0x39)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isIdentStartChar(code: number): boolean {
+  return code === 0x5f // _
+    || (code >= 0x41 && code <= 0x5a) // A-Z
+    || (code >= 0x61 && code <= 0x7a) // a-z
+    || (code >= 0x410 && code <= 0x44f) // А-я
+    || code === 0x401 // Ё
+    || code === 0x451; // ё
+}

@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Карта маршрута бизнес-процесса</title>
+<style>
+  :root {
+    --bg: var(--vscode-editor-background);
+    --fg: var(--vscode-editor-foreground);
+    --muted: var(--vscode-descriptionForeground, #8c8c8c);
+    --border: var(--vscode-panel-border, rgba(128,128,128,0.28));
+    --card: var(--vscode-sideBar-background, rgba(128,128,128,0.06));
+    --accent: var(--vscode-button-background, #0e639c);
+    --accent-fg: var(--vscode-button-foreground, #ffffff);
+    --sec-bg: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.18));
+    --sec-fg: var(--vscode-button-secondaryForeground, var(--fg));
+    --err: var(--vscode-errorForeground, #f14c4c);
+    --warn: var(--vscode-editorWarning-foreground, #cca700);
+    --ok: #2ea043;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; background: var(--bg); color: var(--fg); font: 12px var(--vscode-font-family, 'Segoe UI', sans-serif); }
+  .app { display: flex; flex-direction: column; height: 100%; }
+  .topbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--card); flex-wrap: wrap; }
+  .topbar h1 { margin: 0; font-size: 13px; font-weight: 600; }
+  .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--border); }
+  .badge.ro, .badge.warn { color: var(--warn); border-color: var(--warn); }
+  .badge.err { color: var(--err); border-color: var(--err); }
+  .badge.ok { color: var(--ok); border-color: var(--ok); }
+  .spacer { flex: 1; }
+  button { font: inherit; padding: 4px 10px; border-radius: 3px; border: 1px solid var(--border); background: var(--sec-bg); color: var(--sec-fg); cursor: pointer; }
+  button:hover:not(:disabled) { filter: brightness(1.08); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+  button.sm { padding: 2px 6px; font-size: 11px; }
+  input, select {
+    font: inherit; color: var(--vscode-input-foreground, var(--fg));
+    background: var(--vscode-input-background, var(--bg));
+    border: 1px solid var(--vscode-input-border, var(--border));
+    border-radius: 3px; padding: 4px 6px; width: 100%;
+  }
+  input[type="checkbox"] { width: auto; }
+  .tabs { display: flex; gap: 4px; padding: 6px 12px 0; border-bottom: 1px solid var(--border); background: var(--card); }
+  .tab-btn { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom: none; background: transparent; }
+  .tab-btn.active { background: var(--bg); font-weight: 600; }
+  .banner { padding: 6px 12px; font-size: 11px; border-bottom: 1px solid var(--border); max-height: 76px; overflow: auto; }
+  .banner.hidden { display: none; }
+  .banner-err { color: var(--err); }
+  .banner-warn { color: var(--warn); }
+  .pane { flex: 1; min-height: 0; overflow: auto; }
+  .pane.hidden { display: none; }
+  .map-layout { display: grid; grid-template-columns: minmax(0, 1.5fr) 360px; height: 100%; min-height: 0; }
+  .canvas-wrap { overflow: auto; background: var(--bg); border-right: 1px solid var(--border); padding: 12px; }
+  .inspector { overflow: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; background: var(--card); }
+  .card { border: 1px solid var(--border); border-radius: 5px; padding: 10px; background: var(--bg); }
+  .card h2 { margin: 0 0 8px 0; font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .field label { display: block; font-size: 10px; color: var(--muted); margin-bottom: 2px; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); }
+  .status-line { font-size: 11px; color: var(--muted); padding: 4px 12px; border-top: 1px solid var(--border); background: var(--card); }
+  .status-line.ok { color: var(--ok); }
+  .status-line.err { color: var(--err); }
+  .svg-node { cursor: pointer; }
+  .svg-node text { fill: var(--fg); font-size: 11px; pointer-events: none; }
+  .svg-edge { cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <h1 id="bpTitle">Бизнес-процесс</h1>
+    <span class="badge" id="fmtBadge">Designer XML</span>
+    <span class="badge ro" id="roBadge" hidden>Только чтение</span>
+    <span class="badge warn" id="unresBadge" hidden></span>
+    <span class="badge warn" id="dirtyBadge" hidden>Не сохранено</span>
+    <span class="spacer"></span>
+    <button id="btnRefresh">Обновить BSL</button>
+    <button id="btnCopy">Копировать карту</button>
+    <button id="btnModule">ObjectModule.bsl</button>
+    <button id="btnFlow">Flowchart.xml</button>
+    <button id="btnXml">XML</button>
+    <button id="btnSave" class="primary">Сохранить</button>
+  </div>
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="map">Карта маршрута</button>
+    <button class="tab-btn" data-tab="issues">Неразрешённые ветки</button>
+    <button class="tab-btn" data-tab="props">Свойства БП</button>
+  </div>
+  <div class="banner hidden" id="diagBanner"></div>
+  <div class="pane" id="paneMap">
+    <div class="map-layout">
+      <div class="canvas-wrap"><svg id="routeSvg" xmlns="http://www.w3.org/2000/svg"></svg></div>
+      <div class="inspector" id="inspector"></div>
+    </div>
+  </div>
+  <div class="pane hidden" id="paneIssues"><div style="padding:12px" id="issuesHost"></div></div>
+  <div class="pane hidden" id="paneProps"><div style="padding:12px" id="propsHost"></div></div>
+  <div class="status-line" id="statusLine"></div>
+</div>
+<script nonce="${nonce}">
+(function () {
+  const vscode = acquireVsCodeApi();
+  // __BUSINESS_PROCESS_DATA_PLACEHOLDER__
+  const initial = window.__BUSINESS_PROCESS_DATA__;
+  let model = initial.model;
+  let handlers = initial.handlers || {};
+  let diagnostics = initial.diagnostics || [];
+  let selectedType = model.routePoints.length > 0 ? 'point' : 'none';
+  let selectedIdx = 0;
+  let activeTab = 'map';
+  const isReadonly = model.mode === 'readonly';
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const POINT_KINDS = ['Start', 'Completion', 'Activity', 'Condition', 'Processing', 'Split', 'Join', 'Switch', 'NestedBusinessProcess'];
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+  function svgEl(tag, attrs) {
+    const n = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
+    return n;
+  }
+  function markDirty() { document.getElementById('dirtyBadge').hidden = false; }
+  function setStatus(text, kind) {
+    const s = document.getElementById('statusLine');
+    s.textContent = text;
+    s.className = 'status-line' + (kind ? ' ' + kind : '');
+  }
+  function makeInput(label, value, onChange, disabled) {
+    const w = el('div', 'field');
+    w.appendChild(el('label', '', label));
+    const i = document.createElement('input');
+    i.value = value || '';
+    i.disabled = Boolean(disabled || isReadonly);
+    i.addEventListener('input', () => { onChange(i.value); markDirty(); });
+    w.appendChild(i);
+    return w;
+  }
+  function makeSelect(label, options, value, onChange, disabled) {
+    const w = el('div', 'field');
+    w.appendChild(el('label', '', label));
+    const s = document.createElement('select');
+    for (const opt of options) {
+      const o = document.createElement('option');
+      o.value = opt; o.textContent = opt;
+      if (String(opt) === String(value)) o.selected = true;
+      s.appendChild(o);
+    }
+    s.disabled = Boolean(disabled || isReadonly);
+    s.addEventListener('change', () => { onChange(s.value); markDirty(); });
+    w.appendChild(s);
+    return w;
+  }
+  function portXY(pt, port) {
+    if (!pt) return { x: 0, y: 0 };
+    const cx = (pt.location.left + pt.location.right) / 2;
+    const cy = (pt.location.top + pt.location.bottom) / 2;
+    if (port === 1) return { x: pt.location.left, y: cy };
+    if (port === 2) return { x: cx, y: pt.location.top };
+    if (port === 3) return { x: pt.location.right, y: cy };
+    if (port === 4) return { x: cx, y: pt.location.bottom };
+    return { x: cx, y: cy };
+  }
+  function renderHeader() {
+    document.getElementById('bpTitle').textContent = 'Карта маршрута: ' + (model.name || '');
+    document.getElementById('fmtBadge').textContent = model.format === 'designer' ? 'Designer XML' : model.format;
+    document.getElementById('roBadge').hidden = !isReadonly;
+    document.getElementById('btnSave').disabled = isReadonly;
+    const uCount = (model.unresolvedBranches || []).length;
+    const uBadge = document.getElementById('unresBadge');
+    uBadge.hidden = uCount === 0;
+    uBadge.textContent = 'Неразрешённых веток: ' + uCount;
+  }
+  function renderBanner() {
+    const b = document.getElementById('diagBanner');
+    b.replaceChildren();
+    if (!diagnostics || diagnostics.length === 0) { b.classList.add('hidden'); return; }
+    b.classList.remove('hidden');
+    for (const d of diagnostics) {
+      b.appendChild(el('div', d.severity === 'error' ? 'banner-err' : 'banner-warn', '[' + d.code + '] ' + d.message));
+    }
+  }
+  function renderSvg() {
+    const svg = document.getElementById('routeSvg');
+    svg.replaceChildren();
+    let maxX = 640, maxY = 480;
+    const byName = new Map();
+    for (const pt of model.routePoints) {
+      byName.set((pt.name || '').toLowerCase(), pt);
+      if (pt.location.right + 80 > maxX) maxX = pt.location.right + 80;
+      if (pt.location.bottom + 80 > maxY) maxY = pt.location.bottom + 80;
+    }
+    svg.setAttribute('width', String(maxX));
+    svg.setAttribute('height', String(maxY));
+    svg.setAttribute('viewBox', '0 0 ' + maxX + ' ' + maxY);
+
+    const defs = svgEl('defs');
+    for (const [id, color] of [['arrDef', '#7a828e'], ['arrTrue', '#2ea043'], ['arrFalse', '#f14c4c'], ['arrWarn', '#cca700']]) {
+      const m = svgEl('marker', { id, markerWidth: 8, markerHeight: 8, refX: 7, refY: 3, orient: 'auto' });
+      m.appendChild(svgEl('path', { d: 'M0,0 L0,6 L7,3 z', fill: color }));
+      defs.appendChild(m);
+    }
+    svg.appendChild(defs);
+
+    model.links.forEach((link, idx) => {
+      const src = byName.get((link.fromItem || '').toLowerCase());
+      const dst = byName.get((link.toItem || '').toLowerCase());
+      if (!src || !dst) return;
+      const a = portXY(src, link.fromPortIndex);
+      const b = portXY(dst, link.toPortIndex);
+      const isSel = selectedType === 'link' && selectedIdx === idx;
+      const stroke = link.branchKind === 'true' ? '#2ea043'
+        : link.branchKind === 'false' ? '#f14c4c'
+        : link.branchKind === 'unresolved' ? '#cca700'
+        : '#7a828e';
+      const marker = link.branchKind === 'true' ? 'url(#arrTrue)'
+        : link.branchKind === 'false' ? 'url(#arrFalse)'
+        : link.branchKind === 'unresolved' ? 'url(#arrWarn)'
+        : 'url(#arrDef)';
+      const line = svgEl('line', {
+        class: 'svg-edge', x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+        stroke, 'stroke-width': isSel ? 3 : 1.75, 'marker-end': marker,
+        'stroke-dasharray': link.branchKind === 'unresolved' ? '5,4' : '',
+      });
+      line.addEventListener('click', () => { selectedType = 'link'; selectedIdx = idx; renderSvg(); renderInspector(); });
+      svg.appendChild(line);
+      if (link.branchKind === 'true' || link.branchKind === 'false' || link.branchKind === 'unresolved') {
+        const label = svgEl('text', { x: (a.x + b.x) / 2 + 4, y: (a.y + b.y) / 2 - 4, fill: stroke, 'font-size': 10 });
+        label.textContent = link.branchKind === 'true' ? 'Да' : link.branchKind === 'false' ? 'Нет' : '?';
+        svg.appendChild(label);
+      }
+    });
+
+    model.routePoints.forEach((pt, idx) => {
+      const g = svgEl('g', { class: 'svg-node' });
+      const x = pt.location.left, y = pt.location.top;
+      const w = Math.max(40, pt.location.right - pt.location.left);
+      const h = Math.max(24, pt.location.bottom - pt.location.top);
+      const isSel = selectedType === 'point' && selectedIdx === idx;
+      const stroke = isSel ? '#3794ff' : (pt.kind === 'Condition' ? '#cca700' : pt.kind === 'Start' ? '#2ea043' : pt.kind === 'Completion' ? '#f14c4c' : '#7a828e');
+      if (pt.kind === 'Start' || pt.kind === 'Completion') {
+        g.appendChild(svgEl('ellipse', { cx: x + w / 2, cy: y + h / 2, rx: w / 2, ry: h / 2, fill: 'var(--vscode-sideBar-background, #252526)', stroke, 'stroke-width': isSel ? 2.5 : 1.5 }));
+      } else if (pt.kind === 'Condition') {
+        const pts = (x + w / 2) + ',' + y + ' ' + (x + w) + ',' + (y + h / 2) + ' ' + (x + w / 2) + ',' + (y + h) + ' ' + x + ',' + (y + h / 2);
+        g.appendChild(svgEl('polygon', { points: pts, fill: 'var(--vscode-sideBar-background, #252526)', stroke, 'stroke-width': isSel ? 2.5 : 1.5 }));
+      } else {
+        g.appendChild(svgEl('rect', { x, y, width: w, height: h, rx: pt.kind === 'Activity' ? 6 : 2, fill: 'var(--vscode-sideBar-background, #252526)', stroke, 'stroke-width': isSel ? 2.5 : 1.5 }));
+      }
+      const txt = svgEl('text', { x: x + w / 2, y: y + h / 2 + 4, 'text-anchor': 'middle' });
+      txt.textContent = pt.name;
+      g.appendChild(txt);
+      g.addEventListener('click', () => { selectedType = 'point'; selectedIdx = idx; renderSvg(); renderInspector(); });
+      svg.appendChild(g);
+    });
+  }
+  function renderInspector() {
+    const host = document.getElementById('inspector');
+    host.replaceChildren();
+    const actCard = el('div', 'card');
+    const actRow = el('div', 'grid2');
+    const btnAddPt = el('button', 'sm primary', '+ Точка');
+    btnAddPt.disabled = isReadonly;
+    btnAddPt.addEventListener('click', () => {
+      const n = model.routePoints.length + 1;
+      model.routePoints.push({ id: 0, uuid: '', kind: 'Activity', name: 'Step' + n, title: [], location: { top: 60 + n * 50, left: 260, bottom: 120 + n * 50, right: 420 }, taskDescription: '', explanation: '', group: false, events: [] });
+      selectedType = 'point'; selectedIdx = model.routePoints.length - 1; markDirty(); renderAll();
+    });
+    const btnAddLk = el('button', 'sm', '+ Линия');
+    btnAddLk.disabled = isReadonly || model.routePoints.length < 2;
+    btnAddLk.addEventListener('click', () => {
+      const n = model.links.length + 1;
+      model.links.push({ id: 0, name: 'Link' + n, title: [], fromItem: model.routePoints[0].name, fromPortIndex: 4, toItem: model.routePoints[1].name, toPortIndex: 2, decorative: false, branchKind: 'default' });
+      selectedType = 'link'; selectedIdx = model.links.length - 1; markDirty(); renderAll();
+    });
+    actRow.appendChild(btnAddPt); actRow.appendChild(btnAddLk);
+    actCard.appendChild(actRow);
+    host.appendChild(actCard);
+
+    if (selectedType === 'point' && model.routePoints[selectedIdx]) {
+      const pt = model.routePoints[selectedIdx];
+      const card = el('div', 'card');
+      const h = el('h2', '', 'Точка: ' + pt.name); h.appendChild(el('span', 'spacer'));
+      const del = el('button', 'sm', 'Удалить'); del.disabled = isReadonly;
+      del.addEventListener('click', () => { model.routePoints.splice(selectedIdx, 1); selectedIdx = 0; markDirty(); renderAll(); });
+      h.appendChild(del); card.appendChild(h);
+      card.appendChild(makeInput('Имя', pt.name, (v) => { pt.name = v; renderSvg(); }));
+      card.appendChild(makeSelect('Тип', POINT_KINDS, pt.kind, (v) => { pt.kind = v; renderSvg(); renderInspector(); }));
+      if (pt.kind === 'Condition') {
+        const g = el('div', 'grid2');
+        g.appendChild(makeSelect('TruePortIndex', ['1', '2', '3', '4'], pt.truePortIndex ?? 3, (v) => { pt.truePortIndex = Number(v); renderSvg(); }));
+        g.appendChild(makeSelect('FalsePortIndex', ['1', '2', '3', '4'], pt.falsePortIndex ?? 1, (v) => { pt.falsePortIndex = Number(v); renderSvg(); }));
+        card.appendChild(g);
+      }
+      if (pt.kind === 'Activity') {
+        card.appendChild(makeInput('TaskDescription', pt.taskDescription, (v) => { pt.taskDescription = v; }));
+        card.appendChild(makeInput('Explanation', pt.explanation, (v) => { pt.explanation = v; }));
+      }
+      if (pt.events && pt.events.length > 0) {
+        const evTitle = el('h2', '', 'События (BSL)'); evTitle.style.marginTop = '8px';
+        card.appendChild(evTitle);
+        for (const ev of pt.events) {
+          const row = el('div', 'grid2');
+          row.style.marginBottom = '4px';
+          row.appendChild(makeInput(ev.name, ev.handler, (v) => { ev.handler = v; }));
+          const btnWrap = el('div', 'field');
+          btnWrap.appendChild(el('label', '', handlers[(ev.handler || '').toLowerCase()] ? 'OK' : 'BSL'));
+          const b = el('button', 'sm', handlers[(ev.handler || '').toLowerCase()] ? 'Открыть' : 'Создать');
+          b.disabled = !ev.handler;
+          b.addEventListener('click', () => vscode.postMessage({
+            type: handlers[(ev.handler || '').toLowerCase()] ? 'openHandler' : 'createHandler',
+            handler: ev.handler, eventName: ev.name,
+          }));
+          btnWrap.appendChild(b); row.appendChild(btnWrap);
+          card.appendChild(row);
+        }
+      }
+      host.appendChild(card);
+    } else if (selectedType === 'link' && model.links[selectedIdx]) {
+      const link = model.links[selectedIdx];
+      const names = model.routePoints.map((p) => p.name);
+      const card = el('div', 'card');
+      const h = el('h2', '', 'Линия: ' + link.name); h.appendChild(el('span', 'spacer'));
+      const del = el('button', 'sm', 'Удалить'); del.disabled = isReadonly;
+      del.addEventListener('click', () => { model.links.splice(selectedIdx, 1); selectedType = 'point'; selectedIdx = 0; markDirty(); renderAll(); });
+      h.appendChild(del); card.appendChild(h);
+      card.appendChild(makeInput('Имя', link.name, (v) => { link.name = v; }));
+      card.appendChild(makeSelect('Откуда (Item)', names, link.fromItem, (v) => { link.fromItem = v; renderSvg(); }));
+      card.appendChild(makeSelect('Порт выхода', ['1', '2', '3', '4'], link.fromPortIndex, (v) => { link.fromPortIndex = Number(v); renderSvg(); }));
+      card.appendChild(makeSelect('Куда (Item)', names, link.toItem, (v) => { link.toItem = v; renderSvg(); }));
+      card.appendChild(makeSelect('Порт входа', ['1', '2', '3', '4'], link.toPortIndex, (v) => { link.toPortIndex = Number(v); renderSvg(); }));
+      host.appendChild(card);
+    }
+
+    const lkCard = el('div', 'card');
+    lkCard.appendChild(el('h2', '', 'Все связи (' + model.links.length + ')'));
+    model.links.forEach((lk, i) => {
+      const row = el('div', '', lk.name + ': ' + lk.fromItem + ' → ' + lk.toItem + ' [' + lk.branchKind + ']');
+      row.style.cursor = 'pointer'; row.style.padding = '2px 0';
+      row.addEventListener('click', () => { selectedType = 'link'; selectedIdx = i; renderSvg(); renderInspector(); });
+      lkCard.appendChild(row);
+    });
+    host.appendChild(lkCard);
+  }
+  function renderIssues() {
+    const host = document.getElementById('issuesHost');
+    host.replaceChildren();
+    const list = model.unresolvedBranches || [];
+    const card = el('div', 'card');
+    card.appendChild(el('h2', '', 'Неразрешённые ветки и структурные замечания (' + list.length + ')'));
+    if (list.length === 0) {
+      card.appendChild(el('div', '', 'Все ветки маршрута корректно связаны и достижимы.'));
+    } else {
+      const t = document.createElement('table');
+      const th = document.createElement('tr');
+      for (const col of ['Тип', 'Точка / линия', 'Описание']) th.appendChild(el('th', '', col));
+      const thead = document.createElement('thead'); thead.appendChild(th); t.appendChild(thead);
+      const tbody = document.createElement('tbody');
+      for (const item of list) {
+        const tr = document.createElement('tr');
+        tr.appendChild(el('td', '', item.kind));
+        tr.appendChild(el('td', '', item.linkName ? (item.pointName + ' / ' + item.linkName) : item.pointName));
+        tr.appendChild(el('td', '', item.message));
+        tbody.appendChild(tr);
+      }
+      t.appendChild(tbody); card.appendChild(t);
+    }
+    host.appendChild(card);
+  }
+  function renderProps() {
+    const host = document.getElementById('propsHost');
+    host.replaceChildren();
+    const card = el('div', 'card');
+    card.appendChild(el('h2', '', 'Свойства бизнес-процесса'));
+    card.appendChild(makeInput('Имя', model.name, () => undefined, true));
+    card.appendChild(makeInput('Task (Задача)', model.taskRef, (v) => { model.taskRef = v; }));
+    card.appendChild(makeInput('Комментарий', model.comment, (v) => { model.comment = v; }));
+    const priv = el('div', 'field');
+    priv.appendChild(el('label', '', 'CreateTaskInPrivilegedMode'));
+    const chk = document.createElement('input');
+    chk.type = 'checkbox'; chk.checked = Boolean(model.createTaskInPrivilegedMode); chk.disabled = isReadonly;
+    chk.addEventListener('change', () => { model.createTaskInPrivilegedMode = chk.checked; markDirty(); });
+    priv.appendChild(chk); card.appendChild(priv);
+    card.appendChild(el('div', '', 'Сохранённых элементов (декорации и др.): ' + (model.preservedItemCount || 0)));
+    host.appendChild(card);
+  }
+  function renderAll() { renderHeader(); renderBanner(); renderSvg(); renderInspector(); renderIssues(); renderProps(); }
+  function switchTab(tab) {
+    activeTab = tab;
+    document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+    document.getElementById('paneMap').classList.toggle('hidden', tab !== 'map');
+    document.getElementById('paneIssues').classList.toggle('hidden', tab !== 'issues');
+    document.getElementById('paneProps').classList.toggle('hidden', tab !== 'props');
+  }
+  document.querySelectorAll('.tab-btn').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+  document.getElementById('btnRefresh').addEventListener('click', () => vscode.postMessage({ type: 'refreshHandlers' }));
+  document.getElementById('btnCopy').addEventListener('click', () => vscode.postMessage({ type: 'copyRouteMap', model }));
+  document.getElementById('btnModule').addEventListener('click', () => vscode.postMessage({ type: 'openModule' }));
+  document.getElementById('btnFlow').addEventListener('click', () => vscode.postMessage({ type: 'openFlowchartXml' }));
+  document.getElementById('btnXml').addEventListener('click', () => vscode.postMessage({ type: 'openXml' }));
+  document.getElementById('btnSave').addEventListener('click', () => {
+    setStatus('Сохранение...', '');
+    vscode.postMessage({ type: 'save', model, filePath: initial.filePath, generation: initial.generation });
+  });
+  window.addEventListener('message', (event) => {
+    const msg = event.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'handlersUpdated') {
+      handlers = msg.handlers || handlers;
+      diagnostics = msg.diagnostics || diagnostics;
+      renderAll();
+    } else if (msg.type === 'saveResult') {
+      diagnostics = msg.diagnostics || diagnostics;
+      if (msg.ok) {
+        model = msg.model || model;
+        handlers = msg.handlers || handlers;
+        document.getElementById('dirtyBadge').hidden = true;
+        setStatus('Сохранено (затронуто файлов: ' + (msg.affectedFiles || []).length + ').', 'ok');
+        renderAll();
+      } else {
+        setStatus(msg.error || 'Ошибка сохранения.', 'err');
+        renderBanner();
+      }
+    }
+  });
+  renderAll(); switchTab(activeTab);
+  setStatus(isReadonly ? (model.readonlyReason || 'Только чтение') : 'Готово к редактированию.');
+})();
+</script>
+</body>
+</html>

@@ -3,11 +3,13 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  getBusinessProcessForAgent,
   getExternalDataSourceForAgent,
   getHttpServiceForAgent,
   getIntegrationServiceForAgent,
   getObjectModelForAgent,
   getWebServiceForAgent,
+  updateBusinessProcessForAgent,
   updateExternalDataSourceForAgent,
   updateHttpServiceForAgent,
   updateIntegrationServiceForAgent,
@@ -375,5 +377,32 @@ suite('Agent service editor operations (HTTPService + WebService)', () => {
     fs.writeFileSync(mdoPath, '<?xml version="1.0" encoding="UTF-8"?><mdclass:ExternalDataSource xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="11111111-1111-4111-8111-111111111111"><name>RoEds</name></mdclass:ExternalDataSource>', 'utf8');
     assert.strictEqual((await getExternalDataSourceForAgent(root, { path: 'ExternalDataSource.RoEds' })).success, true);
     assert.strictEqual((await updateExternalDataSourceForAgent(root, { path: 'ExternalDataSource.RoEds', comment: 'x' })).code, 'READONLY_TARGET');
+
+    // BusinessProcess unified MCP dispatch
+    const bpPath = path.join(root, 'BusinessProcesses', 'Approval.xml');
+    fs.mkdirSync(path.dirname(bpPath), { recursive: true });
+    fs.writeFileSync(bpPath, `\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r\n<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20">\r\n\t<BusinessProcess uuid="11111111-1111-4111-8111-111111111111">\r\n\t\t<InternalInfo/>\r\n\t\t<Properties><Name>Approval</Name><Synonym/><Comment>OldBp</Comment><Task>Task.MyTask</Task><CreateTaskInPrivilegedMode>false</CreateTaskInPrivilegedMode></Properties>\r\n\t\t<ChildObjects/>\r\n\t</BusinessProcess>\r\n</MetaDataObject>`, 'utf8');
+    const bpGot = await getObjectModelForAgent(root, { path: 'BusinessProcess.Approval' });
+    assert.strictEqual(bpGot.success, true);
+    assert.strictEqual((await getBusinessProcessForAgent(root, { path: 'Catalog.Goods' })).code, 'INVALID_ARGUMENTS');
+    assert.strictEqual((await updateObjectModelForAgent(root, { path: 'BusinessProcess.Approval', patch: { unknownBp: 1 } })).code, 'INVALID_ARGUMENTS');
+    assert.strictEqual((await updateBusinessProcessForAgent(root, { path: 'BusinessProcess.Approval', ifRev: 'stale', comment: 'No' })).code, 'CONFLICT');
+    const bpSaved = await updateObjectModelForAgent(root, {
+      path: 'BusinessProcess.Approval',
+      ifRev: bpGot.data?.rev,
+      patch: {
+        comment: 'UpdatedBp',
+        routePoints: [
+          { id: 1, uuid: '', kind: 'Start', name: 'Start', title: [], location: { top: 20, left: 200, bottom: 60, right: 320 }, events: [] },
+          { id: 2, uuid: '', kind: 'Completion', name: 'End', title: [], location: { top: 140, left: 200, bottom: 180, right: 320 }, events: [] },
+        ],
+        links: [
+          { id: 3, name: 'L1', title: [], fromItem: 'Start', fromPortIndex: 4, toItem: 'End', toPortIndex: 2, decorative: false, branchKind: 'default' },
+        ],
+      },
+    });
+    assert.strictEqual(bpSaved.success, true);
+    assert.ok(fs.readFileSync(bpPath, 'utf8').includes('<Comment>UpdatedBp</Comment>'));
+    assert.ok(fs.existsSync(path.join(root, 'BusinessProcesses', 'Approval', 'Ext', 'Flowchart.xml')));
   });
 });
