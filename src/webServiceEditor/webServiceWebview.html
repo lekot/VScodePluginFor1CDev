@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Web-сервис 1С</title>
+<style>
+  :root {
+    --bg: var(--vscode-editor-background);
+    --fg: var(--vscode-editor-foreground);
+    --muted: var(--vscode-descriptionForeground, #8c8c8c);
+    --border: var(--vscode-panel-border, rgba(128,128,128,0.28));
+    --card: var(--vscode-sideBar-background, rgba(128,128,128,0.06));
+    --accent: var(--vscode-button-background, #0e639c);
+    --accent-fg: var(--vscode-button-foreground, #ffffff);
+    --sec-bg: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.18));
+    --sec-fg: var(--vscode-button-secondaryForeground, var(--fg));
+    --hover: var(--vscode-list-hoverBackground, rgba(128,128,128,0.14));
+    --active: var(--vscode-list-activeSelectionBackground, rgba(14,99,156,0.25));
+    --err: var(--vscode-errorForeground, #f14c4c);
+    --warn: var(--vscode-editorWarning-foreground, #cca700);
+    --ok: #2ea043;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; background: var(--bg); color: var(--fg); font: 12px var(--vscode-font-family, 'Segoe UI', sans-serif); }
+  .app { display: flex; flex-direction: column; height: 100%; }
+  .topbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--card); flex-wrap: wrap; }
+  .topbar h1 { margin: 0; font-size: 13px; font-weight: 600; }
+  .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--border); }
+  .badge.ro { color: var(--warn); border-color: var(--warn); }
+  .badge.dirty { color: var(--warn); }
+  .spacer { flex: 1; }
+  button { font: inherit; padding: 4px 10px; border-radius: 3px; border: 1px solid var(--border); background: var(--sec-bg); color: var(--sec-fg); cursor: pointer; }
+  button:hover:not(:disabled) { filter: brightness(1.08); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+  button.sm { padding: 2px 6px; font-size: 11px; }
+  input, select {
+    font: inherit; color: var(--vscode-input-foreground, var(--fg));
+    background: var(--vscode-input-background, var(--bg));
+    border: 1px solid var(--vscode-input-border, var(--border));
+    border-radius: 3px; padding: 4px 6px; width: 100%;
+  }
+  input[type="checkbox"] { width: auto; }
+  .service-bar { display: grid; grid-template-columns: minmax(160px, 1.5fr) minmax(130px, 1fr) 110px 90px minmax(120px, 1fr) minmax(120px, 1fr); gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .preview-bar { display: flex; align-items: center; gap: 12px; padding: 4px 12px; border-bottom: 1px solid var(--border); font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; color: var(--muted); flex-wrap: wrap; }
+  .field label { display: block; font-size: 10px; color: var(--muted); margin-bottom: 2px; }
+  .banner { padding: 6px 12px; font-size: 11px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 2px; max-height: 88px; overflow: auto; }
+  .banner.hidden { display: none; }
+  .banner-err { color: var(--err); }
+  .banner-warn { color: var(--warn); }
+  .main { display: grid; grid-template-columns: 280px minmax(0, 1fr); flex: 1; min-height: 0; }
+  .sidebar { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--card); }
+  .sidebar-head { display: flex; gap: 4px; padding: 8px; border-bottom: 1px solid var(--border); }
+  .op-list { flex: 1; overflow: auto; padding: 4px; }
+  .op-item { padding: 6px 8px; border-radius: 4px; cursor: pointer; display: flex; flex-direction: column; gap: 3px; margin-bottom: 2px; }
+  .op-item:hover { background: var(--hover); }
+  .op-item.active { background: var(--active); }
+  .op-item-top { display: flex; align-items: center; gap: 4px; }
+  .op-item-name { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .op-item-meta { font-family: var(--vscode-editor-font-family, monospace); font-size: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .editor { overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .wsref-view { overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; flex: 1; }
+  .card { border: 1px solid var(--border); border-radius: 5px; padding: 10px 12px; background: var(--card); }
+  .card h2 { margin: 0 0 8px 0; font-size: 12px; display: flex; align-items: center; gap: 8px; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .check-row { display: flex; gap: 16px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+  .check-row label { display: inline-flex; gap: 5px; align-items: center; font-size: 11px; margin: 0; color: var(--fg); }
+  .pkg-row { display: grid; grid-template-columns: 120px minmax(0, 1fr) auto; gap: 6px; margin-bottom: 6px; align-items: center; }
+  .param-row { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(120px, 1fr) 72px minmax(110px, 1fr) 72px auto auto auto auto; gap: 6px; align-items: center; padding: 6px 0; border-top: 1px solid var(--border); }
+  .param-row:first-of-type { border-top: none; }
+  .h-status { font-size: 10px; padding: 2px 6px; border-radius: 3px; white-space: nowrap; }
+  .h-ok { color: var(--ok); border: 1px solid #2ea04355; }
+  .h-miss { color: var(--warn); border: 1px solid #cca70055; }
+  .empty { padding: 24px; text-align: center; color: var(--muted); }
+  .status-line { font-size: 11px; color: var(--muted); padding: 4px 12px; border-top: 1px solid var(--border); background: var(--card); }
+  .status-line.ok { color: var(--ok); }
+  .status-line.err { color: var(--err); }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th, td { border-top: 1px solid var(--border); padding: 5px 8px; text-align: left; }
+  th { color: var(--muted); font-weight: 600; border-top: none; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <h1 id="svcTitle">Web-сервис</h1>
+    <span class="badge ro" id="roBadge" hidden>Только чтение</span>
+    <span class="badge dirty" id="dirtyBadge" hidden>Не сохранено</span>
+    <span class="spacer"></span>
+    <button id="btnRefresh">Обновить BSL</button>
+    <button id="btnCopy">Копировать контракт</button>
+    <button id="btnModule">Открыть Module.bsl</button>
+    <button id="btnWsdl" hidden>Открыть WSDL</button>
+    <button id="btnXml">Открыть XML</button>
+    <button id="btnSave" class="primary">Сохранить</button>
+  </div>
+
+  <div id="wsContainer" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+    <div class="service-bar">
+      <div class="field"><label for="inpNs">Namespace</label><input id="inpNs" /></div>
+      <div class="field"><label for="inpDesc">DescriptorFileName</label><input id="inpDesc" /></div>
+      <div class="field"><label for="selReuse">ReuseSessions</label>
+        <select id="selReuse">
+          <option value="DontUse">DontUse</option>
+          <option value="Use">Use</option>
+          <option value="AutoUse">AutoUse</option>
+        </select>
+      </div>
+      <div class="field"><label for="inpAge">SessionMaxAge</label><input id="inpAge" type="number" min="0" step="1" /></div>
+      <div class="field"><label for="inpSvcSyn">Синоним (ru)</label><input id="inpSvcSyn" /></div>
+      <div class="field"><label for="inpSvcComment">Комментарий</label><input id="inpSvcComment" /></div>
+    </div>
+    <div class="preview-bar" id="previewBar"></div>
+    <div class="banner hidden" id="diagBanner"></div>
+    <div class="main">
+      <div class="sidebar">
+        <div class="sidebar-head">
+          <input id="inpSearch" placeholder="Поиск операции..." />
+          <button id="btnAddOp" class="sm primary" title="Добавить операцию">+</button>
+        </div>
+        <div class="op-list" id="opList"></div>
+      </div>
+      <div class="editor" id="editorPane"></div>
+    </div>
+  </div>
+
+  <div id="wsRefContainer" class="wsref-view" hidden></div>
+  <div class="status-line" id="statusLine"></div>
+</div>
+
+<script nonce="${nonce}">
+(function () {
+  const vscode = acquireVsCodeApi();
+  // __WEB_SERVICE_DATA_PLACEHOLDER__
+  const initial = window.__WEB_SERVICE_DATA__;
+  let doc = initial.document;
+  let handlers = initial.handlers || {};
+  let diagnostics = initial.diagnostics || [];
+  let selectedOpIdx = initial.initialOperationIdx >= 0 ? initial.initialOperationIdx : 0;
+  let dirty = false;
+  let search = '';
+  const isReadonly = doc.mode === 'readonly';
+
+  function esc(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+  function getRuSynonym(list) {
+    const found = (list || []).find((x) => x.lang === 'ru');
+    return found ? found.content : '';
+  }
+  function setRuSynonym(list, content) {
+    const next = Array.isArray(list) ? list.map((x) => ({ ...x })) : [];
+    const idx = next.findIndex((x) => x.lang === 'ru');
+    if (idx >= 0) {
+      next[idx].content = content;
+    } else if (content) {
+      next.push({ lang: 'ru', content });
+    }
+    return next;
+  }
+  function markDirty() {
+    dirty = true;
+    document.getElementById('dirtyBadge').hidden = false;
+  }
+  function setStatus(text, kind) {
+    const el = document.getElementById('statusLine');
+    el.textContent = text || '';
+    el.className = 'status-line' + (kind ? ' ' + kind : '');
+  }
+  function trimSlashes(v) {
+    let s = 0;
+    let e = v.length;
+    while (s < e && v[s] === '/') s += 1;
+    while (e > s && v[e - 1] === '/') e -= 1;
+    return v.slice(s, e);
+  }
+  function renderPreview() {
+    const file = trimSlashes(String(doc.descriptorFileName || '').trim());
+    const ep = file ? '/ws/' + file : '/ws';
+    const bar = document.getElementById('previewBar');
+    bar.innerHTML = '<span>Endpoint: <b>' + esc(ep) + '</b></span>'
+      + '<span>WSDL: <b>' + esc(ep + '?wsdl') + '</b></span>'
+      + '<span>Порты: ' + esc((doc.name || 'WebService') + 'Soap, ' + (doc.name || 'WebService') + 'Soap12') + '</span>';
+  }
+  function renderDiagnostics() {
+    const el = document.getElementById('diagBanner');
+    if (!diagnostics || diagnostics.length === 0) {
+      el.className = 'banner hidden';
+      el.innerHTML = '';
+      return;
+    }
+    el.className = 'banner';
+    el.innerHTML = diagnostics.map((d) =>
+      '<div class="' + (d.severity === 'error' ? 'banner-err' : 'banner-warn') + '">'
+      + (d.severity === 'error' ? '✕ ' : '⚠ ') + esc(d.message) + '</div>'
+    ).join('');
+  }
+  function renderHeader() {
+    document.getElementById('svcTitle').textContent =
+      (doc.kind === 'wsReference' ? 'WS-ссылка: ' : 'Web-сервис: ') + (doc.name || '');
+    const roBadge = document.getElementById('roBadge');
+    roBadge.hidden = !isReadonly;
+    if (isReadonly && doc.readonlyReason) {
+      roBadge.title = doc.readonlyReason;
+    }
+    document.getElementById('btnSave').disabled = isReadonly;
+    document.getElementById('btnRefresh').hidden = doc.kind === 'wsReference';
+    document.getElementById('btnModule').hidden = doc.kind === 'wsReference';
+    document.getElementById('btnWsdl').hidden = !(doc.kind === 'wsReference' && doc.wsdlPath);
+    if (doc.kind === 'webService') {
+      document.getElementById('inpNs').value = doc.namespace || '';
+      document.getElementById('inpDesc').value = doc.descriptorFileName || '';
+      document.getElementById('selReuse').value = doc.reuseSessions || 'DontUse';
+      document.getElementById('inpAge').value = String(doc.sessionMaxAge ?? 20);
+      document.getElementById('inpSvcSyn').value = getRuSynonym(doc.synonyms);
+      document.getElementById('inpSvcComment').value = doc.comment || '';
+      ['inpNs', 'inpDesc', 'selReuse', 'inpAge', 'inpSvcSyn', 'inpSvcComment', 'btnAddOp'].forEach((id) => {
+        document.getElementById(id).disabled = isReadonly;
+      });
+    }
+  }
+  function renderWsRef() {
+    document.getElementById('wsContainer').hidden = true;
+    const container = document.getElementById('wsRefContainer');
+    container.hidden = false;
+    const portsRows = (doc.ports || []).map((p) =>
+      '<tr><td>' + esc(p.serviceName) + '</td><td>' + esc(p.portName) + '</td><td>SOAP ' + esc(p.soapVersion)
+      + '</td><td><code>' + esc(p.binding) + '</code></td><td><code>' + esc(p.address) + '</code></td></tr>'
+    ).join('');
+    const opRows = (doc.operations || []).map((o) =>
+      '<tr><td>' + esc(o.portType) + '</td><td><b>' + esc(o.name) + '</b></td><td><code>' + esc(o.inputMessage || '—')
+      + '</code></td><td><code>' + esc(o.outputMessage || '—') + '</code></td><td>' + esc((o.faults || []).join(', ') || '—') + '</td></tr>'
+    ).join('');
+    container.innerHTML =
+      '<div class="card"><h2>Контракт WS-ссылки</h2>'
+      + '<div class="grid2"><div class="field"><label>LocationURL</label><input readonly value="' + esc(doc.locationURL) + '" /></div>'
+      + '<div class="field"><label>targetNamespace</label><input readonly value="' + esc(doc.targetNamespace) + '" /></div></div></div>'
+      + '<div class="card"><h2>Порты (' + (doc.ports || []).length + ')</h2>'
+      + ((doc.ports || []).length
+        ? '<table><thead><tr><th>Сервис</th><th>Порт</th><th>Версия</th><th>Binding</th><th>Адрес</th></tr></thead><tbody>' + portsRows + '</tbody></table>'
+        : '<div class="empty">WSDL-описание не найдено или не содержит портов.</div>')
+      + '</div>'
+      + '<div class="card"><h2>Операции PortType (' + (doc.operations || []).length + ')</h2>'
+      + ((doc.operations || []).length
+        ? '<table><thead><tr><th>PortType</th><th>Операция</th><th>Input</th><th>Output</th><th>Faults</th></tr></thead><tbody>' + opRows + '</tbody></table>'
+        : '<div class="empty">Операции в WSDL не найдены.</div>')
+      + '</div>';
+  }
+  function renderOpList() {
+    const listEl = document.getElementById('opList');
+    const q = search.trim().toLowerCase();
+    const ops = doc.operations || [];
+    if (ops.length === 0) {
+      listEl.innerHTML = '<div class="empty">Нет операций. Нажмите «+».</div>';
+      return;
+    }
+    listEl.innerHTML = ops.map((op, idx) => {
+      if (q && !(op.name || '').toLowerCase().includes(q) && !(op.procedureName || '').toLowerCase().includes(q)) {
+        return '';
+      }
+      const active = idx === selectedOpIdx ? ' active' : '';
+      const ret = (op.returnType && op.returnType.typeName) ? op.returnType.typeName : 'void';
+      return '<div class="op-item' + active + '" data-idx="' + idx + '">'
+        + '<div class="op-item-top"><span class="op-item-name">' + esc(op.name || '(без имени)') + '</span>'
+        + '<span class="badge">' + (op.parameters ? op.parameters.length : 0) + 'p</span>'
+        + (isReadonly ? '' : '<button class="sm" data-move-op="up" data-idx="' + idx + '"' + (idx === 0 ? ' disabled' : '') + '>↑</button>')
+        + (isReadonly ? '' : '<button class="sm" data-move-op="down" data-idx="' + idx + '"' + (idx === ops.length - 1 ? ' disabled' : '') + '>↓</button>')
+        + '</div>'
+        + '<div class="op-item-meta">' + esc(ret) + ' → ' + esc(op.procedureName || '—') + '</div>'
+        + '</div>';
+    }).join('');
+    listEl.querySelectorAll('.op-item').forEach((el) => {
+      el.addEventListener('click', (ev) => {
+        if (ev.target && ev.target.closest('button')) return;
+        selectedOpIdx = Number(el.getAttribute('data-idx'));
+        renderAll();
+      });
+    });
+    listEl.querySelectorAll('button[data-move-op]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const idx = Number(btn.getAttribute('data-idx'));
+        const dir = btn.getAttribute('data-move-op') === 'up' ? -1 : 1;
+        const target = idx + dir;
+        if (target < 0 || target >= doc.operations.length) return;
+        const arr = doc.operations;
+        const tmp = arr[idx]; arr[idx] = arr[target]; arr[target] = tmp;
+        selectedOpIdx = target;
+        markDirty(); renderAll();
+      });
+    });
+  }
+  function renderEditor() {
+    const pane = document.getElementById('editorPane');
+    const pkgHtml = '<div class="card"><h2>XDTO-пакеты (' + (doc.xdtoPackages || []).length + ')'
+      + '<span class="spacer"></span>'
+      + (isReadonly ? '' : '<button class="sm" id="btnAddPkg">+ Пакет</button>') + '</h2>'
+      + (doc.xdtoPackages || []).map((pkg, i) =>
+        '<div class="pkg-row">'
+        + '<select data-pkg-kind="' + i + '"' + (isReadonly ? ' disabled' : '') + '>'
+        + '<option value="mdObjectRef"' + (pkg.kind === 'mdObjectRef' ? ' selected' : '') + '>MDObjectRef</option>'
+        + '<option value="uri"' + (pkg.kind === 'uri' ? ' selected' : '') + '>URI</option></select>'
+        + '<input data-pkg-val="' + i + '" value="' + esc(pkg.value) + '" placeholder="XDTOPackage.Name или URI"' + (isReadonly ? ' readonly' : '') + ' />'
+        + (isReadonly ? '' : '<button class="sm" data-del-pkg="' + i + '">✕</button>')
+        + '</div>'
+      ).join('') + '</div>';
+
+    const ops = doc.operations || [];
+    const op = ops[selectedOpIdx];
+    if (!op) {
+      pane.innerHTML = pkgHtml + '<div class="card"><div class="empty">Выберите или создайте операцию слева.</div></div>';
+      bindPkgEvents(pane);
+      return;
+    }
+    const hKey = String(op.procedureName || '').trim().toLowerCase();
+    const hInfo = hKey ? handlers[hKey] : undefined;
+    const hBadge = op.procedureName
+      ? (hInfo ? '<span class="h-status h-ok">BSL: стр. ' + hInfo.lineNo + '</span>' : '<span class="h-status h-miss">Не найден</span>')
+      : '';
+    const params = op.parameters || [];
+    const paramRows = params.map((p, i) => {
+      const vt = p.valueType || { typeName: '' };
+      return '<div class="param-row">'
+        + '<input data-p-name="' + i + '" value="' + esc(p.name) + '" placeholder="Имя"' + (isReadonly ? ' readonly' : '') + ' />'
+        + '<input data-p-type="' + i + '" value="' + esc(vt.typeName) + '" placeholder="xs:string"' + (isReadonly ? ' readonly' : '') + ' />'
+        + '<input data-p-pfx="' + i + '" value="' + esc(vt.xmlnsPrefix || '') + '" placeholder="xmlns"' + (isReadonly ? ' readonly' : '') + ' />'
+        + '<input data-p-uri="' + i + '" value="' + esc(vt.xmlnsUri || '') + '" placeholder="xmlns URI"' + (isReadonly ? ' readonly' : '') + ' />'
+        + '<select data-p-dir="' + i + '"' + (isReadonly ? ' disabled' : '') + '>'
+        + ['In', 'Out', 'InOut'].map((d) => '<option value="' + d + '"' + (p.transferDirection === d ? ' selected' : '') + '>' + d + '</option>').join('')
+        + '</select>'
+        + '<label title="Nillable"><input type="checkbox" data-p-nil="' + i + '"' + (p.nillable ? ' checked' : '') + (isReadonly ? ' disabled' : '') + ' />nil</label>'
+        + (isReadonly ? '' : '<button class="sm" data-move-p="up" data-pi="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button>')
+        + (isReadonly ? '' : '<button class="sm" data-move-p="down" data-pi="' + i + '"' + (i === params.length - 1 ? ' disabled' : '') + '>↓</button>')
+        + (isReadonly ? '' : '<button class="sm" data-del-p="' + i + '">✕</button>')
+        + '</div>';
+    }).join('');
+
+    const rt = op.returnType || { typeName: '' };
+    pane.innerHTML = pkgHtml
+      + '<div class="card"><h2>Операция: ' + esc(op.name || '(новая)') + '<span class="spacer"></span>'
+      + (isReadonly ? '' : '<button class="sm" id="btnDelOp">Удалить</button>') + '</h2>'
+      + '<div class="grid3">'
+      + '<div class="field"><label>Name</label><input id="inpOpName" value="' + esc(op.name) + '"' + (isReadonly ? ' readonly' : '') + ' /></div>'
+      + '<div class="field"><label>Синоним (ru)</label><input id="inpOpSyn" value="' + esc(getRuSynonym(op.synonyms)) + '"' + (isReadonly ? ' readonly' : '') + ' /></div>'
+      + '<div class="field"><label>DataLockControlMode</label><select id="selOpLock"' + (isReadonly ? ' disabled' : '') + '>'
+      + '<option value="Managed"' + (op.dataLockControlMode === 'Managed' ? ' selected' : '') + '>Managed</option>'
+      + '<option value="Automatic"' + (op.dataLockControlMode === 'Automatic' ? ' selected' : '') + '>Automatic</option></select></div>'
+      + '</div>'
+      + '<div class="grid3" style="margin-top:8px;">'
+      + '<div class="field"><label>XDTOReturningValueType</label><input id="inpOpRet" value="' + esc(rt.typeName) + '" placeholder="xs:string (пусто = void)"' + (isReadonly ? ' readonly' : '') + ' /></div>'
+      + '<div class="field"><label>Return xmlns prefix</label><input id="inpOpRetPfx" value="' + esc(rt.xmlnsPrefix || '') + '" placeholder="d6p1"' + (isReadonly ? ' readonly' : '') + ' /></div>'
+      + '<div class="field"><label>Return xmlns URI</label><input id="inpOpRetUri" value="' + esc(rt.xmlnsUri || '') + '" placeholder="http://..."' + (isReadonly ? ' readonly' : '') + ' /></div>'
+      + '</div>'
+      + '<div class="grid2" style="margin-top:8px;">'
+      + '<div class="field"><label>ProcedureName ' + hBadge + '</label><div style="display:flex;gap:6px;">'
+      + '<input id="inpOpProc" value="' + esc(op.procedureName) + '"' + (isReadonly ? ' readonly' : '') + ' />'
+      + '<button class="sm" id="btnGotoH">Открыть</button>'
+      + '<button class="sm" id="btnCreateH">Создать</button></div></div>'
+      + '<div class="field"><label>Комментарий</label><input id="inpOpComment" value="' + esc(op.comment) + '"' + (isReadonly ? ' readonly' : '') + ' /></div>'
+      + '</div>'
+      + '<div class="check-row">'
+      + '<label><input type="checkbox" id="chkOpNil"' + (op.nillable ? ' checked' : '') + (isReadonly ? ' disabled' : '') + ' /> Nillable</label>'
+      + '<label><input type="checkbox" id="chkOpTx"' + (op.transactioned ? ' checked' : '') + (isReadonly ? ' disabled' : '') + ' /> Transactioned</label>'
+      + '</div></div>'
+      + '<div class="card"><h2>Параметры (' + params.length + ')<span class="spacer"></span>'
+      + (isReadonly ? '' : '<button class="sm primary" id="btnAddParam">+ Параметр</button>') + '</h2>'
+      + (params.length ? paramRows : '<div class="empty">Нет параметров.</div>') + '</div>';
+
+    bindPkgEvents(pane);
+    bindOpEvents(pane, op);
+  }
+  function bindPkgEvents(pane) {
+    const addBtn = pane.querySelector('#btnAddPkg');
+    if (addBtn) {
+      addBtn.addEventListener('click', () => {
+        doc.xdtoPackages.push({ kind: 'mdObjectRef', value: '' });
+        markDirty(); renderAll();
+      });
+    }
+    pane.querySelectorAll('[data-pkg-kind]').forEach((el) => {
+      el.addEventListener('change', () => { doc.xdtoPackages[Number(el.getAttribute('data-pkg-kind'))].kind = el.value; markDirty(); });
+    });
+    pane.querySelectorAll('[data-pkg-val]').forEach((el) => {
+      el.addEventListener('input', () => { doc.xdtoPackages[Number(el.getAttribute('data-pkg-val'))].value = el.value; markDirty(); });
+    });
+    pane.querySelectorAll('[data-del-pkg]').forEach((el) => {
+      el.addEventListener('click', () => { doc.xdtoPackages.splice(Number(el.getAttribute('data-del-pkg')), 1); markDirty(); renderAll(); });
+    });
+  }
+  function bindOpEvents(pane, op) {
+    const bindInput = (id, fn) => {
+      const el = pane.querySelector('#' + id);
+      if (el) el.addEventListener('input', () => { fn(el.value); markDirty(); });
+    };
+    bindInput('inpOpName', (v) => { op.name = v; renderOpList(); });
+    bindInput('inpOpSyn', (v) => { op.synonyms = setRuSynonym(op.synonyms, v); });
+    bindInput('inpOpComment', (v) => { op.comment = v; });
+    bindInput('inpOpProc', (v) => { op.procedureName = v; renderOpList(); });
+    bindInput('inpOpRet', (v) => { op.returnType = { ...(op.returnType || {}), typeName: v }; renderOpList(); });
+    bindInput('inpOpRetPfx', (v) => { op.returnType = { ...(op.returnType || {}), xmlnsPrefix: v || undefined }; });
+    bindInput('inpOpRetUri', (v) => { op.returnType = { ...(op.returnType || {}), xmlnsUri: v || undefined }; });
+    const lockEl = pane.querySelector('#selOpLock');
+    if (lockEl) lockEl.addEventListener('change', () => { op.dataLockControlMode = lockEl.value; markDirty(); });
+    const nilEl = pane.querySelector('#chkOpNil');
+    if (nilEl) nilEl.addEventListener('change', () => { op.nillable = nilEl.checked; markDirty(); });
+    const txEl = pane.querySelector('#chkOpTx');
+    if (txEl) txEl.addEventListener('change', () => { op.transactioned = txEl.checked; markDirty(); });
+    const delOp = pane.querySelector('#btnDelOp');
+    if (delOp) delOp.addEventListener('click', () => {
+      doc.operations.splice(selectedOpIdx, 1);
+      selectedOpIdx = Math.max(0, selectedOpIdx - 1);
+      markDirty(); renderAll();
+    });
+    const gotoH = pane.querySelector('#btnGotoH');
+    if (gotoH) gotoH.addEventListener('click', () => {
+      vscode.postMessage({ type: 'openHandler', procedureName: op.procedureName, parameterNames: (op.parameters || []).map((p) => p.name), hasReturnValue: Boolean(op.returnType && op.returnType.typeName.trim()) });
+    });
+    const createH = pane.querySelector('#btnCreateH');
+    if (createH) createH.addEventListener('click', () => {
+      vscode.postMessage({ type: 'createHandler', procedureName: op.procedureName, parameterNames: (op.parameters || []).map((p) => p.name), hasReturnValue: Boolean(op.returnType && op.returnType.typeName.trim()) });
+    });
+    const addParam = pane.querySelector('#btnAddParam');
+    if (addParam) addParam.addEventListener('click', () => {
+      op.parameters.push({ id: '', name: 'Param' + (op.parameters.length + 1), synonyms: [], comment: '', valueType: { typeName: 'xs:string' }, nillable: false, transferDirection: 'In' });
+      markDirty(); renderAll();
+    });
+    pane.querySelectorAll('[data-p-name]').forEach((el) => { el.addEventListener('input', () => { op.parameters[Number(el.getAttribute('data-p-name'))].name = el.value; markDirty(); }); });
+    pane.querySelectorAll('[data-p-type]').forEach((el) => { el.addEventListener('input', () => { const p = op.parameters[Number(el.getAttribute('data-p-type'))]; p.valueType = { ...(p.valueType || {}), typeName: el.value }; markDirty(); }); });
+    pane.querySelectorAll('[data-p-pfx]').forEach((el) => { el.addEventListener('input', () => { const p = op.parameters[Number(el.getAttribute('data-p-pfx'))]; p.valueType = { ...(p.valueType || {}), xmlnsPrefix: el.value || undefined }; markDirty(); }); });
+    pane.querySelectorAll('[data-p-uri]').forEach((el) => { el.addEventListener('input', () => { const p = op.parameters[Number(el.getAttribute('data-p-uri'))]; p.valueType = { ...(p.valueType || {}), xmlnsUri: el.value || undefined }; markDirty(); }); });
+    pane.querySelectorAll('[data-p-dir]').forEach((el) => { el.addEventListener('change', () => { op.parameters[Number(el.getAttribute('data-p-dir'))].transferDirection = el.value; markDirty(); }); });
+    pane.querySelectorAll('[data-p-nil]').forEach((el) => { el.addEventListener('change', () => { op.parameters[Number(el.getAttribute('data-p-nil'))].nillable = el.checked; markDirty(); }); });
+    pane.querySelectorAll('[data-del-p]').forEach((el) => { el.addEventListener('click', () => { op.parameters.splice(Number(el.getAttribute('data-del-p')), 1); markDirty(); renderAll(); }); });
+    pane.querySelectorAll('button[data-move-p]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const i = Number(btn.getAttribute('data-pi'));
+        const t = i + (btn.getAttribute('data-move-p') === 'up' ? -1 : 1);
+        if (t < 0 || t >= op.parameters.length) return;
+        const tmp = op.parameters[i]; op.parameters[i] = op.parameters[t]; op.parameters[t] = tmp;
+        markDirty(); renderAll();
+      });
+    });
+  }
+  function renderAll() {
+    renderHeader();
+    if (doc.kind === 'wsReference') {
+      renderWsRef();
+      return;
+    }
+    renderPreview();
+    renderDiagnostics();
+    renderOpList();
+    renderEditor();
+  }
+
+  document.getElementById('inpNs').addEventListener('input', (e) => { doc.namespace = e.target.value; markDirty(); });
+  document.getElementById('inpDesc').addEventListener('input', (e) => { doc.descriptorFileName = e.target.value; renderPreview(); markDirty(); });
+  document.getElementById('selReuse').addEventListener('change', (e) => { doc.reuseSessions = e.target.value; markDirty(); });
+  document.getElementById('inpAge').addEventListener('input', (e) => { doc.sessionMaxAge = Number.parseInt(e.target.value, 10) || 0; markDirty(); });
+  document.getElementById('inpSvcSyn').addEventListener('input', (e) => { doc.synonyms = setRuSynonym(doc.synonyms, e.target.value); markDirty(); });
+  document.getElementById('inpSvcComment').addEventListener('input', (e) => { doc.comment = e.target.value; markDirty(); });
+  document.getElementById('inpSearch').addEventListener('input', (e) => { search = e.target.value; renderOpList(); });
+  document.getElementById('btnAddOp').addEventListener('click', () => {
+    const idx = doc.operations.length + 1;
+    doc.operations.push({
+      id: '', name: 'Operation' + idx, synonyms: [], comment: '',
+      returnType: { typeName: 'xs:string' }, nillable: false, transactioned: false,
+      procedureName: 'Operation' + idx, dataLockControlMode: 'Managed', parameters: [],
+    });
+    selectedOpIdx = doc.operations.length - 1;
+    markDirty(); renderAll();
+  });
+  document.getElementById('btnSave').addEventListener('click', () => {
+    vscode.postMessage({ type: 'save', model: doc, filePath: initial.filePath, generation: initial.generation });
+  });
+  document.getElementById('btnRefresh').addEventListener('click', () => vscode.postMessage({ type: 'refreshHandlers' }));
+  document.getElementById('btnCopy').addEventListener('click', () => vscode.postMessage({ type: 'copyContract', document: doc }));
+  document.getElementById('btnModule').addEventListener('click', () => vscode.postMessage({ type: 'openModule' }));
+  document.getElementById('btnWsdl').addEventListener('click', () => vscode.postMessage({ type: 'openWsdl' }));
+  document.getElementById('btnXml').addEventListener('click', () => vscode.postMessage({ type: 'openXml' }));
+
+  window.addEventListener('message', (event) => {
+    const msg = event.data;
+    if (!msg) return;
+    if (msg.type === 'saveResult') {
+      diagnostics = msg.diagnostics || [];
+      if (msg.ok) {
+        dirty = false;
+        document.getElementById('dirtyBadge').hidden = true;
+        if (msg.document) doc = msg.document;
+        if (msg.handlers) handlers = msg.handlers;
+        setStatus('Сохранено.', 'ok');
+      } else {
+        setStatus(msg.error || 'Ошибка сохранения.', 'err');
+      }
+      renderAll();
+    } else if (msg.type === 'handlersUpdated') {
+      handlers = msg.handlers || {};
+      diagnostics = msg.diagnostics || [];
+      setStatus('Список обработчиков BSL обновлён.', 'ok');
+      renderAll();
+    } else if (msg.type === 'actionResult' && msg.message) {
+      setStatus(msg.message, msg.ok ? 'ok' : 'err');
+    }
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

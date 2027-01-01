@@ -1,0 +1,218 @@
+import * as assert from 'assert';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import {
+  getHttpServiceForAgent,
+  getWebServiceForAgent,
+  updateHttpServiceForAgent,
+  updateWebServiceForAgent,
+} from '../../src/agent/agentServiceEditorOperations';
+import {
+  ConfigurationMutationEngine,
+  getConfigurationMutationEngine,
+  setConfigurationMutationEngine,
+} from '../../src/services/configurationSession/ConfigurationMutationEngine';
+import { hashContent } from '../../src/services/configurationSession/atomicFileStorage';
+
+const HTTP_XML = `\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20">\r
+\t<HTTPService uuid="11111111-1111-4111-8111-111111111111">\r
+\t\t<Properties>\r
+\t\t\t<Name>Api</Name>\r
+\t\t\t<Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>АПИ</v8:content></v8:item></Synonym>\r
+\t\t\t<Comment>Old</Comment>\r
+\t\t\t<RootURL>api</RootURL>\r
+\t\t\t<ReuseSessions>DontUse</ReuseSessions>\r
+\t\t\t<SessionMaxAge>20</SessionMaxAge>\r
+\t\t\t<CustomProp>KeepHttp</CustomProp>\r
+\t\t</Properties>\r
+\t\t<ChildObjects>\r
+\t\t\t<URLTemplate uuid="22222222-2222-4222-8222-222222222222">\r
+\t\t\t\t<Properties>\r
+\t\t\t\t\t<Name>Ping</Name>\r
+\t\t\t\t\t<Synonym/>\r
+\t\t\t\t\t<Comment/>\r
+\t\t\t\t\t<Template>/ping</Template>\r
+\t\t\t\t</Properties>\r
+\t\t\t\t<ChildObjects>\r
+\t\t\t\t\t<Method uuid="33333333-3333-4333-8333-333333333333">\r
+\t\t\t\t\t\t<Properties>\r
+\t\t\t\t\t\t\t<Name>Get</Name>\r
+\t\t\t\t\t\t\t<Synonym/>\r
+\t\t\t\t\t\t\t<Comment/>\r
+\t\t\t\t\t\t\t<HTTPMethod>GET</HTTPMethod>\r
+\t\t\t\t\t\t\t<Handler>PingGET</Handler>\r
+\t\t\t\t\t\t</Properties>\r
+\t\t\t\t\t</Method>\r
+\t\t\t\t</ChildObjects>\r
+\t\t\t</URLTemplate>\r
+\t\t</ChildObjects>\r
+\t</HTTPService>\r
+</MetaDataObject>`;
+
+const WS_XML = `\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20">\r
+\t<WebService uuid="44444444-4444-4444-8444-444444444444">\r
+\t\t<Properties>\r
+\t\t\t<Name>SoapApi</Name>\r
+\t\t\t<Synonym/>\r
+\t\t\t<Comment>OldWs</Comment>\r
+\t\t\t<Namespace>http://example.org/soap</Namespace>\r
+\t\t\t<DescriptorFileName>soap.1cws</DescriptorFileName>\r
+\t\t\t<ReuseSessions>DontUse</ReuseSessions>\r
+\t\t\t<SessionMaxAge>20</SessionMaxAge>\r
+\t\t\t<CustomWsProp>KeepWs</CustomWsProp>\r
+\t\t</Properties>\r
+\t\t<ChildObjects/>\r
+\t</WebService>\r
+</MetaDataObject>`;
+
+const WSREF_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
+  <WSReference uuid="55555555-5555-4555-8555-555555555555">
+    <Properties><Name>ExtRef</Name><LocationURL>https://example.org/ext?wsdl</LocationURL></Properties>
+  </WSReference>
+</MetaDataObject>`;
+
+suite('Agent service editor operations (HTTPService + WebService)', () => {
+  const tempDirs: string[] = [];
+  let prevEngine: ConfigurationMutationEngine;
+
+  setup(() => {
+    prevEngine = getConfigurationMutationEngine();
+    setConfigurationMutationEngine(new ConfigurationMutationEngine());
+  });
+
+  teardown(() => {
+    setConfigurationMutationEngine(prevEngine);
+    while (tempDirs.length > 0) {
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  test('getHttpService and updateHttpService handle read, dryRun, ifRev conflict, validation error, and lossless CAS save', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), '1cv-agent-svc-'));
+    tempDirs.push(root);
+    const httpPath = path.join(root, 'HTTPServices', 'Api.xml');
+    fs.mkdirSync(path.dirname(httpPath), { recursive: true });
+    fs.writeFileSync(httpPath, HTTP_XML, 'utf8');
+
+    const badPath = await getHttpServiceForAgent(root, { path: 'Catalog.Goods' });
+    assert.strictEqual(badPath.success, false);
+
+    const got = await getHttpServiceForAgent(root, { path: 'HTTPService.Api' });
+    assert.strictEqual(got.success, true);
+    assert.strictEqual(got.data?.rev, hashContent(HTTP_XML));
+    assert.strictEqual(got.data?.routes[0].route, '/hs/api/ping');
+
+    const dry = await updateHttpServiceForAgent(root, {
+      path: 'HTTPService.Api',
+      rootURL: 'api/v2',
+      dryRun: true,
+    });
+    assert.strictEqual(dry.success, true);
+    assert.strictEqual(dry.data?.dryRun, true);
+    assert.strictEqual(dry.data?.changed, true);
+    assert.strictEqual(fs.readFileSync(httpPath, 'utf8'), HTTP_XML, 'dryRun must not write disk');
+
+    const conflict = await updateHttpServiceForAgent(root, {
+      path: 'HTTPService.Api',
+      ifRev: 'stale-rev',
+      rootURL: 'api/v3',
+    });
+    assert.strictEqual(conflict.success, false);
+    assert.strictEqual(conflict.code, 'CONFLICT');
+
+    const invalid = await updateHttpServiceForAgent(root, {
+      path: 'HTTPService.Api',
+      rootURL: '',
+    });
+    assert.strictEqual(invalid.success, false);
+    assert.strictEqual(invalid.code, 'VALIDATION_ERROR');
+
+    const updated = await updateHttpServiceForAgent(root, {
+      path: 'HTTPService.Api',
+      ifRev: got.data?.rev,
+      rootURL: 'api/v2',
+      comment: 'Updated',
+    });
+    assert.strictEqual(updated.success, true);
+    assert.strictEqual(updated.data?.routes[0].route, '/hs/api/v2/ping');
+    const disk = fs.readFileSync(httpPath, 'utf8');
+    assert.strictEqual(disk.charCodeAt(0), 0xfeff);
+    assert.ok(disk.includes('<CustomProp>KeepHttp</CustomProp>'));
+    assert.ok(disk.includes('<Comment>Updated</Comment>'));
+  });
+
+  test('getWebService and updateWebService support SOAP edits, WSReference readonly read, and reject invalid/stale writes', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), '1cv-agent-ws-'));
+    tempDirs.push(root);
+    const wsPath = path.join(root, 'WebServices', 'SoapApi.xml');
+    fs.mkdirSync(path.dirname(wsPath), { recursive: true });
+    fs.writeFileSync(wsPath, WS_XML, 'utf8');
+
+    const got = await getWebServiceForAgent(root, { path: 'WebService.SoapApi' });
+    assert.strictEqual(got.success, true);
+    assert.strictEqual(got.data?.endpoint?.endpoint, '/ws/soap.1cws');
+
+    const invalid = await updateWebServiceForAgent(root, {
+      path: 'WebService.SoapApi',
+      namespace: '',
+    });
+    assert.strictEqual(invalid.success, false);
+    assert.strictEqual(invalid.code, 'VALIDATION_ERROR');
+
+    const dry = await updateWebServiceForAgent(root, {
+      path: 'WebService.SoapApi',
+      descriptorFileName: 'soap_v2.1cws',
+      dryRun: true,
+    });
+    assert.strictEqual(dry.success, true);
+    assert.strictEqual(dry.data?.endpoint.endpoint, '/ws/soap_v2.1cws');
+    assert.strictEqual(fs.readFileSync(wsPath, 'utf8'), WS_XML);
+
+    const updated = await updateWebServiceForAgent(root, {
+      path: 'WebService.SoapApi',
+      ifRev: got.data?.rev,
+      comment: 'NewWs',
+      operations: [
+        {
+          id: '',
+          name: 'Ping',
+          synonyms: [],
+          comment: '',
+          returnType: { typeName: 'xs:boolean' },
+          nillable: false,
+          transactioned: false,
+          procedureName: 'Ping',
+          dataLockControlMode: 'Managed',
+          parameters: [],
+        },
+      ],
+    });
+    assert.strictEqual(updated.success, true);
+    const disk = fs.readFileSync(wsPath, 'utf8');
+    assert.strictEqual(disk.charCodeAt(0), 0xfeff);
+    assert.ok(disk.includes('<CustomWsProp>KeepWs</CustomWsProp>'));
+    assert.ok(disk.includes('<Name>Ping</Name>'));
+
+    const conflict = await updateWebServiceForAgent(root, {
+      path: 'WebService.SoapApi',
+      ifRev: 'old-rev',
+      comment: 'Fail',
+    });
+    assert.strictEqual(conflict.success, false);
+    assert.strictEqual(conflict.code, 'CONFLICT');
+
+    // WSReference: readable via getWebService, rejected via updateWebService
+    const refPath = path.join(root, 'WSReferences', 'ExtRef.xml');
+    fs.mkdirSync(path.dirname(refPath), { recursive: true });
+    fs.writeFileSync(refPath, WSREF_XML, 'utf8');
+    const refGot = await getWebServiceForAgent(root, { path: 'WSReference.ExtRef' });
+    assert.strictEqual(refGot.success, true);
+    assert.strictEqual(refGot.data?.document.kind, 'wsReference');
+    const refWrite = await updateWebServiceForAgent(root, { path: 'WSReference.ExtRef' });
+    assert.strictEqual(refWrite.success, false);
+  });
+});

@@ -143,6 +143,10 @@ const EXPECTED_TOOLS: readonly ExpectedTool[] = [
   tool('cdt_repository_update_object', 'repository.updateObject', 'writeOpen'),
   tool('cdt_repository_update_configuration', 'repository.updateConfiguration', 'writeOpen'),
   tool('cdt_repository_get_status', 'repository.getStatus', 'readClosed'),
+  tool('cdt_http_service_get', 'httpService.get', 'readClosed'),
+  tool('cdt_http_service_update', 'httpService.update', 'writeClosed'),
+  tool('cdt_web_service_get', 'webService.get', 'readClosed'),
+  tool('cdt_web_service_update', 'webService.update', 'writeClosed'),
   tool('cdt_roles_set_rights', 'roles.setRights', 'writeClosed'),
   tool('cdt_syntax_help', 'syntaxHelp', 'readClosed'),
 ];
@@ -271,6 +275,10 @@ const VALID_INPUTS: Readonly<Record<string, Record<string, unknown>>> = {
   cdt_compare_preview: { sessionId: 'cmp-1', nodeIds: ['metadataXml:node-1'] },
   cdt_compare_execute: { sessionId: 'cmp-1', previewId: 'preview-1', destructiveConfirmed: true },
   cdt_compare_close: { sessionId: 'cmp-1' },
+  cdt_http_service_get: { configurationId: 'cfg', path: 'HTTPService.Api' },
+  cdt_http_service_update: { configurationId: 'cfg', path: 'HTTPService.Api', rootURL: 'api/v2', dryRun: true },
+  cdt_web_service_get: { configurationId: 'cfg', path: 'WebService.SoapApi' },
+  cdt_web_service_update: { configurationId: 'cfg', path: 'WebService.SoapApi', namespace: 'http://example.org/soap', dryRun: true },
   cdt_support_get_status: {
     configurationId: 'cfg',
     objectIds: ['11111111-1111-1111-1111-111111111111'],
@@ -515,6 +523,10 @@ const INVALID_REFINEMENT_CASES: readonly InvalidRefinementCase[] = [
   { label: 'XDTO compare empty inputPath only', tool: 'cdt_xdto_compare', input: { packageName: 'p', inputPath: '' } },
   { label: 'XDTO merge missing external source', tool: 'cdt_xdto_merge', input: { packageName: 'p', selectedIds: [] } },
   { label: 'XDTO merge empty inputPath only', tool: 'cdt_xdto_merge', input: { packageName: 'p', inputPath: '', selectedIds: [] } },
+  { label: 'HTTP service get rejects Catalog path', tool: 'cdt_http_service_get', input: { path: 'Catalog.Goods' } },
+  { label: 'HTTP service update rejects WebService path', tool: 'cdt_http_service_update', input: { path: 'WebService.Api' } },
+  { label: 'Web service get rejects HTTPService path', tool: 'cdt_web_service_get', input: { path: 'HTTPService.Api' } },
+  { label: 'Web service update rejects WSReference path', tool: 'cdt_web_service_update', input: { path: 'WSReference.Ext' } },
 ];
 
 function schema(name: string): {
@@ -534,10 +546,10 @@ suite('MCP Agent catalog coverage', () => {
   setup(resetVscodeTestState);
   teardown(resetVscodeTestState);
 
-  test('operation registry has the exact 111 name-command-annotation contracts', () => {
-    assert.strictEqual(EXPECTED_TOOLS.length, 111, 'test oracle must enumerate all 111 operations');
-    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ name }) => name)).size, 111);
-    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ command }) => command)).size, 111);
+  test('operation registry has the exact 115 name-command-annotation contracts', () => {
+    assert.strictEqual(EXPECTED_TOOLS.length, 115, 'test oracle must enumerate all 115 operations');
+    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ name }) => name)).size, 115);
+    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ command }) => command)).size, 115);
 
     assert.deepStrictEqual(
       MCP_OPERATION_CATALOG.map(({ name, command, annotations }) => ({ name, command, annotations })),
@@ -593,8 +605,8 @@ suite('MCP Agent catalog coverage', () => {
     const registered = vscodeTestState.registeredCommandIds;
     const expectedCommands = EXPECTED_TOOLS.map(({ command }) => command);
 
-    assert.strictEqual(registered.length, 111);
-    assert.strictEqual(new Set(registered).size, 111);
+    assert.strictEqual(registered.length, 115);
+    assert.strictEqual(new Set(registered).size, 115);
     assert.deepStrictEqual([...registered].sort(), [...expectedCommands].sort());
     for (const uiCommand of [
       '1c-metadata-tree.borrowToExtension',
@@ -608,7 +620,7 @@ suite('MCP Agent catalog coverage', () => {
     }
   });
 
-  test('all 111 valid operation fixtures pass and every root schema rejects an extra property', () => {
+  test('all 115 valid operation fixtures pass and every root schema rejects an extra property', () => {
     assert.deepStrictEqual(Object.keys(VALID_INPUTS).sort(), EXPECTED_TOOLS.map(({ name }) => name).sort());
     for (const { name } of EXPECTED_TOOLS) {
       const input = VALID_INPUTS[name];

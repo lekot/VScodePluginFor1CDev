@@ -20,6 +20,7 @@ import { RolesRightsEditorProvider } from '../../src/rolesEditor/rolesRightsEdit
 import { SubsystemCommandInterfaceProvider } from '../../src/subsystemCommandInterfaceEditor';
 import { XdtoPackageEditorProvider } from '../../src/xdtoPackageEditor';
 import { HttpServiceEditorProvider } from '../../src/httpServiceEditor';
+import { WebServiceEditorProvider } from '../../src/webServiceEditor';
 import { configureConfigurationMutationGateway } from '../../src/services/configurationSession/configurationMutationGateway';
 import {
   ConfigurationMutationEngine,
@@ -82,6 +83,7 @@ function createEditorCommandDependencies(
     treeView,
     xdtoPackageEditorProvider: new XdtoPackageEditorProvider(context),
     httpServiceEditorProvider: new HttpServiceEditorProvider(context),
+    webServiceEditorProvider: new WebServiceEditorProvider(context),
   }, context);
   return {
     state: createEditorCommandsContext(stateFixture.state, context),
@@ -143,6 +145,7 @@ suite('editorCommands', () => {
       '1c-metadata-tree.editFilterCriterionContent',
       '1c-metadata-tree.editSubsystemCommandInterface',
       '1c-metadata-tree.editHttpService',
+      '1c-metadata-tree.editWebService',
       '1c-metadata-tree.editXdtoPackageSchema',
       '1c-metadata-tree.exportXdtoPackageToXsd',
       '1c-metadata-tree.importXsdIntoXdtoPackage',

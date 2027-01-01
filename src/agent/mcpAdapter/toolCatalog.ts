@@ -19,6 +19,7 @@ import { ROLE_RIGHTS_TOOLS } from './catalog/roleRightsTools';
 import { SYNTAX_HELP_TOOLS } from './catalog/syntaxHelpTools';
 import { TASK_TOOLS } from './catalog/taskTools';
 import { REPOSITORY_TOOLS } from './catalog/repositoryTools';
+import { SERVICE_EDITOR_TOOLS } from './catalog/serviceEditorTools';
 import type { McpToolAnnotations, McpToolDefinition } from './catalog/types';
 import {
   READ_CLOSED,
@@ -47,6 +48,7 @@ export const LEGACY_MCP_TOOL_CATALOG: readonly McpToolDefinition[] = [
   ...CFE_PROJECT_TOOLS,
   ...TASK_TOOLS,
   ...REPOSITORY_TOOLS,
+  ...SERVICE_EDITOR_TOOLS,
 ];
 
 export type McpToolProfile =
