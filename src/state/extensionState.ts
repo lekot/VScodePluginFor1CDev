@@ -33,6 +33,7 @@ function createEmptyHandles(): MutableHandles {
     xdtoPackageEditorProvider: null,
     httpServiceEditorProvider: null,
     webServiceEditorProvider: null,
+    integrationServiceEditorProvider: null,
     formEditorProvider: null,
     mxlPreviewProvider: null,
     reloadCoordinator: null,

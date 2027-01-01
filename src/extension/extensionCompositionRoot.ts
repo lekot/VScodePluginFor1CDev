@@ -6,7 +6,11 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import type { ExtensionState } from '../state/extensionState';
-import type { ExtensionStateAssembly, ExtensionStateCompositionPort } from '../state/extensionStateComposition';
+import type {
+  ExtensionRuntimeHandles,
+  ExtensionStateAssembly,
+  ExtensionStateCompositionPort,
+} from '../state/extensionStateComposition';
 import { createRequestReloadContext } from './extensionFeatureContexts';
 import type { RecoveryOutcome } from '../infobases/infobaseCatalogMutationService';
 import type {
@@ -52,6 +56,7 @@ import { SubsystemCommandInterfaceProvider } from '../subsystemCommandInterfaceE
 import { XdtoPackageEditorProvider } from '../xdtoPackageEditor';
 import { HttpServiceEditorProvider } from '../httpServiceEditor';
 import { WebServiceEditorProvider } from '../webServiceEditor';
+import { IntegrationServiceEditorProvider } from '../integrationServiceEditor';
 import { FormEditorProvider } from '../formEditor/formEditorProvider';
 import { MxlPreviewProvider } from '../mxlPreview/mxlPreviewProvider';
 import {
@@ -661,55 +666,32 @@ export class ExtensionCompositionRoot implements vscode.Disposable {
     this._requestConfigurationReload = createRequestConfigurationReload(createRequestReloadContext(this.state));
   }
 
+  private registerHandle<K extends keyof ExtensionRuntimeHandles>(
+    key: K,
+    instance: NonNullable<ExtensionRuntimeHandles[K]> & vscode.Disposable,
+  ): void {
+    this.registerDisposable(String(key), instance);
+    this.composition.publish({ [key]: instance } as Partial<ExtensionRuntimeHandles>);
+  }
+
   private async defaultInitEditors(): Promise<void> {
     const compositionDeps = {
       loadMetadataTree: () => this._workspaceFolderLifecycle.loadMetadataTree(),
       invalidateTreeCacheOnly: (cp: string) => this.lifecycle.invalidateTreeCacheOnly(cp),
     };
 
-    const typeEditor = new TypeEditorProvider(this.context);
-    this.registerDisposable('typeEditorProvider', typeEditor);
-    this.composition.publish({ typeEditorProvider: typeEditor });
-
-    const rolesEditor = new RolesRightsEditorProvider(this.context);
-    this.registerDisposable('rolesRightsEditorProvider', rolesEditor);
-    this.composition.publish({ rolesRightsEditorProvider: rolesEditor });
-
-    const subsystemComp = new CompositionEditorProvider(this.context, compositionDeps, SubsystemStrategy);
-    this.registerDisposable('subsystemCompositionEditorProvider', subsystemComp);
-    this.composition.publish({ subsystemCompositionEditorProvider: subsystemComp });
-
-    const exchangePlanComp = new CompositionEditorProvider(this.context, compositionDeps, ExchangePlanStrategy);
-    this.registerDisposable('exchangePlanCompositionEditorProvider', exchangePlanComp);
-    this.composition.publish({ exchangePlanCompositionEditorProvider: exchangePlanComp });
-
-    const commonAttrComp = new CompositionEditorProvider(this.context, compositionDeps, CommonAttributeStrategy);
-    this.registerDisposable('commonAttributeCompositionEditorProvider', commonAttrComp);
-    this.composition.publish({ commonAttributeCompositionEditorProvider: commonAttrComp });
-
-    const functionalOptionComp = new CompositionEditorProvider(this.context, compositionDeps, FunctionalOptionStrategy);
-    this.registerDisposable('functionalOptionCompositionEditorProvider', functionalOptionComp);
-    this.composition.publish({ functionalOptionCompositionEditorProvider: functionalOptionComp });
-
-    const filterCriterionComp = new CompositionEditorProvider(this.context, compositionDeps, FilterCriterionStrategy);
-    this.registerDisposable('filterCriterionCompositionEditorProvider', filterCriterionComp);
-    this.composition.publish({ filterCriterionCompositionEditorProvider: filterCriterionComp });
-
-    const subsystemCmd = new SubsystemCommandInterfaceProvider(this.context);
-    this.registerDisposable('subsystemCommandInterfaceProvider', subsystemCmd);
-    this.composition.publish({ subsystemCommandInterfaceProvider: subsystemCmd });
-
-    const xdtoEditor = new XdtoPackageEditorProvider(this.context);
-    this.registerDisposable('xdtoPackageEditorProvider', xdtoEditor);
-    this.composition.publish({ xdtoPackageEditorProvider: xdtoEditor });
-
-    const httpServiceEditor = new HttpServiceEditorProvider(this.context);
-    this.registerDisposable('httpServiceEditorProvider', httpServiceEditor);
-    this.composition.publish({ httpServiceEditorProvider: httpServiceEditor });
-
-    const webServiceEditor = new WebServiceEditorProvider(this.context);
-    this.registerDisposable('webServiceEditorProvider', webServiceEditor);
-    this.composition.publish({ webServiceEditorProvider: webServiceEditor });
+    this.registerHandle('typeEditorProvider', new TypeEditorProvider(this.context));
+    this.registerHandle('rolesRightsEditorProvider', new RolesRightsEditorProvider(this.context));
+    this.registerHandle('subsystemCompositionEditorProvider', new CompositionEditorProvider(this.context, compositionDeps, SubsystemStrategy));
+    this.registerHandle('exchangePlanCompositionEditorProvider', new CompositionEditorProvider(this.context, compositionDeps, ExchangePlanStrategy));
+    this.registerHandle('commonAttributeCompositionEditorProvider', new CompositionEditorProvider(this.context, compositionDeps, CommonAttributeStrategy));
+    this.registerHandle('functionalOptionCompositionEditorProvider', new CompositionEditorProvider(this.context, compositionDeps, FunctionalOptionStrategy));
+    this.registerHandle('filterCriterionCompositionEditorProvider', new CompositionEditorProvider(this.context, compositionDeps, FilterCriterionStrategy));
+    this.registerHandle('subsystemCommandInterfaceProvider', new SubsystemCommandInterfaceProvider(this.context));
+    this.registerHandle('xdtoPackageEditorProvider', new XdtoPackageEditorProvider(this.context));
+    this.registerHandle('httpServiceEditorProvider', new HttpServiceEditorProvider(this.context));
+    this.registerHandle('webServiceEditorProvider', new WebServiceEditorProvider(this.context));
+    this.registerHandle('integrationServiceEditorProvider', new IntegrationServiceEditorProvider(this.context));
 
     const propertiesProvider = new PropertiesProvider(
       this.context,

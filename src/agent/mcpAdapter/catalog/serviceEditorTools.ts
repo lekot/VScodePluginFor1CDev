@@ -8,7 +8,21 @@ import {
   WEB_SERVICE_REUSE_SESSIONS_VALUES,
   WEB_SERVICE_TRANSFER_DIRECTIONS,
 } from '../../../webServiceEditor/webServiceTypes';
+import { INTEGRATION_CHANNEL_DIRECTIONS } from '../../../integrationServiceEditor/integrationServiceTypes';
 import { configurationScopeShape, mutationOptionsShape, rootObjectPath } from './schemas';
+
+export const SUPPORTED_OBJECT_MODEL_READ_TAGS = [
+  'HTTPService',
+  'WebService',
+  'WSReference',
+  'IntegrationService',
+] as const;
+
+export const SUPPORTED_OBJECT_MODEL_WRITE_TAGS = [
+  'HTTPService',
+  'WebService',
+  'IntegrationService',
+] as const;
 
 function makeRootTypePath(allowedTags: readonly string[]) {
   return z.string().refine((value) => {
@@ -21,7 +35,7 @@ function makeRootTypePath(allowedTags: readonly string[]) {
     } catch {
       return false;
     }
-  }, { message: `must have the form ${allowedTags.map((t) => `${t}.Name`).join(' or ')}` });
+  }, { message: `must have the form <${allowedTags.join('|')}>.Name` });
 }
 
 const localizedEntrySchema = z.strictObject({
@@ -29,15 +43,12 @@ const localizedEntrySchema = z.strictObject({
   content: z.string(),
 });
 
-const httpMethodEnum = z.enum(HTTP_SERVICE_METHODS as [string, ...string[]]);
-const httpReuseEnum = z.enum(HTTP_SERVICE_REUSE_SESSIONS_VALUES as [string, ...string[]]);
-
 const httpServiceMethodSchema = z.strictObject({
   id: z.string(),
   name: z.string(),
   synonyms: z.array(localizedEntrySchema),
   comment: z.string(),
-  httpMethod: httpMethodEnum,
+  httpMethod: z.enum(HTTP_SERVICE_METHODS as [string, ...string[]]),
   handler: z.string(),
 });
 
@@ -86,36 +97,27 @@ const webServiceOperationSchema = z.strictObject({
   parameters: z.array(webServiceParameterSchema),
 });
 
-const httpServicePath = makeRootTypePath(['HTTPService']);
-const webServiceReadPath = makeRootTypePath(['WebService', 'WSReference']);
-const webServiceWritePath = makeRootTypePath(['WebService']);
-
-const httpServiceGetInput = z.strictObject({
-  ...configurationScopeShape,
-  path: httpServicePath,
+const integrationChannelSchema = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  synonyms: z.array(localizedEntrySchema),
+  comment: z.string(),
+  externalChannelName: z.string(),
+  messageDirection: z.enum(INTEGRATION_CHANNEL_DIRECTIONS as [string, ...string[]]),
+  receiveMessageProcessing: z.string(),
+  transactioned: z.boolean(),
 });
 
-const httpServiceUpdateInput = z.strictObject({
-  ...configurationScopeShape,
-  ...mutationOptionsShape,
-  path: httpServicePath,
+export const httpServicePatchSchema = z.strictObject({
   synonyms: z.array(localizedEntrySchema).optional(),
   comment: z.string().optional(),
   rootURL: z.string().optional(),
-  reuseSessions: httpReuseEnum.optional(),
+  reuseSessions: z.enum(HTTP_SERVICE_REUSE_SESSIONS_VALUES as [string, ...string[]]).optional(),
   sessionMaxAge: z.number().int().nonnegative().optional(),
   urlTemplates: z.array(httpServiceTemplateSchema).optional(),
 });
 
-const webServiceGetInput = z.strictObject({
-  ...configurationScopeShape,
-  path: webServiceReadPath,
-});
-
-const webServiceUpdateInput = z.strictObject({
-  ...configurationScopeShape,
-  ...mutationOptionsShape,
-  path: webServiceWritePath,
+export const webServicePatchSchema = z.strictObject({
   synonyms: z.array(localizedEntrySchema).optional(),
   comment: z.string().optional(),
   namespace: z.string().optional(),
@@ -126,33 +128,40 @@ const webServiceUpdateInput = z.strictObject({
   operations: z.array(webServiceOperationSchema).optional(),
 });
 
+export const integrationServicePatchSchema = z.strictObject({
+  synonyms: z.array(localizedEntrySchema).optional(),
+  comment: z.string().optional(),
+  externalIntegrationServiceAddress: z.string().optional(),
+  channels: z.array(integrationChannelSchema).optional(),
+});
+
+const objectModelGetInput = z.strictObject({
+  ...configurationScopeShape,
+  path: makeRootTypePath(SUPPORTED_OBJECT_MODEL_READ_TAGS),
+});
+
+const objectModelUpdateInput = z.strictObject({
+  ...configurationScopeShape,
+  ...mutationOptionsShape,
+  path: makeRootTypePath(SUPPORTED_OBJECT_MODEL_WRITE_TAGS),
+  patch: z.record(z.string(), z.unknown()),
+});
+
 export const SERVICE_EDITOR_TOOLS: readonly McpToolDefinition[] = [
   {
-    name: 'cdt_http_service_get',
-    description: 'Read a 1C HTTPService model, effective routes, BSL handler locations, and validation diagnostics.',
-    command: '1c-metadata-tree.agent.httpService.get',
-    inputSchema: httpServiceGetInput,
+    name: 'cdt_object_model_get',
+    description:
+      'Read a specialized 1C metadata object model (HTTPService, WebService, WSReference readonly, IntegrationService) with BSL handlers, endpoint previews, and validation diagnostics.',
+    command: '1c-metadata-tree.agent.objectModel.get',
+    inputSchema: objectModelGetInput,
     annotations: READ_CLOSED,
   },
   {
-    name: 'cdt_http_service_update',
-    description: 'Update a 1C HTTPService Designer XML losslessly with validation, dryRun, and ifRev optimistic locking.',
-    command: '1c-metadata-tree.agent.httpService.update',
-    inputSchema: httpServiceUpdateInput,
-    annotations: WRITE_CLOSED,
-  },
-  {
-    name: 'cdt_web_service_get',
-    description: 'Read a 1C WebService (SOAP) or WSReference (WSDL readonly) contract, handlers, and validation diagnostics.',
-    command: '1c-metadata-tree.agent.webService.get',
-    inputSchema: webServiceGetInput,
-    annotations: READ_CLOSED,
-  },
-  {
-    name: 'cdt_web_service_update',
-    description: 'Update a 1C WebService Designer XML losslessly with validation, dryRun, and ifRev optimistic locking.',
-    command: '1c-metadata-tree.agent.webService.update',
-    inputSchema: webServiceUpdateInput,
+    name: 'cdt_object_model_update',
+    description:
+      'Losslessly update a specialized 1C metadata object model (HTTPService, WebService, IntegrationService) via typed patch with validation, platform limits, dryRun, and ifRev CAS locking.',
+    command: '1c-metadata-tree.agent.objectModel.update',
+    inputSchema: objectModelUpdateInput,
     annotations: WRITE_CLOSED,
   },
 ] as const;

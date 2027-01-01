@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Сервис интеграции 1С</title>
+<style>
+  :root {
+    --bg: var(--vscode-editor-background);
+    --fg: var(--vscode-editor-foreground);
+    --muted: var(--vscode-descriptionForeground, #8c8c8c);
+    --border: var(--vscode-panel-border, rgba(128,128,128,0.28));
+    --card: var(--vscode-sideBar-background, rgba(128,128,128,0.06));
+    --accent: var(--vscode-button-background, #0e639c);
+    --accent-fg: var(--vscode-button-foreground, #ffffff);
+    --sec-bg: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.18));
+    --sec-fg: var(--vscode-button-secondaryForeground, var(--fg));
+    --hover: var(--vscode-list-hoverBackground, rgba(128,128,128,0.14));
+    --active: var(--vscode-list-activeSelectionBackground, rgba(14,99,156,0.25));
+    --err: var(--vscode-errorForeground, #f14c4c);
+    --warn: var(--vscode-editorWarning-foreground, #cca700);
+    --ok: #2ea043;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; background: var(--bg); color: var(--fg); font: 12px var(--vscode-font-family, 'Segoe UI', sans-serif); }
+  .app { display: flex; flex-direction: column; height: 100%; }
+  .topbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--card); flex-wrap: wrap; }
+  .topbar h1 { margin: 0; font-size: 13px; font-weight: 600; }
+  .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--border); }
+  .badge.ro { color: var(--warn); border-color: var(--warn); }
+  .badge.dirty { color: var(--warn); }
+  .badge.in { color: #2563eb; border-color: #2563eb66; }
+  .badge.out { color: #16a34a; border-color: #16a34a66; }
+  .spacer { flex: 1; }
+  button { font: inherit; padding: 4px 10px; border-radius: 3px; border: 1px solid var(--border); background: var(--sec-bg); color: var(--sec-fg); cursor: pointer; }
+  button:hover:not(:disabled) { filter: brightness(1.08); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+  button.sm { padding: 2px 6px; font-size: 11px; }
+  input, select {
+    font: inherit; color: var(--vscode-input-foreground, var(--fg));
+    background: var(--vscode-input-background, var(--bg));
+    border: 1px solid var(--vscode-input-border, var(--border));
+    border-radius: 3px; padding: 4px 6px; width: 100%;
+  }
+  input[type="checkbox"] { width: auto; }
+  .service-bar { display: grid; grid-template-columns: minmax(220px, 1.8fr) minmax(140px, 1fr) minmax(160px, 1.2fr); gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .field label { display: block; font-size: 10px; color: var(--muted); margin-bottom: 2px; }
+  .banner { padding: 6px 12px; font-size: 11px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 2px; max-height: 88px; overflow: auto; }
+  .banner.hidden { display: none; }
+  .banner-err { color: var(--err); }
+  .banner-warn { color: var(--warn); }
+  .main { display: grid; grid-template-columns: 300px minmax(0, 1fr); flex: 1; min-height: 0; }
+  .sidebar { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--card); }
+  .sidebar-head { display: flex; gap: 4px; padding: 8px; border-bottom: 1px solid var(--border); }
+  .ch-list { flex: 1; overflow: auto; padding: 4px; }
+  .ch-item { padding: 6px 8px; border-radius: 4px; cursor: pointer; display: flex; flex-direction: column; gap: 3px; margin-bottom: 2px; }
+  .ch-item:hover { background: var(--hover); }
+  .ch-item.active { background: var(--active); }
+  .ch-item-top { display: flex; align-items: center; gap: 4px; }
+  .ch-item-name { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ch-item-meta { font-family: var(--vscode-editor-font-family, monospace); font-size: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .editor { overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .card { border: 1px solid var(--border); border-radius: 5px; padding: 10px 12px; background: var(--card); }
+  .card h2 { margin: 0 0 8px 0; font-size: 12px; display: flex; align-items: center; gap: 8px; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
+  .h-status { font-size: 10px; padding: 2px 6px; border-radius: 3px; white-space: nowrap; }
+  .h-ok { color: var(--ok); border: 1px solid #2ea04355; }
+  .h-miss { color: var(--warn); border: 1px solid #cca70055; }
+  .empty { padding: 24px; text-align: center; color: var(--muted); }
+  .status-line { font-size: 11px; color: var(--muted); padding: 4px 12px; border-top: 1px solid var(--border); background: var(--card); }
+  .status-line.ok { color: var(--ok); }
+  .status-line.err { color: var(--err); }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <h1 id="svcTitle">Сервис интеграции</h1>
+    <span class="badge ro" id="roBadge" hidden>Только чтение</span>
+    <span class="badge dirty" id="dirtyBadge" hidden>Не сохранено</span>
+    <span class="spacer"></span>
+    <button id="btnRefresh">Обновить BSL</button>
+    <button id="btnCopy">Копировать контракт</button>
+    <button id="btnModule">Открыть Module.bsl</button>
+    <button id="btnXml">Открыть XML</button>
+    <button id="btnSave" class="primary">Сохранить</button>
+  </div>
+  <div class="service-bar">
+    <div class="field"><label for="inpAddr">ExternalIntegrationServiceAddress</label><input id="inpAddr" /></div>
+    <div class="field"><label for="inpSvcSyn">Синоним (ru)</label><input id="inpSvcSyn" /></div>
+    <div class="field"><label for="inpSvcComment">Комментарий</label><input id="inpSvcComment" /></div>
+  </div>
+  <div class="banner hidden" id="diagBanner"></div>
+  <div class="main">
+    <div class="sidebar">
+      <div class="sidebar-head">
+        <input id="inpSearch" placeholder="Поиск канала..." />
+        <button id="btnAddCh" class="sm primary" title="Добавить канал">+</button>
+      </div>
+      <div class="ch-list" id="chList"></div>
+    </div>
+    <div class="editor" id="editorPane"></div>
+  </div>
+  <div class="status-line" id="statusLine"></div>
+</div>
+<script nonce="${nonce}">
+(function () {
+  const vscode = acquireVsCodeApi();
+  // __INTEGRATION_SERVICE_DATA_PLACEHOLDER__
+  const initial = window.__INTEGRATION_SERVICE_DATA__;
+  let model = initial.model;
+  let handlers = initial.handlers || {};
+  let diagnostics = initial.diagnostics || [];
+  let selectedIdx = initial.initialChannelIdx >= 0 ? initial.initialChannelIdx : 0;
+  let search = '';
+  const isReadonly = model.mode === 'readonly';
+
+  function makeEl(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = String(text);
+    return node;
+  }
+  function makeInput(value, placeholder, onInput, ro) {
+    const inp = document.createElement('input');
+    inp.value = value == null ? '' : String(value);
+    if (placeholder) inp.placeholder = placeholder;
+    if (ro) inp.readOnly = true;
+    if (onInput) inp.addEventListener('input', () => onInput(inp.value));
+    return inp;
+  }
+  function makeField(labelText, control, badgeEl) {
+    const wrap = makeEl('div', 'field');
+    const lbl = makeEl('label', '', labelText);
+    if (badgeEl) {
+      lbl.appendChild(document.createTextNode(' '));
+      lbl.appendChild(badgeEl);
+    }
+    wrap.appendChild(lbl);
+    wrap.appendChild(control);
+    return wrap;
+  }
+  function makeBtn(text, className, onClick, disabled) {
+    const btn = makeEl('button', className, text);
+    if (disabled) btn.disabled = true;
+    if (onClick) btn.addEventListener('click', onClick);
+    return btn;
+  }
+  function getRuSynonym(list) {
+    const found = (list || []).find((x) => x.lang === 'ru');
+    return found ? found.content : '';
+  }
+  function setRuSynonym(list, content) {
+    const next = Array.isArray(list) ? list.map((x) => ({ ...x })) : [];
+    const idx = next.findIndex((x) => x.lang === 'ru');
+    if (idx >= 0) next[idx].content = content;
+    else if (content) next.push({ lang: 'ru', content });
+    return next;
+  }
+  function markDirty() { document.getElementById('dirtyBadge').hidden = false; }
+  function setStatus(text, kind) {
+    const s = document.getElementById('statusLine');
+    s.textContent = text || '';
+    s.className = 'status-line' + (kind ? ' ' + kind : '');
+  }
+  function renderHeader() {
+    document.getElementById('svcTitle').textContent = 'Сервис интеграции: ' + (model.name || '');
+    const roBadge = document.getElementById('roBadge');
+    roBadge.hidden = !isReadonly;
+    if (isReadonly && model.readonlyReason) roBadge.title = model.readonlyReason;
+    document.getElementById('btnSave').disabled = isReadonly;
+    document.getElementById('inpAddr').value = model.externalIntegrationServiceAddress || '';
+    document.getElementById('inpSvcSyn').value = getRuSynonym(model.synonyms);
+    document.getElementById('inpSvcComment').value = model.comment || '';
+    ['inpAddr', 'inpSvcSyn', 'inpSvcComment', 'btnAddCh'].forEach((id) => {
+      document.getElementById(id).disabled = isReadonly;
+    });
+  }
+  function renderDiagnostics() {
+    const banner = document.getElementById('diagBanner');
+    banner.replaceChildren();
+    if (!diagnostics || diagnostics.length === 0) {
+      banner.className = 'banner hidden';
+      return;
+    }
+    banner.className = 'banner';
+    for (const d of diagnostics) {
+      banner.appendChild(makeEl('div', d.severity === 'error' ? 'banner-err' : 'banner-warn', (d.severity === 'error' ? '✕ ' : '⚠ ') + d.message));
+    }
+  }
+  function renderList() {
+    const listEl = document.getElementById('chList');
+    listEl.replaceChildren();
+    const q = search.trim().toLowerCase();
+    const channels = model.channels || [];
+    if (channels.length === 0) {
+      listEl.appendChild(makeEl('div', 'empty', 'Нет каналов. Нажмите «+».'));
+      return;
+    }
+    channels.forEach((ch, idx) => {
+      if (q && !(ch.name || '').toLowerCase().includes(q) && !(ch.externalChannelName || '').toLowerCase().includes(q)) return;
+      const item = makeEl('div', 'ch-item' + (idx === selectedIdx ? ' active' : ''));
+      const top = makeEl('div', 'ch-item-top');
+      top.appendChild(makeEl('span', 'badge ' + (ch.messageDirection === 'Send' ? 'out' : 'in'), ch.messageDirection));
+      if (ch.transactioned) top.appendChild(makeEl('span', 'badge', 'Tx'));
+      top.appendChild(makeEl('span', 'ch-item-name', ch.name || '(без имени)'));
+      if (!isReadonly) {
+        top.appendChild(makeBtn('↑', 'sm', (ev) => {
+          ev.stopPropagation();
+          if (idx === 0) return;
+          const tmp = channels[idx]; channels[idx] = channels[idx - 1]; channels[idx - 1] = tmp;
+          selectedIdx = idx - 1; markDirty(); renderAll();
+        }, idx === 0));
+        top.appendChild(makeBtn('↓', 'sm', (ev) => {
+          ev.stopPropagation();
+          if (idx >= channels.length - 1) return;
+          const tmp = channels[idx]; channels[idx] = channels[idx + 1]; channels[idx + 1] = tmp;
+          selectedIdx = idx + 1; markDirty(); renderAll();
+        }, idx >= channels.length - 1));
+      }
+      item.appendChild(top);
+      item.appendChild(makeEl('div', 'ch-item-meta', ch.externalChannelName || '—'));
+      item.addEventListener('click', () => { selectedIdx = idx; renderAll(); });
+      listEl.appendChild(item);
+    });
+  }
+  function renderEditor() {
+    const pane = document.getElementById('editorPane');
+    pane.replaceChildren();
+    const channels = model.channels || [];
+    const ch = channels[selectedIdx];
+    if (!ch) {
+      const empty = makeEl('div', 'card');
+      empty.appendChild(makeEl('div', 'empty', 'Выберите или создайте канал слева.'));
+      pane.appendChild(empty);
+      return;
+    }
+
+    const card = makeEl('div', 'card');
+    const h2 = makeEl('h2', '', 'Канал: ' + (ch.name || '(новый)'));
+    h2.appendChild(makeEl('span', 'spacer'));
+    if (!isReadonly) {
+      h2.appendChild(makeBtn('Удалить', 'sm', () => {
+        channels.splice(selectedIdx, 1);
+        selectedIdx = Math.max(0, selectedIdx - 1);
+        markDirty(); renderAll();
+      }));
+    }
+    card.appendChild(h2);
+
+    const g1 = makeEl('div', 'grid2');
+    g1.appendChild(makeField('Name', makeInput(ch.name, '', (v) => { ch.name = v; markDirty(); renderList(); }, isReadonly)));
+    g1.appendChild(makeField('Синоним (ru)', makeInput(getRuSynonym(ch.synonyms), '', (v) => { ch.synonyms = setRuSynonym(ch.synonyms, v); markDirty(); }, isReadonly)));
+
+    const selDir = document.createElement('select');
+    for (const [val, label] of [['Receive', 'Receive (входящий)'], ['Send', 'Send (исходящий)']]) {
+      const opt = makeEl('option', '', label);
+      opt.value = val;
+      if (val === ch.messageDirection) opt.selected = true;
+      selDir.appendChild(opt);
+    }
+    selDir.disabled = isReadonly;
+    selDir.addEventListener('change', () => { ch.messageDirection = selDir.value; markDirty(); renderAll(); });
+
+    const g2 = makeEl('div', 'grid2');
+    g2.style.marginTop = '8px';
+    g2.appendChild(makeField('ExternalIntegrationServiceChannelName', makeInput(ch.externalChannelName, 'Область::Приложение.Канал', (v) => { ch.externalChannelName = v; markDirty(); renderList(); }, isReadonly)));
+    g2.appendChild(makeField('MessageDirection', selDir));
+
+    const isSend = ch.messageDirection === 'Send';
+    const hKey = String(ch.receiveMessageProcessing || '').trim().toLowerCase();
+    const hInfo = (!isSend && hKey) ? handlers[hKey] : undefined;
+    const hBadge = (!isSend && ch.receiveMessageProcessing)
+      ? makeEl('span', 'h-status ' + (hInfo ? 'h-ok' : 'h-miss'), hInfo ? ('BSL: стр. ' + hInfo.lineNo) : 'Не найден')
+      : null;
+
+    const procWrap = document.createElement('div');
+    procWrap.style.display = 'flex';
+    procWrap.style.gap = '6px';
+    const procInp = makeInput(ch.receiveMessageProcessing, isSend ? 'Запрещено для Send' : 'ОбработатьСообщение', (v) => { ch.receiveMessageProcessing = v; markDirty(); }, isReadonly || isSend);
+    procWrap.appendChild(procInp);
+    procWrap.appendChild(makeBtn('Открыть', 'sm', () => vscode.postMessage({ type: 'openHandler', handler: ch.receiveMessageProcessing }), isSend));
+    procWrap.appendChild(makeBtn('Создать', 'sm', () => vscode.postMessage({ type: 'createHandler', handler: ch.receiveMessageProcessing }), isSend));
+
+    const g3 = makeEl('div', 'grid2');
+    g3.style.marginTop = '8px';
+    g3.appendChild(makeField('ReceiveMessageProcessing', procWrap, hBadge));
+    g3.appendChild(makeField('Комментарий', makeInput(ch.comment, '', (v) => { ch.comment = v; markDirty(); }, isReadonly)));
+
+    const txLbl = document.createElement('label');
+    txLbl.style.display = 'inline-flex';
+    txLbl.style.alignItems = 'center';
+    txLbl.style.gap = '6px';
+    txLbl.style.marginTop = '10px';
+    const txCb = document.createElement('input');
+    txCb.type = 'checkbox';
+    txCb.checked = Boolean(ch.transactioned);
+    txCb.disabled = isReadonly;
+    txCb.addEventListener('change', () => { ch.transactioned = txCb.checked; markDirty(); renderList(); });
+    txLbl.appendChild(txCb);
+    txLbl.appendChild(document.createTextNode(' Transactioned (транзакционная обработка)'));
+
+    card.appendChild(g1);
+    card.appendChild(g2);
+    card.appendChild(g3);
+    card.appendChild(txLbl);
+    if (isSend) {
+      card.appendChild(makeEl('div', 'hint', 'Ограничение платформы 1С: для исходящего канала (Send) обработчик ReceiveMessageProcessing должен быть пустым.'));
+    }
+    pane.appendChild(card);
+  }
+  function renderAll() {
+    renderHeader();
+    renderDiagnostics();
+    renderList();
+    renderEditor();
+  }
+
+  document.getElementById('inpAddr').addEventListener('input', (e) => { model.externalIntegrationServiceAddress = e.target.value; markDirty(); });
+  document.getElementById('inpSvcSyn').addEventListener('input', (e) => { model.synonyms = setRuSynonym(model.synonyms, e.target.value); markDirty(); });
+  document.getElementById('inpSvcComment').addEventListener('input', (e) => { model.comment = e.target.value; markDirty(); });
+  document.getElementById('inpSearch').addEventListener('input', (e) => { search = e.target.value; renderList(); });
+  document.getElementById('btnAddCh').addEventListener('click', () => {
+    const idx = model.channels.length + 1;
+    model.channels.push({
+      id: '', name: 'Channel' + idx, synonyms: [], comment: '',
+      externalChannelName: '', messageDirection: 'Receive',
+      receiveMessageProcessing: 'ProcessChannel' + idx, transactioned: true,
+    });
+    selectedIdx = model.channels.length - 1;
+    markDirty(); renderAll();
+  });
+  document.getElementById('btnSave').addEventListener('click', () => {
+    vscode.postMessage({ type: 'save', model, filePath: initial.filePath, generation: initial.generation });
+  });
+  document.getElementById('btnRefresh').addEventListener('click', () => vscode.postMessage({ type: 'refreshHandlers' }));
+  document.getElementById('btnCopy').addEventListener('click', () => vscode.postMessage({ type: 'copyContract', model }));
+  document.getElementById('btnModule').addEventListener('click', () => vscode.postMessage({ type: 'openModule' }));
+  document.getElementById('btnXml').addEventListener('click', () => vscode.postMessage({ type: 'openXml' }));
+
+  window.addEventListener('message', (event) => {
+    const msg = event.data;
+    if (!msg) return;
+    if (msg.type === 'saveResult') {
+      diagnostics = msg.diagnostics || [];
+      if (msg.ok) {
+        document.getElementById('dirtyBadge').hidden = true;
+        if (msg.model) model = msg.model;
+        if (msg.handlers) handlers = msg.handlers;
+        setStatus('Сохранено.', 'ok');
+      } else {
+        setStatus(msg.error || 'Ошибка сохранения.', 'err');
+      }
+      renderAll();
+    } else if (msg.type === 'handlersUpdated') {
+      handlers = msg.handlers || {};
+      diagnostics = msg.diagnostics || [];
+      setStatus('Список обработчиков BSL обновлён.', 'ok');
+      renderAll();
+    }
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

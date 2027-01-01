@@ -613,6 +613,37 @@ export function registerEditorCommands(deps: RegisterEditorCommandsDeps): vscode
     }
   );
 
+  const editIntegrationServiceCommand = vscode.commands.registerCommand(
+    '1c-metadata-tree.editIntegrationService',
+    async (node?: TreeNode) => {
+      const selected = getSelectedNode(state, node);
+      if (!selected) {
+        vscode.window.showWarningMessage('Выберите сервис интеграции в дереве метаданных.');
+        return;
+      }
+      let cursor: TreeNode | undefined = selected;
+      let initialChannelName: string | undefined;
+      while (cursor && cursor.type !== MetadataType.IntegrationService) {
+        if (cursor.type === MetadataType.IntegrationServiceChannel && !initialChannelName) {
+          initialChannelName = cursor.name;
+        }
+        cursor = cursor.parent;
+      }
+      if (!cursor?.filePath) {
+        vscode.window.showWarningMessage('Выберите сервис интеграции или канал в дереве метаданных.');
+        return;
+      }
+      try {
+        await state.integrationServiceEditorProvider.show(cursor, initialChannelName);
+      } catch (err) {
+        Logger.error('Failed to open IntegrationService editor', err);
+        vscode.window.showErrorMessage(
+          `CDT 41: ошибка открытия редактора сервиса интеграции: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
+  );
+
   const editXdtoPackageSchemaCommand = vscode.commands.registerCommand(
     '1c-metadata-tree.editXdtoPackageSchema',
     async (node?: TreeNode) => {
@@ -891,6 +922,7 @@ export function registerEditorCommands(deps: RegisterEditorCommandsDeps): vscode
     editXdtoPackageSchemaCommand,
     editHttpServiceCommand,
     editWebServiceCommand,
+    editIntegrationServiceCommand,
     exportXdtoPackageToXsdCommand,
     importXsdIntoXdtoPackageCommand,
     importXsdAsNewXdtoPackageCommand,

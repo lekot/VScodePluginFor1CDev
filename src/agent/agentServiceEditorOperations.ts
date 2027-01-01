@@ -1,7 +1,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { AgentResult, ConfigurationScopedParams } from './types';
-import { resolveAgentPath } from './agentPathResolver';
+import { parseSourceAddress, resolveAgentPath } from './agentPathResolver';
+import {
+  httpServicePatchSchema,
+  integrationServicePatchSchema,
+  webServicePatchSchema,
+} from './mcpAdapter/catalog/serviceEditorTools';
 import { hashContent } from '../services/configurationSession/atomicFileStorage';
 import { getConfigurationMutationEngine } from '../services/configurationSession/ConfigurationMutationEngine';
 import { unwrapMutationReceipt } from '../services/configurationSession/mutationReceiptError';
@@ -33,6 +38,21 @@ import type {
   WebServiceReuseSessions,
   WebServiceXdtoPackageRef,
 } from '../webServiceEditor/webServiceTypes';
+import {
+  parseIntegrationServiceXml,
+  serializeIntegrationServiceDesignerXml,
+} from '../integrationServiceEditor/integrationServiceXmlCodec';
+import { validateIntegrationServiceModel } from '../integrationServiceEditor/integrationServiceValidator';
+import {
+  inspectIntegrationServiceHandlers,
+  resolveIntegrationServiceModulePath,
+} from '../integrationServiceEditor/integrationServiceModuleLink';
+import type {
+  IntegrationServiceChannelModel,
+  IntegrationServiceDiagnostic,
+  IntegrationServiceHandlerInfo,
+  IntegrationServiceModel,
+} from '../integrationServiceEditor/integrationServiceTypes';
 
 export interface AgentHttpServiceGetParams extends ConfigurationScopedParams {
   path: string;
@@ -450,4 +470,193 @@ export async function updateWebServiceForAgent(
     serialize: serializeWebServiceDesignerXml,
     buildResult: (args) => ({ ...args, endpoint: buildSoapEndpointPreview(args.model.descriptorFileName, args.model.name) }),
   });
+}
+
+export interface AgentIntegrationServiceGetParams extends ConfigurationScopedParams {
+  path: string;
+}
+
+export interface AgentIntegrationServiceUpdateParams extends ConfigurationScopedParams {
+  path: string;
+  ifRev?: string;
+  dryRun?: boolean;
+  synonyms?: readonly LocalizedTextEntry[];
+  comment?: string;
+  externalIntegrationServiceAddress?: string;
+  channels?: readonly IntegrationServiceChannelModel[];
+}
+
+export interface AgentIntegrationServiceGetResult {
+  readonly path: string;
+  readonly filePath: string;
+  readonly rev: string;
+  readonly model: IntegrationServiceModel;
+  readonly handlers: Readonly<Record<string, IntegrationServiceHandlerInfo>>;
+  readonly diagnostics: readonly IntegrationServiceDiagnostic[];
+}
+
+export interface AgentIntegrationServiceUpdateResult {
+  readonly path: string;
+  readonly filePath: string;
+  readonly rev: string;
+  readonly previousRev: string;
+  readonly dryRun: boolean;
+  readonly changed: boolean;
+  readonly model: IntegrationServiceModel;
+  readonly diagnostics: readonly IntegrationServiceDiagnostic[];
+}
+
+/** Reads an IntegrationService model, channel handlers, and platform validation diagnostics. */
+export async function getIntegrationServiceForAgent(
+  configRoot: string,
+  params: AgentIntegrationServiceGetParams,
+): Promise<AgentResult<AgentIntegrationServiceGetResult>> {
+  try {
+    const target = resolveServiceFilePath(configRoot, params.path, ['IntegrationService']);
+    if (!fs.existsSync(target.filePath)) {
+      return { success: false, code: 'NOT_FOUND', error: `Файл сервиса интеграции не найден: ${target.filePath}` };
+    }
+    const xml = fs.readFileSync(target.filePath, 'utf8');
+    const model = parseIntegrationServiceXml(xml, target.filePath);
+    const modulePath = resolveIntegrationServiceModulePath(target.filePath, model.name || target.objectName);
+    const handlerMap = inspectIntegrationServiceHandlers(modulePath);
+    return {
+      success: true,
+      data: {
+        path: params.path,
+        filePath: target.filePath,
+        rev: hashContent(xml),
+        model,
+        handlers: Object.fromEntries(handlerMap.entries()),
+        diagnostics: validateIntegrationServiceModel(model, new Set(handlerMap.keys())),
+      },
+    };
+  } catch (err) {
+    return { success: false, code: 'INVALID_ARGUMENTS', error: formatError(err) };
+  }
+}
+
+/** Updates an IntegrationService Designer XML losslessly via ConfigurationMutationEngine with CAS/dryRun support. */
+export async function updateIntegrationServiceForAgent(
+  configRoot: string,
+  params: AgentIntegrationServiceUpdateParams,
+): Promise<AgentResult<AgentIntegrationServiceUpdateResult>> {
+  return executeServiceUpdate<IntegrationServiceModel, IntegrationServiceDiagnostic, AgentIntegrationServiceUpdateResult>({
+    label: 'сервиса интеграции',
+    allowedTag: 'IntegrationService',
+    mutationKind: 'agent.integrationService.update',
+    configRoot,
+    agentPath: params.path,
+    ifRev: params.ifRev,
+    dryRun: params.dryRun,
+    parseEditable: (xml, filePath) => {
+      const model = parseIntegrationServiceXml(xml, filePath);
+      return model.mode === 'readonly' ? { readonlyReason: model.readonlyReason } : { model };
+    },
+    mergeModel: (current) => ({
+      ...current,
+      ...(params.synonyms !== undefined ? { synonyms: params.synonyms } : {}),
+      ...(params.comment !== undefined ? { comment: params.comment } : {}),
+      ...(params.externalIntegrationServiceAddress !== undefined
+        ? { externalIntegrationServiceAddress: params.externalIntegrationServiceAddress }
+        : {}),
+      ...(params.channels !== undefined ? { channels: params.channels } : {}),
+    }),
+    resolveModulePath: resolveIntegrationServiceModulePath,
+    inspectHandlers: inspectIntegrationServiceHandlers,
+    validate: validateIntegrationServiceModel,
+    serialize: serializeIntegrationServiceDesignerXml,
+    buildResult: (args) => args,
+  });
+}
+
+export interface AgentObjectModelGetParams extends ConfigurationScopedParams {
+  path: string;
+}
+
+export interface AgentObjectModelUpdateParams extends ConfigurationScopedParams {
+  path: string;
+  ifRev?: string;
+  dryRun?: boolean;
+  patch: Record<string, unknown>;
+}
+
+function extractRootTag(agentPath: string): string | undefined {
+  try {
+    const { dotPath } = parseSourceAddress(agentPath);
+    const segments = dotPath.split('.');
+    return segments.length === 2 ? segments[0] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Unified polymorphic reader for specialized 1C metadata object models (HTTPService, WebService, WSReference, IntegrationService). */
+export async function getObjectModelForAgent(
+  configRoot: string,
+  params: AgentObjectModelGetParams,
+): Promise<AgentResult<AgentHttpServiceGetResult | AgentWebServiceGetResult | AgentIntegrationServiceGetResult>> {
+  const rootTag = extractRootTag(params.path);
+  switch (rootTag) {
+    case 'HTTPService':
+      return getHttpServiceForAgent(configRoot, params);
+    case 'WebService':
+    case 'WSReference':
+      return getWebServiceForAgent(configRoot, params);
+    case 'IntegrationService':
+      return getIntegrationServiceForAgent(configRoot, params);
+    default:
+      return {
+        success: false,
+        code: 'INVALID_ARGUMENTS',
+        error: `Неподдерживаемый тип объекта для cdt_object_model_get: "${params.path}".`,
+      };
+  }
+}
+
+/** Unified polymorphic lossless updater for specialized 1C metadata object models with strict per-type patch validation. */
+export async function updateObjectModelForAgent(
+  configRoot: string,
+  params: AgentObjectModelUpdateParams,
+): Promise<AgentResult<AgentHttpServiceUpdateResult | AgentWebServiceUpdateResult | AgentIntegrationServiceUpdateResult>> {
+  const rootTag = extractRootTag(params.path);
+  const rawPatch = params.patch;
+  switch (rootTag) {
+    case 'HTTPService': {
+      const parsed = httpServicePatchSchema.safeParse(rawPatch);
+      if (!parsed.success) {
+        return { success: false, code: 'INVALID_ARGUMENTS', error: `Некорректный patch для HTTPService: ${parsed.error.message}` };
+      }
+      return updateHttpServiceForAgent(configRoot, {
+        ...params,
+        ...(parsed.data as Partial<AgentHttpServiceUpdateParams>),
+      });
+    }
+    case 'WebService': {
+      const parsed = webServicePatchSchema.safeParse(rawPatch);
+      if (!parsed.success) {
+        return { success: false, code: 'INVALID_ARGUMENTS', error: `Некорректный patch для WebService: ${parsed.error.message}` };
+      }
+      return updateWebServiceForAgent(configRoot, {
+        ...params,
+        ...(parsed.data as Partial<AgentWebServiceUpdateParams>),
+      });
+    }
+    case 'IntegrationService': {
+      const parsed = integrationServicePatchSchema.safeParse(rawPatch);
+      if (!parsed.success) {
+        return { success: false, code: 'INVALID_ARGUMENTS', error: `Некорректный patch для IntegrationService: ${parsed.error.message}` };
+      }
+      return updateIntegrationServiceForAgent(configRoot, {
+        ...params,
+        ...(parsed.data as Partial<AgentIntegrationServiceUpdateParams>),
+      });
+    }
+    default:
+      return {
+        success: false,
+        code: 'INVALID_ARGUMENTS',
+        error: `Неподдерживаемый тип объекта для cdt_object_model_update: "${params.path}".`,
+      };
+  }
 }

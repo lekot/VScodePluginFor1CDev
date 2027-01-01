@@ -4,8 +4,12 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   getHttpServiceForAgent,
+  getIntegrationServiceForAgent,
+  getObjectModelForAgent,
   getWebServiceForAgent,
   updateHttpServiceForAgent,
+  updateIntegrationServiceForAgent,
+  updateObjectModelForAgent,
   updateWebServiceForAgent,
 } from '../../src/agent/agentServiceEditorOperations';
 import {
@@ -214,5 +218,108 @@ suite('Agent service editor operations (HTTPService + WebService)', () => {
     assert.strictEqual(refGot.data?.document.kind, 'wsReference');
     const refWrite = await updateWebServiceForAgent(root, { path: 'WSReference.ExtRef' });
     assert.strictEqual(refWrite.success, false);
+  });
+
+  test('getIntegrationService and updateIntegrationService enforce platform limits and lossless CAS save', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), '1cv-agent-is-'));
+    tempDirs.push(root);
+    const isXml = `\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r\n<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20">\r\n\t<IntegrationService uuid="66666666-6666-4666-8666-666666666666">\r\n\t\t<InternalInfo/>\r\n\t\t<Properties>\r\n\t\t\t<Name>Bus</Name>\r\n\t\t\t<Synonym/>\r\n\t\t\t<Comment>OldIs</Comment>\r\n\t\t\t<ExternalIntegrationServiceAddress>https://bus.test</ExternalIntegrationServiceAddress>\r\n\t\t\t<CustomIsProp>KeepIs</CustomIsProp>\r\n\t\t</Properties>\r\n\t\t<ChildObjects/>\r\n\t</IntegrationService>\r\n</MetaDataObject>`;
+    const isPath = path.join(root, 'IntegrationServices', 'Bus.xml');
+    fs.mkdirSync(path.dirname(isPath), { recursive: true });
+    fs.writeFileSync(isPath, isXml, 'utf8');
+
+    const badPath = await getIntegrationServiceForAgent(root, { path: 'HTTPService.Api' });
+    assert.strictEqual(badPath.success, false);
+
+    const got = await getIntegrationServiceForAgent(root, { path: 'IntegrationService.Bus' });
+    assert.strictEqual(got.success, true);
+
+    const invalidSend = await updateIntegrationServiceForAgent(root, {
+      path: 'IntegrationService.Bus',
+      channels: [{
+        id: '', name: 'OutCh', synonyms: [], comment: '',
+        externalChannelName: 'Main::Out', messageDirection: 'Send',
+        receiveMessageProcessing: 'Forbidden', transactioned: false,
+      }],
+    });
+    assert.strictEqual(invalidSend.success, false);
+    assert.strictEqual(invalidSend.code, 'VALIDATION_ERROR');
+
+    const updated = await updateIntegrationServiceForAgent(root, {
+      path: 'IntegrationService.Bus',
+      ifRev: got.data?.rev,
+      comment: 'NewIs',
+      channels: [{
+        id: '', name: 'InCh', synonyms: [], comment: '',
+        externalChannelName: 'Main::In', messageDirection: 'Receive',
+        receiveMessageProcessing: 'HandleIn', transactioned: true,
+      }],
+    });
+    assert.strictEqual(updated.success, true);
+    const disk = fs.readFileSync(isPath, 'utf8');
+    assert.strictEqual(disk.charCodeAt(0), 0xfeff);
+    assert.ok(disk.includes('<CustomIsProp>KeepIs</CustomIsProp>'));
+    assert.ok(disk.includes('IntegrationServiceChannelManager.Bus.InCh'));
+
+    const conflict = await updateIntegrationServiceForAgent(root, {
+      path: 'IntegrationService.Bus',
+      ifRev: 'stale',
+      comment: 'Nope',
+    });
+    assert.strictEqual(conflict.success, false);
+    assert.strictEqual(conflict.code, 'CONFLICT');
+  });
+
+  test('unified objectModel.get and objectModel.update dispatch across HTTPService, WebService, WSReference, IntegrationService and enforce strict patch schemas', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), '1cv-agent-om-'));
+    tempDirs.push(root);
+    const httpPath = path.join(root, 'HTTPServices', 'Api.xml');
+    const wsPath = path.join(root, 'WebServices', 'SoapApi.xml');
+    const refPath = path.join(root, 'WSReferences', 'ExtRef.xml');
+    const isPath = path.join(root, 'IntegrationServices', 'Bus.xml');
+    fs.mkdirSync(path.dirname(httpPath), { recursive: true });
+    fs.mkdirSync(path.dirname(wsPath), { recursive: true });
+    fs.mkdirSync(path.dirname(refPath), { recursive: true });
+    fs.mkdirSync(path.dirname(isPath), { recursive: true });
+    fs.writeFileSync(httpPath, HTTP_XML, 'utf8');
+    fs.writeFileSync(wsPath, WS_XML, 'utf8');
+    fs.writeFileSync(refPath, WSREF_XML, 'utf8');
+    fs.writeFileSync(isPath, `\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r\n<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.20">\r\n\t<IntegrationService uuid="66666666-6666-4666-8666-666666666666">\r\n\t\t<InternalInfo/>\r\n\t\t<Properties><Name>Bus</Name><Synonym/><Comment/><ExternalIntegrationServiceAddress>https://bus.test</ExternalIntegrationServiceAddress></Properties>\r\n\t\t<ChildObjects/>\r\n\t</IntegrationService>\r\n</MetaDataObject>`, 'utf8');
+
+    assert.strictEqual((await getObjectModelForAgent(root, { path: 'HTTPService.Api' })).success, true);
+    assert.strictEqual((await getObjectModelForAgent(root, { path: 'WebService.SoapApi' })).success, true);
+    assert.strictEqual((await getObjectModelForAgent(root, { path: 'WSReference.ExtRef' })).success, true);
+    assert.strictEqual((await getObjectModelForAgent(root, { path: 'IntegrationService.Bus' })).success, true);
+    assert.strictEqual((await getObjectModelForAgent(root, { path: 'Catalog.Goods' })).code, 'INVALID_ARGUMENTS');
+    assert.strictEqual((await updateObjectModelForAgent(root, { path: 'WSReference.ExtRef', patch: {} })).code, 'INVALID_ARGUMENTS');
+
+    // Strict patch rejects unknown properties before writing disk
+    const badPatch = await updateObjectModelForAgent(root, {
+      path: 'HTTPService.Api',
+      patch: { unknownField: true },
+    });
+    assert.strictEqual(badPatch.success, false);
+    assert.strictEqual(badPatch.code, 'INVALID_ARGUMENTS');
+
+    const okHttp = await updateObjectModelForAgent(root, {
+      path: 'HTTPService.Api',
+      dryRun: true,
+      patch: { rootURL: 'api/v3' },
+    });
+    assert.strictEqual(okHttp.success, true);
+
+    const okWs = await updateObjectModelForAgent(root, {
+      path: 'WebService.SoapApi',
+      dryRun: true,
+      patch: { descriptorFileName: 'soap_v3.1cws' },
+    });
+    assert.strictEqual(okWs.success, true);
+
+    const okIs = await updateObjectModelForAgent(root, {
+      path: 'IntegrationService.Bus',
+      dryRun: true,
+      patch: { comment: 'Unified' },
+    });
+    assert.strictEqual(okIs.success, true);
   });
 });
