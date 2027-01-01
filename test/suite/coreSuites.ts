@@ -372,6 +372,7 @@ export const coreSuiteFiles: string[] = [
   'suite/externalDataSourceEditor.test.js',
   'suite/businessProcessEditor.test.js',
   'suite/taskEditor.test.js',
+  'suite/localizationEditor.test.js',
   'suite/agentServiceEditor.test.js',
   'suite/xdtoPackageWebviewContent.test.js',
   'suite/xdtoXsdConverter.test.js',

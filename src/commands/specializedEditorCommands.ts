@@ -184,6 +184,37 @@ export function registerSpecializedEditorCommands(state: EditorCommandsContext):
     },
   );
 
+  const editLocalizationCommand = vscode.commands.registerCommand(
+    '1c-metadata-tree.editLocalization',
+    async (node?: TreeNode) => {
+      const selected = getSelectedNode(state, node);
+      if (!selected) {
+        vscode.window.showWarningMessage('Выберите объект метаданных или язык в дереве.');
+        return;
+      }
+      let cursor: TreeNode | undefined = selected;
+      let initialFilter: string | undefined;
+      while (cursor && !cursor.filePath) {
+        if (!initialFilter && cursor.name) {
+          initialFilter = cursor.name;
+        }
+        cursor = cursor.parent;
+      }
+      if (!cursor?.filePath || (!cursor.filePath.toLocaleLowerCase('en-US').endsWith('.xml') && !cursor.filePath.toLocaleLowerCase('en-US').endsWith('.mdo'))) {
+        vscode.window.showWarningMessage('Выберите объект метаданных или язык с XML/MDO-файлом в дереве.');
+        return;
+      }
+      try {
+        await state.localizationEditorProvider.show(cursor, initialFilter);
+      } catch (err) {
+        Logger.error('Failed to open Localization editor', err);
+        vscode.window.showErrorMessage(
+          `CDT 41: ошибка открытия редактора локализации: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
   return [
     editHttpServiceCommand,
     editWebServiceCommand,
@@ -191,5 +222,6 @@ export function registerSpecializedEditorCommands(state: EditorCommandsContext):
     editExternalDataSourceCommand,
     editBusinessProcessCommand,
     editTaskAddressingCommand,
+    editLocalizationCommand,
   ];
 }

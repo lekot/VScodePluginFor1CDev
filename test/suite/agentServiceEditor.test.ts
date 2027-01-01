@@ -7,6 +7,7 @@ import {
   getExternalDataSourceForAgent,
   getHttpServiceForAgent,
   getIntegrationServiceForAgent,
+  getLocalizationForAgent,
   getObjectModelForAgent,
   getTaskForAgent,
   getWebServiceForAgent,
@@ -14,6 +15,7 @@ import {
   updateExternalDataSourceForAgent,
   updateHttpServiceForAgent,
   updateIntegrationServiceForAgent,
+  updateLocalizationForAgent,
   updateObjectModelForAgent,
   updateTaskForAgent,
   updateWebServiceForAgent,
@@ -423,5 +425,59 @@ suite('Agent service editor operations (HTTPService + WebService)', () => {
     });
     assert.strictEqual(taskSaved.success, true);
     assert.ok(fs.readFileSync(taskPath, 'utf8').includes('<Comment>UpdatedTask</Comment>'));
+
+    // Localization unified MCP dispatch (Language.* and arbitrary object with aspect="localization")
+    const langDir = path.join(root, 'Languages');
+    fs.mkdirSync(langDir, { recursive: true });
+    const ruPath = path.join(langDir, 'Русский.xml');
+    const enPath = path.join(langDir, 'Английский.xml');
+    fs.writeFileSync(path.join(root, 'Configuration.xml'), '<?xml version="1.0" encoding="UTF-8"?><MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration><Properties><Name>TestCfg</Name><DefaultLanguage>Language.Русский</DefaultLanguage></Properties><ChildObjects/></Configuration></MetaDataObject>', 'utf8');
+    fs.writeFileSync(ruPath, `\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r\n<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20">\r\n\t<Language uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Русский</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Русский</v8:content></v8:item></Synonym><Comment/><LanguageCode>ru</LanguageCode></Properties></Language>\r\n</MetaDataObject>`, 'utf8');
+    fs.writeFileSync(enPath, `\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r\n<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20">\r\n\t<Language uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Английский</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Английский</v8:content></v8:item></Synonym><Comment/><LanguageCode>en</LanguageCode></Properties></Language>\r\n</MetaDataObject>`, 'utf8');
+    const catPath = path.join(root, 'Catalogs', 'Items.xml');
+    fs.mkdirSync(path.dirname(catPath), { recursive: true });
+    fs.writeFileSync(catPath, `\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r\n<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20">\r\n\t<Catalog uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Items</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Номенклатура</v8:content></v8:item><v8:item><v8:lang>de</v8:lang><v8:content>Artikel</v8:content></v8:item></Synonym><Comment/></Properties><ChildObjects/></Catalog>\r\n</MetaDataObject>`, 'utf8');
+
+    const langGot = await getObjectModelForAgent(root, { path: 'Language.Английский' });
+    assert.strictEqual(langGot.success, true);
+    assert.strictEqual((await updateObjectModelForAgent(root, { path: 'Language.Английский', patch: { bad: 1 } })).code, 'INVALID_ARGUMENTS');
+    assert.strictEqual((await updateLocalizationForAgent(root, { path: 'Language.Английский', ifRev: 'stale', comment: 'No' })).code, 'CONFLICT');
+    const langSaved = await updateObjectModelForAgent(root, {
+      path: 'Language.Английский',
+      ifRev: langGot.data?.rev,
+      patch: { comment: 'EN updated' },
+    });
+    assert.strictEqual(langSaved.success, true);
+    assert.ok(fs.readFileSync(enPath, 'utf8').includes('<Comment>EN updated</Comment>'));
+
+    const catLocGot = await getObjectModelForAgent(root, { path: 'Catalog.Items', aspect: 'localization' });
+    assert.strictEqual(catLocGot.success, true);
+    assert.strictEqual((await getLocalizationForAgent(root, { path: 'Catalog.NoSuch' })).code, 'NOT_FOUND');
+    assert.strictEqual(
+      (await updateObjectModelForAgent(root, {
+        path: 'Catalog.Items',
+        aspect: 'localization',
+        patch: { entries: [{ key: 'NoSuchSlot', values: [] }] },
+      })).code,
+      'INVALID_ARGUMENTS',
+    );
+    const catLocDry = await updateObjectModelForAgent(root, {
+      path: 'Catalog.Items',
+      aspect: 'localization',
+      dryRun: true,
+      patch: { entries: [{ key: 'Synonym', values: [{ lang: 'ru', content: 'Товары' }, { lang: 'en', content: 'Items' }] }] },
+    });
+    assert.strictEqual(catLocDry.success, true);
+    const catLocSaved = await updateObjectModelForAgent(root, {
+      path: 'Catalog.Items',
+      aspect: 'localization',
+      ifRev: catLocGot.data?.rev,
+      patch: { entries: [{ key: 'Synonym', values: [{ lang: 'ru', content: 'Товары' }, { lang: 'en', content: 'Items' }] }] },
+    });
+    assert.strictEqual(catLocSaved.success, true);
+    const catAfter = fs.readFileSync(catPath, 'utf8');
+    assert.ok(catAfter.includes('<v8:content>Товары</v8:content>'));
+    assert.ok(catAfter.includes('<v8:content>Items</v8:content>'));
+    assert.ok(catAfter.includes('<v8:content>Artikel</v8:content>'), 'MCP partial update must preserve unknown language de');
   });
 });

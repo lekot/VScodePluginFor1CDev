@@ -60,6 +60,7 @@ import { IntegrationServiceEditorProvider } from '../integrationServiceEditor';
 import { ExternalDataSourceEditorProvider } from '../externalDataSourceEditor';
 import { BusinessProcessEditorProvider } from '../businessProcessEditor';
 import { TaskEditorProvider } from '../taskEditor';
+import { LocalizationEditorProvider } from '../localizationEditor';
 import { FormEditorProvider } from '../formEditor/formEditorProvider';
 import { MxlPreviewProvider } from '../mxlPreview/mxlPreviewProvider';
 import {
@@ -698,6 +699,7 @@ export class ExtensionCompositionRoot implements vscode.Disposable {
     this.registerHandle('externalDataSourceEditorProvider', new ExternalDataSourceEditorProvider(this.context));
     this.registerHandle('businessProcessEditorProvider', new BusinessProcessEditorProvider(this.context));
     this.registerHandle('taskEditorProvider', new TaskEditorProvider(this.context));
+    this.registerHandle('localizationEditorProvider', new LocalizationEditorProvider(this.context));
 
     const propertiesProvider = new PropertiesProvider(
       this.context,

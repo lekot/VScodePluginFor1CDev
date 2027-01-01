@@ -17,6 +17,7 @@ const sources = [
   'src/externalDataSourceEditor/externalDataSourceWebview.html',
   'src/businessProcessEditor/businessProcessWebview.html',
   'src/taskEditor/taskWebview.html',
+  'src/localizationEditor/localizationWebview.html',
   'src/xdtoPackageCompare/xdtoPackageCompareWebview.html',
   'src/compareMerge/configCompareWebview.html',
   'src/queryBuilder/ui/queryBuilderWebview.html',
