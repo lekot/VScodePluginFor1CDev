@@ -55,27 +55,44 @@ suite('Localization editor (Issue #31 Slice 7)', () => {
     setConfigurationMutationEngine(prevEngine);
   });
 
-  test('parses real UH Language and Catalog fixtures and round-trips byte-identically on no-op', () => {
+  test('parses tracked Language and multilingual Catalog fixtures and round-trips byte-identically on no-op', () => {
+    const trackedLang = path.resolve('FormatSamples/empty_conf/Languages/Русский.xml');
+    const langRaw = fs.readFileSync(trackedLang, 'utf8');
+    const langCtx = inspectLocalizationWorkspaceContext(trackedLang);
+    const langModel = parseLocalizationXml(langRaw, trackedLang, langCtx);
+    assert.strictEqual(langModel.mode, 'editable');
+    assert.strictEqual(langModel.format, 'designer');
+    assert.strictEqual(langModel.objectTag, 'Language');
+    assert.strictEqual(serializeLocalizationDesignerXml(langModel, langRaw), langRaw);
+
+    const ws = makeWorkspace();
+    try {
+      const catRaw = fs.readFileSync(ws.catPath, 'utf8');
+      const catCtx = inspectLocalizationWorkspaceContext(ws.catPath);
+      const catModel = parseLocalizationXml(catRaw, ws.catPath, catCtx);
+      assert.strictEqual(catModel.mode, 'editable');
+      assert.strictEqual(catModel.format, 'designer');
+      assert.strictEqual(serializeLocalizationDesignerXml(catModel, catRaw), catRaw);
+      assert.ok(catModel.entries.some((e) => e.key === 'Synonym' && e.tagName === 'Synonym'));
+      assert.ok(catModel.entries.some((e) => e.key === 'ObjectPresentation'));
+      assert.ok(catModel.entries.some((e) => e.key === 'Attribute.Title.ToolTip'));
+      assert.ok(catModel.entries.some((e) => e.scope === 'standardAttribute' && e.tagName.startsWith('xr:')));
+    } finally {
+      fs.rmSync(ws.root, { recursive: true, force: true });
+    }
+
+    // Extra local-only UH fixtures check when present on developer machine
     const sampleRu = path.resolve('FormatSamples/uh/Languages/Русский.xml');
     const sampleEn = path.resolve('FormatSamples/uh/Languages/Английский.xml');
     const sampleCat = path.resolve('FormatSamples/uh/Catalogs/АвансовыйОтчетПрисоединенныеФайлы.xml');
-    for (const filePath of [sampleRu, sampleEn, sampleCat]) {
-      const raw = fs.readFileSync(filePath, 'utf8');
-      const ctx = inspectLocalizationWorkspaceContext(filePath);
-      const model = parseLocalizationXml(raw, filePath, ctx);
-      assert.strictEqual(model.mode, 'editable');
-      assert.strictEqual(model.format, 'designer');
-      assert.ok(model.entries.length > 0, `expected localized entries in ${filePath}`);
-      const serialized = serializeLocalizationDesignerXml(model, raw);
-      assert.strictEqual(serialized, raw, `expected byte-identical no-op round-trip for ${filePath}`);
+    if (fs.existsSync(sampleRu) && fs.existsSync(sampleEn) && fs.existsSync(sampleCat)) {
+      for (const filePath of [sampleRu, sampleEn, sampleCat]) {
+        const raw = fs.readFileSync(filePath, 'utf8');
+        const ctx = inspectLocalizationWorkspaceContext(filePath);
+        const model = parseLocalizationXml(raw, filePath, ctx);
+        assert.strictEqual(serializeLocalizationDesignerXml(model, raw), raw, `expected byte-identical no-op for ${filePath}`);
+      }
     }
-
-    const catRaw = fs.readFileSync(sampleCat, 'utf8');
-    const catModel = parseLocalizationXml(catRaw, sampleCat, inspectLocalizationWorkspaceContext(sampleCat));
-    assert.ok(catModel.entries.some((e) => e.key === 'Synonym' && e.tagName === 'Synonym'));
-    assert.ok(catModel.entries.some((e) => e.key === 'ObjectPresentation'));
-    assert.ok(catModel.entries.some((e) => e.key === 'Attribute.Автор.ToolTip'));
-    assert.ok(catModel.entries.some((e) => e.scope === 'standardAttribute' && e.tagName.startsWith('xr:')));
   });
 
   test('preserves unknown languages, xr: prefixes, comments, self-closing tags, BOM/CRLF, and supports explicit removal', () => {
