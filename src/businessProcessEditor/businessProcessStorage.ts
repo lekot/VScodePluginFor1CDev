@@ -1,8 +1,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { hashContent } from '../services/configurationSession/atomicFileStorage';
-import { getConfigurationMutationEngine } from '../services/configurationSession/ConfigurationMutationEngine';
-import type { MutationPlan, MutationStep } from '../services/configurationSession/mutationPlan';
+import type { MutationStep } from '../services/configurationSession/mutationPlan';
+import {
+  executeBundleMutationPlan,
+  type BundleCommitResult,
+} from '../utils/serviceEditor/multiFileBundleHelper';
 import type { BusinessProcessAffectedFile, BusinessProcessModel } from './businessProcessTypes';
 import { serializeFlowchartDesignerXml } from './businessProcessFlowchartCodec';
 import {
@@ -26,16 +29,7 @@ export interface BusinessProcessCommitOptions {
   readonly session?: { readonly id: string; readonly generation: number };
 }
 
-export interface BusinessProcessCommitResult {
-  readonly status: 'committed' | 'dryRun' | 'conflict' | 'error';
-  readonly rev: string;
-  readonly previousRev: string;
-  readonly changed: boolean;
-  readonly affectedFiles: readonly BusinessProcessAffectedFile[];
-  readonly model?: BusinessProcessModel;
-  readonly code?: string;
-  readonly message?: string;
-}
+export type BusinessProcessCommitResult = BundleCommitResult<BusinessProcessModel, BusinessProcessAffectedFile>;
 
 export function resolveBusinessProcessFlowchartPath(rootFilePath: string, bpName: string): string {
   const baseName = bpName || path.basename(rootFilePath, path.extname(rootFilePath));
@@ -136,52 +130,19 @@ export async function planAndCommitBusinessProcess(
   }
 
   const nextRev = computeBusinessProcessRevision(nextRootXml, nextFlowchartXml);
-  const changed = affectedFiles.length > 0;
   const parsedNext = parseBusinessProcessBundle(nextRootXml, nextFlowchartXml, rootFilePath, current.flowchartPath);
 
-  if (options.dryRun) {
-    return { status: 'dryRun', rev: nextRev, previousRev: current.rev, changed, affectedFiles, model: parsedNext };
-  }
-  if (!changed) {
-    return { status: 'committed', rev: current.rev, previousRev: current.rev, changed: false, affectedFiles: [], model: parsedNext };
-  }
-
-  const snapshot: BusinessProcessDiskSnapshot = {
+  return executeBundleMutationPlan({
     rootFilePath,
-    flowchartPath: current.flowchartPath,
-    rootXml: nextRootXml,
-    flowchartXml: nextFlowchartXml,
-    rev: nextRev,
-    model: parsedNext,
-  };
-  const plan: MutationPlan<BusinessProcessDiskSnapshot> = { kind: options.kind, steps, result: snapshot };
-  const receipt = await getConfigurationMutationEngine().executePlan(
-    rootFilePath,
-    { kind: options.kind, resourcePath: rootFilePath, session: options.session },
-    () => plan,
-  );
-
-  if (receipt.status === 'conflict') {
-    return {
-      status: 'conflict',
-      code: receipt.code ?? 'PLAN_CONFLICT',
-      rev: current.rev,
-      previousRev: current.rev,
-      changed: false,
-      affectedFiles: [],
-      message: receipt.message ?? 'Конфликт при сохранении бизнес-процесса.',
-    };
-  }
-  if (receipt.status !== 'committed' || !receipt.result) {
-    return {
-      status: 'error',
-      code: receipt.code ?? 'MUTATION_FAILED',
-      rev: current.rev,
-      previousRev: current.rev,
-      changed: false,
-      affectedFiles: [],
-      message: receipt.message ?? 'Не удалось сохранить бизнес-процесс.',
-    };
-  }
-  return { status: 'committed', rev: receipt.result.rev, previousRev: current.rev, changed: true, affectedFiles, model: receipt.result.model };
+    kind: options.kind,
+    session: options.session,
+    previousRev: current.rev,
+    nextRev,
+    dryRun: options.dryRun,
+    affectedFiles,
+    steps,
+    snapshot: { rootFilePath, flowchartPath: current.flowchartPath, rootXml: nextRootXml, flowchartXml: nextFlowchartXml, rev: nextRev, model: parsedNext },
+    conflictMessage: 'Конфликт при сохранении бизнес-процесса.',
+    errorMessage: 'Не удалось сохранить бизнес-процесс.',
+  });
 }
