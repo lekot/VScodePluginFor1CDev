@@ -45,6 +45,7 @@ export const SUPPORTED_OBJECT_MODEL_READ_TAGS = [
   'Subsystem',
   'ChartOfCharacteristicTypes',
   'XDTOPackage',
+  'Role',
 ] as const;
 
 export const SUPPORTED_OBJECT_MODEL_WRITE_TAGS = [

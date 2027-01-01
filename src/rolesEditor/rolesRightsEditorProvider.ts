@@ -744,7 +744,7 @@ export class RolesRightsEditorProvider {
       statusDone = vscode.window.setStatusBarMessage('Saving rights...');
       Logger.debug('handleSave: validation starting');
       const validator = new RightsValidator();
-      const validationResult = validator.validateRights(targetRoleModel);
+      const validationResult = validator.validateRights(targetRoleModel, { configRoot: this.configurationRootPath });
 
       if (!validationResult.isValid) {
         Logger.warn(`handleSave: validation failed: ${validationResult.errors.join('; ')}`);

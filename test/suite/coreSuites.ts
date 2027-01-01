@@ -146,6 +146,7 @@ export const coreSuiteFiles: string[] = [
   'suite/roleXmlParser.test.js',
   'suite/roleXmlSerializer.test.js',
   'suite/rightsValidator.test.js',
+  'suite/rightsParityAndRls.test.js',
   'suite/filterUtils.test.js',
   'suite/findNodeByLocation.test.js',
   'suite/rightsUpdateUtils.test.js',
