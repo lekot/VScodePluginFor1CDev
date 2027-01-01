@@ -257,19 +257,32 @@
     }
   }
   function makeTable(headers, rows) {
-    const tbl = el('table');
-    const thead = el('thead');
-    const htr = el('tr');
-    for (const h of headers) htr.appendChild(el('th', '', h));
+    const tbl = document.createElement('table');
+    const thead = document.createElement('thead');
+    const htr = document.createElement('tr');
+    for (const h of headers) {
+      const th = document.createElement('th');
+      th.textContent = h;
+      htr.appendChild(th);
+    }
     thead.appendChild(htr);
     tbl.appendChild(thead);
-    const tbody = el('tbody');
+    const tbody = document.createElement('tbody');
     for (const cells of rows) {
-      const tr = el('tr');
+      const tr = document.createElement('tr');
       for (const cell of cells) {
-        const td = el('td');
-        if (typeof cell === 'string') td.textContent = cell;
-        else td.appendChild(cell);
+        const td = document.createElement('td');
+        if (cell.kind === 'code') {
+          const codeEl = document.createElement('code');
+          codeEl.textContent = cell.text;
+          td.appendChild(codeEl);
+        } else if (cell.kind === 'bold') {
+          const bEl = document.createElement('b');
+          bEl.textContent = cell.text;
+          td.appendChild(bEl);
+        } else {
+          td.textContent = cell.text;
+        }
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
@@ -297,8 +310,11 @@
     portCard.appendChild(el('h2', '', 'Порты (' + ports.length + ')'));
     portCard.appendChild(ports.length
       ? makeTable(['Сервис', 'Порт', 'Версия', 'Binding', 'Адрес'], ports.map((p) => [
-          p.serviceName || '', p.portName || '', 'SOAP ' + (p.soapVersion || 'unknown'),
-          el('code', '', p.binding || ''), el('code', '', p.address || ''),
+          { kind: 'text', text: String(p.serviceName || '') },
+          { kind: 'text', text: String(p.portName || '') },
+          { kind: 'text', text: 'SOAP ' + String(p.soapVersion || 'unknown') },
+          { kind: 'code', text: String(p.binding || '') },
+          { kind: 'code', text: String(p.address || '') },
         ]))
       : el('div', 'empty', 'WSDL-описание не найдено или не содержит портов.'));
 
@@ -307,9 +323,11 @@
     opCard.appendChild(el('h2', '', 'Операции PortType (' + ops.length + ')'));
     opCard.appendChild(ops.length
       ? makeTable(['PortType', 'Операция', 'Input', 'Output', 'Faults'], ops.map((o) => [
-          o.portType || '', el('b', '', o.name || ''),
-          el('code', '', o.inputMessage || '—'), el('code', '', o.outputMessage || '—'),
-          (o.faults || []).join(', ') || '—',
+          { kind: 'text', text: String(o.portType || '') },
+          { kind: 'bold', text: String(o.name || '') },
+          { kind: 'code', text: String(o.inputMessage || '—') },
+          { kind: 'code', text: String(o.outputMessage || '—') },
+          { kind: 'text', text: (o.faults || []).join(', ') || '—' },
         ]))
       : el('div', 'empty', 'Операции в WSDL не найдены.'));
 
