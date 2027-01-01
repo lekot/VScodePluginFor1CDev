@@ -7,12 +7,18 @@ export interface McpToolAnnotations {
   readonly openWorldHint: boolean;
 }
 
+export interface McpToolDeprecation {
+  readonly replacement: string;
+  readonly migrationHint: string;
+}
+
 export interface McpToolDefinition {
   readonly name: string;
   readonly description: string;
   readonly command: string;
   readonly inputSchema: z.ZodType<Record<string, unknown>>;
   readonly annotations: McpToolAnnotations;
+  readonly deprecated?: McpToolDeprecation;
 }
 
 export const READ_CLOSED: McpToolAnnotations = {

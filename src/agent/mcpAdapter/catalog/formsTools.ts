@@ -102,7 +102,7 @@ const formsNativeInput = z.discriminatedUnion('action', [
 ]).refine((value) => value.action !== 'find' || Boolean(value.name || value.className || value.text), {
   message: 'find requires at least one of name, className, or text',
 });
-const staticFormPath = z.string().refine((value) => {
+export const staticFormPath = z.string().refine((value) => {
   const target = value.trim();
   if (!target || target.includes('\0') || /^(?:[\\/]|[A-Za-z]:)/.test(target)) { return false; }
   const segments = target.replace(/\\/g, '/').split('/');
@@ -142,7 +142,7 @@ const formXmlChildItem: z.ZodType<FormChildItem> = z.lazy(() => z.strictObject({
 }));
 
 const formXmlProperties = z.record(z.string(), z.unknown());
-const formXmlEdit = z.discriminatedUnion('type', [
+export const formXmlEdit = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('setProperties'),
     element: formXmlSelector,

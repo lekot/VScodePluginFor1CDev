@@ -519,6 +519,11 @@ suite('agent role rights', () => {
           compactHandlers.set(name, handler);
         },
       } as unknown as McpServer;
+      vscodeTestState.executeCommandHandler = async (cmd, args) => {
+        const handler = vscodeTestState.registeredCommandHandlers.get(cmd);
+        assert.ok(handler, `Agent command ${cmd} should be registered`);
+        return handler(args);
+      };
       registerMcpTools(server, async (command, args) => {
         const handler = vscodeTestState.registeredCommandHandlers.get(command);
         assert.ok(handler, `Agent command ${command} should be registered`);
@@ -528,11 +533,11 @@ suite('agent role rights', () => {
       const compactWrite = compactHandlers.get('cdt_write');
       assert.ok(compactWrite, 'compact cdt_write tool should be registered');
       const mcpResult = await compactWrite({
-        operation: 'cdt_roles_set_rights',
+        operation: 'cdt_object_model_update',
         arguments: {
           configurationId: descriptor.configurationId,
-          roleName: 'Operator',
-          objects: ['Catalog.Products: @edit'],
+          path: 'Role.Operator',
+          patch: { objects: ['Catalog.Products: @edit'] },
         },
       }, { signal: new AbortController().signal });
       const dispatchedResult = mcpResult.structuredContent as unknown as AgentResult<AgentSetRoleRightsResult>;

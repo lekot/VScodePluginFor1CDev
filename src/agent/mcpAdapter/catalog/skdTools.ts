@@ -9,7 +9,7 @@ const skdConfigurationSelector = {
   configPath: nonEmptyString.optional(),
 };
 
-const reportFile = z.string().trim().min(1).refine((value) => /\.(?:txt|log)$/i.test(value), {
+export const reportFile = z.string().trim().min(1).refine((value) => /\.(?:txt|log)$/i.test(value), {
   message: 'outFile must end in .txt or .log',
 });
 
@@ -24,7 +24,7 @@ const skdCompileInput = z.strictObject({
   { message: 'exactly one of definitionFile or value is required' },
 );
 
-const skdMode = z.enum([
+export const skdMode = z.enum([
   'overview', 'query', 'fields', 'links', 'calculated', 'resources',
   'params', 'variant', 'trace', 'templates', 'full',
 ]);
@@ -41,7 +41,7 @@ const skdInfoInput = z.strictObject({
   background: z.boolean().default(true),
 });
 
-const skdEditOperation = z.enum(SKD_EDIT_OPERATIONS);
+export const skdEditOperation = z.enum(SKD_EDIT_OPERATIONS);
 
 const skdEditInput = z.strictObject({
   ...skdConfigurationSelector,

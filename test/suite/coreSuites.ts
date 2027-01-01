@@ -374,6 +374,7 @@ export const coreSuiteFiles: string[] = [
   'suite/taskEditor.test.js',
   'suite/localizationEditor.test.js',
   'suite/agentServiceEditor.test.js',
+  'suite/agentObjectModelRouter.test.js',
   'suite/xdtoPackageWebviewContent.test.js',
   'suite/xdtoXsdConverter.test.js',
   'suite/objectTypeSerializer.test.js',

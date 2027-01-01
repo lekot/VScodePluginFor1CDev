@@ -26,7 +26,11 @@ import {
   TASK_INDEXING_VALUES,
   TASK_USE_DONT_USE_VALUES,
 } from '../../../taskEditor/taskTypes';
-import { configurationScopeShape, mutationOptionsShape, rootObjectPath } from './schemas';
+import { FORM_FORMAT_VERSIONS } from '../../agentStaticForms';
+import { commandOrderEntry, sourceType } from './advancedMetadataTools';
+import { formXmlEdit, staticFormPath } from './formsTools';
+import { joinStrategy } from './xdtoTools';
+import { configurationScopeShape, hasExternalSource, mutationOptionsShape, rootObjectPath, stringArray } from './schemas';
 
 export const SUPPORTED_OBJECT_MODEL_READ_TAGS = [
   'HTTPService',
@@ -37,6 +41,10 @@ export const SUPPORTED_OBJECT_MODEL_READ_TAGS = [
   'BusinessProcess',
   'Task',
   'Language',
+  'EventSubscription',
+  'Subsystem',
+  'ChartOfCharacteristicTypes',
+  'XDTOPackage',
 ] as const;
 
 export const SUPPORTED_OBJECT_MODEL_WRITE_TAGS = [
@@ -47,7 +55,30 @@ export const SUPPORTED_OBJECT_MODEL_WRITE_TAGS = [
   'BusinessProcess',
   'Task',
   'Language',
+  'Role',
+  'EventSubscription',
+  'Subsystem',
+  'ChartOfCharacteristicTypes',
 ] as const;
+
+/** Checks `Subsystem.<Name>` or nested `Subsystem.<A>.Subsystem.<B>...` (with optional source-set prefix). */
+export function isSubsystemDotPath(value: string): boolean {
+  try {
+    const { dotPath } = parseSourceAddress(value);
+    const segments = dotPath.split('.');
+    if (segments.length < 2 || segments.length % 2 !== 0) {
+      return false;
+    }
+    for (let i = 0; i < segments.length; i += 2) {
+      if (segments[i] !== 'Subsystem' || !segments[i + 1]?.trim()) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function makeRootTypePath(allowedTags: readonly string[]) {
   return z.string().refine((value) => {
@@ -304,49 +335,206 @@ export const localizationPatchSchema = z.strictObject({
   entries: z.array(localizationEntryPatchSchema).optional(),
 });
 
-function validateObjectModelPath(
-  input: { path: string; aspect?: 'default' | 'localization' },
-  allowedTags: readonly string[],
+export const roleRightsPatchSchema = z.strictObject({
+  objects: z.array(z.string()).min(1),
+});
+
+export const eventSubscriptionPatchSchema = z.strictObject({
+  types: z.array(sourceType),
+});
+
+export const subsystemCommandInterfacePatchSchema = z.strictObject({
+  commandVisibility: z.strictObject({
+    commandName: z.string().min(1),
+    common: z.enum(['visible', 'hidden']).nullable(),
+  }).optional(),
+  commandOrder: z.array(commandOrderEntry).optional(),
+  subsystemsOrder: stringArray.optional(),
+}).refine(
+  (p) => p.commandVisibility !== undefined || p.commandOrder !== undefined || p.subsystemsOrder !== undefined,
+  { message: 'at least one of commandVisibility, commandOrder, or subsystemsOrder is required' },
+);
+
+export const predefinedCharacteristicPatchSchema = z.strictObject({
+  predefinedName: z.string().min(1),
+  types: stringArray,
+});
+
+export const formEditPatchSchema = z.strictObject({
+  operations: z.array(formXmlEdit).min(1),
+});
+
+export const formValidateOptionsSchema = z.strictObject({
+  formatVersion: z.enum(FORM_FORMAT_VERSIONS).optional(),
+});
+
+export const xdtoGetOptionsSchema = z.strictObject({
+  includeSource: z.boolean().optional(),
+});
+
+export const xdtoCompareOptionsSchema = z.strictObject({
+  inputPath: z.string().optional(),
+  source: z.string().optional(),
+  includeTree: z.boolean().optional(),
+  joinStrategy: joinStrategy.optional(),
+}).refine(hasExternalSource, { message: 'inputPath or source is required' });
+
+export const predefinedCharacteristicGetOptionsSchema = z.strictObject({
+  predefinedName: z.string().min(1),
+});
+
+export const OBJECT_MODEL_GET_ASPECTS = [
+  'default',
+  'localization',
+  'form',
+  'formValidate',
+  'xdtoList',
+  'xdtoCompare',
+  'characteristicValueRegisters',
+] as const;
+
+export const OBJECT_MODEL_UPDATE_ASPECTS = [
+  'default',
+  'localization',
+  'form',
+] as const;
+
+function validateGetTarget(
+  input: { path?: string; formPath?: string; aspect?: (typeof OBJECT_MODEL_GET_ASPECTS)[number]; options?: Record<string, unknown> },
   ctx: z.RefinementCtx,
 ): void {
-  if (input.aspect === 'localization') {
-    if (!rootObjectPath.safeParse(input.path).success) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['path'],
-        message: 'must have the form <RootTag>.Name for aspect="localization"',
-      });
+  const aspect = input.aspect ?? 'default';
+  if (aspect === 'xdtoList') {
+    return;
+  }
+  if (aspect === 'form' || aspect === 'formValidate') {
+    if (!input.formPath || !staticFormPath.safeParse(input.formPath).success) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['formPath'], message: 'valid formPath is required for aspect="form" / "formValidate"' });
+    }
+    if (aspect === 'formValidate' && input.options !== undefined && !formValidateOptionsSchema.safeParse(input.options).success) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options'], message: 'invalid options for aspect="formValidate"' });
     }
     return;
   }
-  if (!makeRootTypePath(allowedTags).safeParse(input.path).success) {
+  if (!input.path) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['path'], message: 'path is required' });
+    return;
+  }
+  if (aspect === 'localization') {
+    if (!rootObjectPath.safeParse(input.path).success) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['path'], message: 'must have the form <RootTag>.Name for aspect="localization"' });
+    }
+    return;
+  }
+  if (aspect === 'xdtoCompare') {
+    if (!makeRootTypePath(['XDTOPackage']).safeParse(input.path).success) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['path'], message: 'must have the form XDTOPackage.Name for aspect="xdtoCompare"' });
+    }
+    if (!xdtoCompareOptionsSchema.safeParse(input.options).success) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options'], message: 'options with inputPath or source required for aspect="xdtoCompare"' });
+    }
+    return;
+  }
+  if (aspect === 'characteristicValueRegisters') {
+    if (!makeRootTypePath(['ChartOfCharacteristicTypes']).safeParse(input.path).success) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['path'], message: 'must have the form ChartOfCharacteristicTypes.Name' });
+    }
+    return;
+  }
+  if (isSubsystemDotPath(input.path)) {
+    return;
+  }
+  if (!makeRootTypePath(SUPPORTED_OBJECT_MODEL_READ_TAGS).safeParse(input.path).success) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['path'],
-      message: `must have the form <${allowedTags.join('|')}>.Name`,
+      message: `must have the form <${SUPPORTED_OBJECT_MODEL_READ_TAGS.join('|')}>.Name`,
     });
+  }
+  if (input.options !== undefined) {
+    const { dotPath } = parseSourceAddress(input.path);
+    const rootTag = dotPath.split('.')[0];
+    if (rootTag === 'XDTOPackage' && !xdtoGetOptionsSchema.safeParse(input.options).success) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options'], message: 'invalid options for XDTOPackage' });
+    } else if (rootTag === 'ChartOfCharacteristicTypes' && !predefinedCharacteristicGetOptionsSchema.safeParse(input.options).success) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options'], message: 'invalid options for ChartOfCharacteristicTypes' });
+    }
+  }
+}
+
+function validateUpdateTarget(
+  input: { path?: string; formPath?: string; aspect?: (typeof OBJECT_MODEL_UPDATE_ASPECTS)[number]; patch: Record<string, unknown> },
+  ctx: z.RefinementCtx,
+): void {
+  const aspect = input.aspect ?? 'default';
+  if (aspect === 'form') {
+    if (!input.formPath || !staticFormPath.safeParse(input.formPath).success) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['formPath'], message: 'valid formPath is required for aspect="form"' });
+    }
+    if (!formEditPatchSchema.safeParse(input.patch).success) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['patch'], message: 'patch must contain non-empty operations array for aspect="form"' });
+    }
+    return;
+  }
+  if (!input.path) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['path'], message: 'path is required' });
+    return;
+  }
+  if (aspect === 'localization') {
+    if (!rootObjectPath.safeParse(input.path).success) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['path'], message: 'must have the form <RootTag>.Name for aspect="localization"' });
+    }
+    return;
+  }
+  if (isSubsystemDotPath(input.path)) {
+    if (!subsystemCommandInterfacePatchSchema.safeParse(input.patch).success) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['patch'], message: 'invalid patch for Subsystem command interface' });
+    }
+    return;
+  }
+  if (!makeRootTypePath(SUPPORTED_OBJECT_MODEL_WRITE_TAGS).safeParse(input.path).success) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['path'],
+      message: `must have the form <${SUPPORTED_OBJECT_MODEL_WRITE_TAGS.join('|')}>.Name`,
+    });
+    return;
+  }
+  const { dotPath } = parseSourceAddress(input.path);
+  const rootTag = dotPath.split('.')[0];
+  const strictPatchChecks: Readonly<Record<string, z.ZodType<unknown>>> = {
+    Role: roleRightsPatchSchema,
+    EventSubscription: eventSubscriptionPatchSchema,
+    ChartOfCharacteristicTypes: predefinedCharacteristicPatchSchema,
+  };
+  const checker = strictPatchChecks[rootTag];
+  if (checker && !checker.safeParse(input.patch).success) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['patch'], message: `invalid patch for ${rootTag}` });
   }
 }
 
 const objectModelGetInput = z.strictObject({
   ...configurationScopeShape,
-  path: z.string().min(1),
-  aspect: z.enum(['default', 'localization']).optional(),
-}).superRefine((input, ctx) => validateObjectModelPath(input, SUPPORTED_OBJECT_MODEL_READ_TAGS, ctx));
+  path: z.string().min(1).optional(),
+  formPath: staticFormPath.optional(),
+  aspect: z.enum(OBJECT_MODEL_GET_ASPECTS).optional(),
+  options: z.record(z.string(), z.unknown()).optional(),
+}).superRefine(validateGetTarget);
 
 const objectModelUpdateInput = z.strictObject({
   ...configurationScopeShape,
   ...mutationOptionsShape,
-  path: z.string().min(1),
-  aspect: z.enum(['default', 'localization']).optional(),
+  path: z.string().min(1).optional(),
+  formPath: staticFormPath.optional(),
+  aspect: z.enum(OBJECT_MODEL_UPDATE_ASPECTS).optional(),
   patch: z.record(z.string(), z.unknown()),
-}).superRefine((input, ctx) => validateObjectModelPath(input, SUPPORTED_OBJECT_MODEL_WRITE_TAGS, ctx));
+}).superRefine(validateUpdateTarget);
 
 export const SERVICE_EDITOR_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'cdt_object_model_get',
     description:
-      'Read a specialized 1C metadata object model (HTTPService, WebService, WSReference readonly, IntegrationService, ExternalDataSource, BusinessProcess, Task, Language), or multilingual localization entries for any root object with aspect="localization".',
+      'Unified reader for 1C metadata object models: HTTPService, WebService, WSReference (readonly), IntegrationService, ExternalDataSource, BusinessProcess, Task, Language, EventSubscription, Subsystem (incl. nested), ChartOfCharacteristicTypes (predefined & value registers), XDTOPackage (get/list/compare), static Form.xml (aspect="form"|"formValidate"), and localization entries for any root object (aspect="localization").',
     command: '1c-metadata-tree.agent.objectModel.get',
     inputSchema: objectModelGetInput,
     annotations: READ_CLOSED,
@@ -354,7 +542,7 @@ export const SERVICE_EDITOR_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'cdt_object_model_update',
     description:
-      'Losslessly update a specialized 1C metadata object model (HTTPService, WebService, IntegrationService, ExternalDataSource, BusinessProcess, Task, Language), or multilingual localization entries for any root object with aspect="localization" (preserving unknown languages by default).',
+      'Unified lossless updater for 1C metadata object models: HTTPService, WebService, IntegrationService, ExternalDataSource, BusinessProcess, Task, Language, Role (rights DSL), EventSubscription (Source types), Subsystem (command interface), ChartOfCharacteristicTypes (predefined type), static Form.xml (aspect="form"), and localization entries for any root object (aspect="localization", preserving unknown languages by default).',
     command: '1c-metadata-tree.agent.objectModel.update',
     inputSchema: objectModelUpdateInput,
     annotations: WRITE_CLOSED,

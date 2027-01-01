@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { SKD_TOOLS } from '../../src/agent/mcpAdapter/catalog/skdTools';
+import { OBJECT_MODEL_ACTION_TOOLS } from '../../src/agent/mcpAdapter/catalog/objectModelActionTools';
 import { SkdOperations } from '../../src/agent/agentSkdOperations';
 import { SKD_EDIT_OPERATIONS, type SkdEditOperation } from '../../src/agent/agentSkdTypes';
 
@@ -46,6 +47,9 @@ suite('SKD edit operations parity — #246', () => {
         const editTool = SKD_TOOLS.find((t) => t.name === 'cdt_skd_edit');
         assert.ok(editTool, 'cdt_skd_edit tool not found in SKD_TOOLS');
 
+        const liveActionTool = OBJECT_MODEL_ACTION_TOOLS.find((t) => t.name === 'cdt_object_model_live_action');
+        assert.ok(liveActionTool, 'cdt_object_model_live_action tool not found');
+
         const schema = editTool.inputSchema;
         for (const op of psOperations) {
             const parseResult = schema.safeParse({
@@ -56,6 +60,16 @@ suite('SKD edit operations parity — #246', () => {
             assert.ok(
                 parseResult.success,
                 `Operation "${op}" from skd-edit.ps1 ValidateSet must be accepted by MCP schema: ${JSON.stringify(parseResult.error)}`,
+            );
+            const unifiedResult = liveActionTool.inputSchema.safeParse({
+                action: 'skd.edit',
+                templatePath: '/dummy/Template.xml',
+                operation: op,
+                value: '{}',
+            });
+            assert.ok(
+                unifiedResult.success,
+                `Operation "${op}" from skd-edit.ps1 ValidateSet must be accepted by unified cdt_object_model_live_action: ${JSON.stringify(unifiedResult.error)}`,
             );
         }
     });

@@ -3,6 +3,8 @@ import '../helpers/vscodeStubRegister';
 import { createEmptyWorkspaceRegistryProvider, registerAgentCommands } from '../helpers/agentCommandRegistration';
 import { DebugSessionRegistry } from '../../src/agent/debugSessionRegistry';
 import {
+  ALL_MCP_OPERATIONS,
+  DEPRECATED_MCP_OPERATIONS,
   MCP_OPERATION_CATALOG,
   MCP_TOOL_CATALOG,
 } from '../../src/agent/mcpAdapter/toolCatalog';
@@ -145,6 +147,8 @@ const EXPECTED_TOOLS: readonly ExpectedTool[] = [
   tool('cdt_repository_get_status', 'repository.getStatus', 'readClosed'),
   tool('cdt_object_model_get', 'objectModel.get', 'readClosed'),
   tool('cdt_object_model_update', 'objectModel.update', 'writeClosed'),
+  tool('cdt_object_model_action', 'objectModel.action', 'writeClosed'),
+  tool('cdt_object_model_live_action', 'objectModel.liveAction', 'writeOpen'),
   tool('cdt_roles_set_rights', 'roles.setRights', 'writeClosed'),
   tool('cdt_syntax_help', 'syntaxHelp', 'readClosed'),
 ];
@@ -275,6 +279,8 @@ const VALID_INPUTS: Readonly<Record<string, Record<string, unknown>>> = {
   cdt_compare_close: { sessionId: 'cmp-1' },
   cdt_object_model_get: { configurationId: 'cfg', path: 'HTTPService.Api' },
   cdt_object_model_update: { configurationId: 'cfg', path: 'IntegrationService.Bus', dryRun: true, patch: { comment: 'x' } },
+  cdt_object_model_action: { configurationId: 'cfg', action: 'xdto.exportXsd', path: 'XDTOPackage.Pkg1' },
+  cdt_object_model_live_action: { configurationId: 'cfg', action: 'skd.info', templatePath: 'Reports/R/Templates/T/Ext/Template.xml' },
   cdt_support_get_status: {
     configurationId: 'cfg',
     objectIds: ['11111111-1111-1111-1111-111111111111'],
@@ -521,13 +527,17 @@ const INVALID_REFINEMENT_CASES: readonly InvalidRefinementCase[] = [
   { label: 'XDTO merge empty inputPath only', tool: 'cdt_xdto_merge', input: { packageName: 'p', inputPath: '', selectedIds: [] } },
   { label: 'Object model get rejects Catalog path', tool: 'cdt_object_model_get', input: { path: 'Catalog.Goods' } },
   { label: 'Object model update rejects WSReference path', tool: 'cdt_object_model_update', input: { path: 'WSReference.Ext', patch: {} } },
+  { label: 'Object model action requires XDTO target', tool: 'cdt_object_model_action', input: { action: 'xdto.exportXsd' } },
+  { label: 'Object model live action requires templatePath for skd.info', tool: 'cdt_object_model_live_action', input: { action: 'skd.info' } },
+  { label: 'Object model update rejects empty Role patch', tool: 'cdt_object_model_update', input: { path: 'Role.Operator', patch: {} } },
+  { label: 'Object model update rejects empty Subsystem patch', tool: 'cdt_object_model_update', input: { path: 'Subsystem.Sales', patch: {} } },
 ];
 
 function schema(name: string): {
   safeParse(value: unknown): { success: boolean };
   parse(value: unknown): unknown;
 } {
-  const found = MCP_OPERATION_CATALOG.find((candidate) => candidate.name === name);
+  const found = ALL_MCP_OPERATIONS.find((candidate) => candidate.name === name);
   assert.ok(found, `MCP operation is missing: ${name}`);
   return found.inputSchema;
 }
@@ -540,13 +550,15 @@ suite('MCP Agent catalog coverage', () => {
   setup(resetVscodeTestState);
   teardown(resetVscodeTestState);
 
-  test('operation registry has the exact 113 name-command-annotation contracts', () => {
-    assert.strictEqual(EXPECTED_TOOLS.length, 113, 'test oracle must enumerate all 113 operations');
-    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ name }) => name)).size, 113);
-    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ command }) => command)).size, 113);
+  test('operation registry has 115 total operations (90 canonical active + 25 deprecated aliases)', () => {
+    assert.strictEqual(EXPECTED_TOOLS.length, 115, 'test oracle must enumerate all 115 operations');
+    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ name }) => name)).size, 115);
+    assert.strictEqual(new Set(EXPECTED_TOOLS.map(({ command }) => command)).size, 115);
+    assert.strictEqual(MCP_OPERATION_CATALOG.length, 90);
+    assert.strictEqual(DEPRECATED_MCP_OPERATIONS.length, 25);
 
     assert.deepStrictEqual(
-      MCP_OPERATION_CATALOG.map(({ name, command, annotations }) => ({ name, command, annotations })),
+      ALL_MCP_OPERATIONS.map(({ name, command, annotations }) => ({ name, command, annotations })),
       EXPECTED_TOOLS.map(({ name, command, annotations }) => ({
         name,
         command,
@@ -599,8 +611,8 @@ suite('MCP Agent catalog coverage', () => {
     const registered = vscodeTestState.registeredCommandIds;
     const expectedCommands = EXPECTED_TOOLS.map(({ command }) => command);
 
-    assert.strictEqual(registered.length, 113);
-    assert.strictEqual(new Set(registered).size, 113);
+    assert.strictEqual(registered.length, 115);
+    assert.strictEqual(new Set(registered).size, 115);
     assert.deepStrictEqual([...registered].sort(), [...expectedCommands].sort());
     for (const uiCommand of [
       '1c-metadata-tree.borrowToExtension',
@@ -610,11 +622,11 @@ suite('MCP Agent catalog coverage', () => {
       '1c-metadata-tree.agent.forms.exec',
     ]) {
       assert.ok(!registered.includes(uiCommand), uiCommand);
-      assert.ok(!MCP_OPERATION_CATALOG.some(({ command }) => command === uiCommand), uiCommand);
+      assert.ok(!ALL_MCP_OPERATIONS.some(({ command }) => command === uiCommand), uiCommand);
     }
   });
 
-  test('all 113 valid operation fixtures pass and every root schema rejects an extra property', () => {
+  test('all 115 valid operation fixtures pass and every root schema rejects an extra property', () => {
     assert.deepStrictEqual(Object.keys(VALID_INPUTS).sort(), EXPECTED_TOOLS.map(({ name }) => name).sort());
     for (const { name } of EXPECTED_TOOLS) {
       const input = VALID_INPUTS[name];

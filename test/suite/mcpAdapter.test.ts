@@ -4,6 +4,8 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type * as vscode from 'vscode';
 import type { AgentResult } from '../../src/agent/types';
 import {
+  ALL_MCP_OPERATIONS,
+  DEPRECATED_MCP_OPERATIONS,
   MCP_OPERATION_CATALOG,
   MCP_TOOL_CATALOG,
   mapAgentResult,
@@ -71,21 +73,25 @@ suite('MCP adapter: tool contract', () => {
     }
   });
 
-  test('legacy opt-in registers all 113 operations alongside the seven compact tools', () => {
+  test('legacy opt-in registers all 115 operations (90 active + 25 deprecated) alongside the seven compact tools', () => {
     const previous = process.env.CDT_MCP_LEGACY_TOOLS;
     process.env.CDT_MCP_LEGACY_TOOLS = '1';
     try {
       const tools = captureRegisteredTools(async () => ({ success: true }));
-      assert.strictEqual(tools.length, 120);
+      assert.strictEqual(tools.length, 122);
       assert.deepStrictEqual(
         tools.slice(0, MCP_TOOL_CATALOG.length).map(({ name }) => name),
         MCP_TOOL_CATALOG.map(({ name }) => name),
       );
       assert.deepStrictEqual(
         tools.slice(MCP_TOOL_CATALOG.length).map(({ name }) => name),
-        MCP_OPERATION_CATALOG.map(({ name }) => name),
+        ALL_MCP_OPERATIONS.map(({ name }) => name),
       );
+      assert.strictEqual(MCP_OPERATION_CATALOG.length, 90);
+      assert.strictEqual(DEPRECATED_MCP_OPERATIONS.length, 25);
       assert.ok(tools.some(({ name }) => name === 'cdt_roles_set_rights'));
+      assert.ok(tools.some(({ name }) => name === 'cdt_object_model_action'));
+      assert.ok(tools.some(({ name }) => name === 'cdt_object_model_live_action'));
     } finally {
       if (previous === undefined) {
         delete process.env.CDT_MCP_LEGACY_TOOLS;
@@ -95,7 +101,7 @@ suite('MCP adapter: tool contract', () => {
     }
   });
 
-  test('cdt_catalog lists all operations and serializes all 113 input schemas', async () => {
+  test('cdt_catalog lists 90 canonical operations by default, 115 with includeDeprecated, and marks deprecated replacements', async () => {
     const tools = captureRegisteredTools(async () => {
       assert.fail('cdt_catalog must not dispatch Agent commands');
     });
@@ -110,10 +116,31 @@ suite('MCP adapter: tool contract', () => {
       listed.data.operations.map(({ name, profile }) => ({ name, profile })),
       MCP_OPERATION_CATALOG.map(({ name, profile }) => ({ name, profile })),
     );
-    assert.strictEqual(listed.data.operations.length, 113);
+    assert.strictEqual(listed.data.operations.length, 90);
     assert.ok(!listed.data.operations.some(({ name }) => name === 'cdt_forms_exec'));
+    assert.ok(!listed.data.operations.some(({ name }) => name === 'cdt_roles_set_rights'));
 
-    for (const operation of MCP_OPERATION_CATALOG) {
+    const listAll = await catalog.handler({ includeDeprecated: true }, { signal: signal() });
+    const listedAll = listAll.structuredContent as unknown as {
+      success: boolean;
+      data: { operations: Array<{ name: string; deprecated?: boolean; replacement?: string }> };
+    };
+    assert.strictEqual(listedAll.data.operations.length, 115);
+    const depRole = listedAll.data.operations.find(({ name }) => name === 'cdt_roles_set_rights');
+    assert.strictEqual(depRole?.deprecated, true);
+    assert.strictEqual(depRole?.replacement, 'cdt_object_model_update');
+
+    const depDetail = await catalog.handler({ operation: 'cdt_roles_set_rights' }, { signal: signal() });
+    const depData = depDetail.structuredContent as unknown as {
+      success: boolean;
+      data?: { operation?: { name: string; deprecated?: boolean; replacement?: string; migrationHint?: string; inputSchema: Record<string, unknown> } };
+    };
+    assert.strictEqual(depData.success, true);
+    assert.strictEqual(depData.data?.operation?.deprecated, true);
+    assert.strictEqual(depData.data?.operation?.replacement, 'cdt_object_model_update');
+    assert.ok(depData.data?.operation?.migrationHint);
+
+    for (const operation of ALL_MCP_OPERATIONS) {
       const result = await catalog.handler({ operation: operation.name }, { signal: signal() });
       const described = result.structuredContent as unknown as {
         success: boolean;
@@ -169,15 +196,15 @@ suite('MCP adapter: AgentResult mapping and dispatch', () => {
     });
     const cases: ReadonlyArray<readonly [string, string, Record<string, unknown>, string]> = [
       ['cdt_read', 'cdt_list_objects', { type: 'Catalog', query: 'good' }, '1c-metadata-tree.agent.listObjects'],
-      ['cdt_write', 'cdt_form_edit', { formPath: 'CommonForms/Editor/Ext/Form.xml', operations: [{ type: 'setElementIdentity', element: { id: '1' }, name: 'Renamed' }], dryRun: true }, '1c-metadata-tree.agent.forms.edit'],
+      ['cdt_write', 'cdt_object_model_update', { aspect: 'form', formPath: 'CommonForms/Editor/Ext/Form.xml', patch: { operations: [{ type: 'setElementIdentity', element: { id: '1' }, name: 'Renamed' }] }, dryRun: true }, '1c-metadata-tree.agent.objectModel.update'],
       ['cdt_read', 'cdt_cfe_list_projects', { configurationId: 'cfg' }, '1c-metadata-tree.agent.cfe.listProjects'],
       ['cdt_write_idempotent', 'cdt_cfe_borrow_object', { extensionConfigurationId: 'cfg', sourceDotPath: 'Catalog.Goods' }, '1c-metadata-tree.agent.cfe.borrowObject'],
       ['cdt_write', 'cdt_create_object', { type: 'Catalog', name: 'Goods' }, '1c-metadata-tree.agent.createObject'],
       ['cdt_write', 'cdt_duplicate_object', { path: 'Catalog.Goods', newName: 'GoodsCopy', dryRun: true, ifRev: 'a'.repeat(64) }, '1c-metadata-tree.agent.duplicateObject'],
       ['cdt_write_live', 'cdt_debug_stop', { sessionId: 's1' }, '1c-metadata-tree.agent.debug.stop'],
       ['cdt_read_live', 'cdt_forms_status', {}, '1c-metadata-tree.agent.forms.status'],
-      ['cdt_write_live', 'cdt_skd_validate', { templatePath: 'template.xml', background: true }, '1c-metadata-tree.agent.skd.validate'],
-      ['cdt_read', 'cdt_xdto_compare', { packageName: 'p', source: '<x/>' }, '1c-metadata-tree.agent.xdto.compare'],
+      ['cdt_write_live', 'cdt_object_model_live_action', { action: 'skd.validate', templatePath: 'template.xml', background: true }, '1c-metadata-tree.agent.objectModel.liveAction'],
+      ['cdt_read', 'cdt_object_model_get', { path: 'XDTOPackage.p', aspect: 'xdtoCompare', options: { source: '<x/>' } }, '1c-metadata-tree.agent.objectModel.get'],
       ['cdt_read', 'cdt_compare_start', { sourcePath: 'C:/source' }, '1c-metadata-tree.agent.compare.start'],
       ['cdt_write', 'cdt_compare_execute', { sessionId: 'cmp-1', previewId: 'preview-1', destructiveConfirmed: true }, '1c-metadata-tree.agent.compare.execute'],
       [
@@ -209,6 +236,28 @@ suite('MCP adapter: AgentResult mapping and dispatch', () => {
     }
 
     assert.deepStrictEqual(calls, cases.map(([, , args, command]) => ({ command, args })));
+
+    // Deprecated narrow operations are rejected on default compact tools, accepted under CDT_MCP_LEGACY_TOOLS=1
+    const defaultWrite = tools.find((c) => c.name === 'cdt_write')!;
+    const rejectedLegacy = await defaultWrite.handler(
+      { operation: 'cdt_roles_set_rights', arguments: { roleName: 'R', objects: ['Catalog.G: @view'] } },
+      { signal: signal() },
+    );
+    assert.strictEqual(rejectedLegacy.isError, true);
+
+    const prevLegacy = process.env.CDT_MCP_LEGACY_TOOLS;
+    process.env.CDT_MCP_LEGACY_TOOLS = '1';
+    try {
+      const legacyTools = captureRegisteredTools(async () => ({ success: true }));
+      const legacyWrite = legacyTools.find((c) => c.name === 'cdt_write')!;
+      const acceptedLegacy = await legacyWrite.handler(
+        { operation: 'cdt_roles_set_rights', arguments: { roleName: 'R', objects: ['Catalog.G: @view'] } },
+        { signal: signal() },
+      );
+      assert.strictEqual(acceptedLegacy.isError, undefined);
+    } finally {
+      if (prevLegacy === undefined) { delete process.env.CDT_MCP_LEGACY_TOOLS; } else { process.env.CDT_MCP_LEGACY_TOOLS = prevLegacy; }
+    }
   });
 
   test('cdt_resolve_source_address dispatches cleanly through MCP with a found tree node', async () => {
