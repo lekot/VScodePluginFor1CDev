@@ -25,6 +25,7 @@ import type { RolesRightsEditorProvider } from '../rolesEditor/rolesRightsEditor
 import type { SubsystemCommandInterfaceProvider } from '../subsystemCommandInterfaceEditor';
 import type { XdtoPackageEditorProvider } from '../xdtoPackageEditor';
 import type { HttpServiceEditorProvider } from '../httpServiceEditor';
+import type { WebServiceEditorProvider } from '../webServiceEditor';
 import type { TreeNode } from '../models/treeNode';
 import type { RecoveryOutcome } from '../infobases/infobaseCatalogMutationService';
 import type { ExtensionState } from './extensionState';
@@ -47,6 +48,7 @@ export interface ExtensionRuntimeHandles {
   readonly subsystemCommandInterfaceProvider: SubsystemCommandInterfaceProvider | null;
   readonly xdtoPackageEditorProvider: XdtoPackageEditorProvider | null;
   readonly httpServiceEditorProvider: HttpServiceEditorProvider | null;
+  readonly webServiceEditorProvider: WebServiceEditorProvider | null;
   readonly formEditorProvider: FormEditorProvider | null;
   readonly mxlPreviewProvider: MxlPreviewProvider | null;
   readonly reloadCoordinator: ReloadCoordinatorService | null;

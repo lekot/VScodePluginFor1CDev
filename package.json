@@ -320,6 +320,12 @@
         "icon": "$(server)"
       },
       {
+        "command": "1c-metadata-tree.editWebService",
+        "title": "Редактор Web-сервиса (SOAP)",
+        "category": "CDT 41",
+        "icon": "$(globe)"
+      },
+      {
         "command": "1c-metadata-tree.exportXdtoPackageToXsd",
         "title": "XDTO-пакет: экспорт в XSD",
         "category": "CDT 41"
@@ -1794,6 +1800,11 @@
           "command": "1c-metadata-tree.editHttpService",
           "when": "view == 1c-metadata-tree && viewItem =~ /^(HTTPService|URLTemplate|Method)\\b/",
           "group": "2_http@0"
+        },
+        {
+          "command": "1c-metadata-tree.editWebService",
+          "when": "view == 1c-metadata-tree && viewItem =~ /^(WebService|Operation|Parameter|WSReference)\\b/",
+          "group": "2_web@0"
         },
         {
           "command": "1c-metadata-tree.exportXdtoPackageToXsd",

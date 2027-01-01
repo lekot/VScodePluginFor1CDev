@@ -582,6 +582,37 @@ export function registerEditorCommands(deps: RegisterEditorCommandsDeps): vscode
     }
   );
 
+  const editWebServiceCommand = vscode.commands.registerCommand(
+    '1c-metadata-tree.editWebService',
+    async (node?: TreeNode) => {
+      const selected = getSelectedNode(state, node);
+      if (!selected) {
+        vscode.window.showWarningMessage('Выберите Web-сервис или WS-ссылку в дереве метаданных.');
+        return;
+      }
+      let cursor: TreeNode | undefined = selected;
+      let initialOperationName: string | undefined;
+      while (cursor && cursor.type !== MetadataType.WebService && cursor.type !== MetadataType.WSReference) {
+        if (cursor.type === MetadataType.Operation && !initialOperationName) {
+          initialOperationName = cursor.name;
+        }
+        cursor = cursor.parent;
+      }
+      if (!cursor?.filePath) {
+        vscode.window.showWarningMessage('Выберите Web-сервис, операцию, параметр или WS-ссылку в дереве метаданных.');
+        return;
+      }
+      try {
+        await state.webServiceEditorProvider.show(cursor, initialOperationName);
+      } catch (err) {
+        Logger.error('Failed to open WebService editor', err);
+        vscode.window.showErrorMessage(
+          `CDT 41: ошибка открытия редактора Web-сервиса: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
+  );
+
   const editXdtoPackageSchemaCommand = vscode.commands.registerCommand(
     '1c-metadata-tree.editXdtoPackageSchema',
     async (node?: TreeNode) => {
@@ -859,6 +890,7 @@ export function registerEditorCommands(deps: RegisterEditorCommandsDeps): vscode
     editSubsystemCommandInterfaceCommand,
     editXdtoPackageSchemaCommand,
     editHttpServiceCommand,
+    editWebServiceCommand,
     exportXdtoPackageToXsdCommand,
     importXsdIntoXdtoPackageCommand,
     importXsdAsNewXdtoPackageCommand,
