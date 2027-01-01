@@ -441,6 +441,9 @@ suite('ExternalDataSource editor (Issue #31 Slice 4)', () => {
 
     let messageListener: ((msg: unknown) => void) | undefined;
     const posted: unknown[] = [];
+    const saveWaiters: Array<(m: { type: string; ok: boolean }) => void> = [];
+    const waitForNextSave = (): Promise<{ type: string; ok: boolean }> =>
+      new Promise((resolve) => { saveWaiters.push(resolve); });
     const openedUris: string[] = [];
     let clipboardText = '';
     const origCreatePanel = vscode.window.createWebviewPanel;
@@ -461,6 +464,10 @@ suite('ExternalDataSource editor (Issue #31 Slice 4)', () => {
         },
         postMessage: async (m: unknown) => {
           posted.push(m);
+          const rec = m as { type?: string; ok?: boolean };
+          if (rec?.type === 'saveResult' && saveWaiters.length > 0) {
+            saveWaiters.shift()!({ type: rec.type, ok: Boolean(rec.ok) });
+          }
           return true;
         },
       },
@@ -506,27 +513,27 @@ suite('ExternalDataSource editor (Issue #31 Slice 4)', () => {
       assert.strictEqual(posted.length, 0);
 
       // Validation error save rejected cleanly
+      const invalidWait = waitForNextSave();
       messageListener!({
         type: 'save',
         model: { ...snap.model, name: '123-bad' },
         filePath: edsPath,
         generation: gen,
       });
-      await new Promise((r) => setTimeout(r, 30));
-      const invalidRes = posted[posted.length - 1] as { ok: boolean };
-      assert.strictEqual(invalidRes?.ok, false);
+      const invalidRes = await invalidWait;
+      assert.strictEqual(invalidRes.ok, false);
 
       // Valid save commits via MutationPlanExecutor
+      const validWait = waitForNextSave();
       messageListener!({
         type: 'save',
         model: { ...snap.model, comment: 'SavedFromUi' },
         filePath: edsPath,
         generation: gen,
       });
-      await new Promise((r) => setTimeout(r, 100));
-      const last = posted[posted.length - 1] as { type: string; ok: boolean };
-      assert.strictEqual(last?.type, 'saveResult');
-      assert.strictEqual(last?.ok, true);
+      const last = await validWait;
+      assert.strictEqual(last.type, 'saveResult');
+      assert.strictEqual(last.ok, true);
       assert.ok(fs.readFileSync(edsPath, 'utf8').includes('<Comment>SavedFromUi</Comment>'));
 
       // Re-opening on readonly EDT .mdo rejects save
@@ -538,10 +545,10 @@ suite('ExternalDataSource editor (Issue #31 Slice 4)', () => {
       });
       const roGen = provider.sessionGeneration;
       const roSnap = loadExternalDataSourceFromDisk(mdoPath);
+      const roWait = waitForNextSave();
       messageListener!({ type: 'save', model: roSnap.model, filePath: mdoPath, generation: roGen });
-      await new Promise((r) => setTimeout(r, 30));
-      const roRes = posted[posted.length - 1] as { ok: boolean };
-      assert.strictEqual(roRes?.ok, false);
+      const roRes = await roWait;
+      assert.strictEqual(roRes.ok, false);
 
       provider.dispose();
     } finally {

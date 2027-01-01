@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Адресация задачи 1С</title>
+<style>
+  :root {
+    --bg: var(--vscode-editor-background);
+    --fg: var(--vscode-editor-foreground);
+    --muted: var(--vscode-descriptionForeground, #8c8c8c);
+    --border: var(--vscode-panel-border, rgba(128,128,128,0.28));
+    --card: var(--vscode-sideBar-background, rgba(128,128,128,0.06));
+    --accent: var(--vscode-button-background, #0e639c);
+    --accent-fg: var(--vscode-button-foreground, #ffffff);
+    --sec-bg: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.18));
+    --sec-fg: var(--vscode-button-secondaryForeground, var(--fg));
+    --err: var(--vscode-errorForeground, #f14c4c);
+    --warn: var(--vscode-editorWarning-foreground, #cca700);
+    --ok: #2ea043;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; background: var(--bg); color: var(--fg); font: 12px var(--vscode-font-family, 'Segoe UI', sans-serif); }
+  .app { display: flex; flex-direction: column; height: 100%; }
+  .topbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--card); flex-wrap: wrap; }
+  .topbar h1 { margin: 0; font-size: 13px; font-weight: 600; }
+  .badge { font-size: 10px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--border); }
+  .badge.ro, .badge.warn { color: var(--warn); border-color: var(--warn); }
+  .spacer { flex: 1; }
+  button { font: inherit; padding: 4px 10px; border-radius: 3px; border: 1px solid var(--border); background: var(--sec-bg); color: var(--sec-fg); cursor: pointer; }
+  button:hover:not(:disabled) { filter: brightness(1.08); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+  button.sm { padding: 2px 6px; font-size: 11px; }
+  input, select {
+    font: inherit; color: var(--vscode-input-foreground, var(--fg));
+    background: var(--vscode-input-background, var(--bg));
+    border: 1px solid var(--vscode-input-border, var(--border));
+    border-radius: 3px; padding: 4px 6px; width: 100%;
+  }
+  .banner { padding: 6px 12px; font-size: 11px; border-bottom: 1px solid var(--border); max-height: 92px; overflow: auto; }
+  .banner.hidden { display: none; }
+  .banner-err { color: var(--err); }
+  .banner-warn { color: var(--warn); }
+  .content { flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+  .card { border: 1px solid var(--border); border-radius: 5px; padding: 10px 12px; background: var(--card); }
+  .card h2 { margin: 0 0 8px 0; font-size: 12px; display: flex; align-items: center; gap: 8px; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .field label { display: block; font-size: 10px; color: var(--muted); margin-bottom: 2px; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  th { color: var(--muted); }
+  .status-line { font-size: 11px; color: var(--muted); padding: 4px 12px; border-top: 1px solid var(--border); background: var(--card); }
+  .status-line.ok { color: var(--ok); }
+  .status-line.err { color: var(--err); }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <h1 id="taskTitle">Адресация задачи</h1>
+    <span class="badge" id="fmtBadge">Designer XML</span>
+    <span class="badge ro" id="roBadge" hidden>Только чтение</span>
+    <span class="badge warn" id="dirtyBadge" hidden>Не сохранено</span>
+    <span class="spacer"></span>
+    <button id="btnCopy">Копировать правила</button>
+    <button id="btnReg">Открыть регистр</button>
+    <button id="btnXml">Открыть XML</button>
+    <button id="btnSave" class="primary">Сохранить</button>
+  </div>
+  <div class="banner hidden" id="diagBanner"></div>
+  <div class="content" id="contentHost"></div>
+  <div class="status-line" id="statusLine"></div>
+</div>
+<script nonce="${nonce}">
+(function () {
+  const vscode = acquireVsCodeApi();
+  // __TASK_DATA_PLACEHOLDER__
+  const initial = window.__TASK_DATA__;
+  let model = initial.model;
+  let diagnostics = initial.diagnostics || [];
+  const isReadonly = model.mode === 'readonly';
+
+  const AUTO_PREFIXES = ['DontUse', 'BusinessProcessNumber'];
+  const INDEXING = ['DontIndex', 'Index', 'IndexWithAdditionalOrder'];
+  const FILL_CHECKING = ['DontCheck', 'ShowError'];
+  const USE_DONT_USE = ['Use', 'DontUse'];
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+  function markDirty() { document.getElementById('dirtyBadge').hidden = false; }
+  function setStatus(text, kind) {
+    const s = document.getElementById('statusLine');
+    s.textContent = text;
+    s.className = 'status-line' + (kind ? ' ' + kind : '');
+  }
+  function makeSelect(options, value, onChange, disabled, allowEmpty) {
+    const s = document.createElement('select');
+    if (allowEmpty) {
+      const o = document.createElement('option');
+      o.value = ''; o.textContent = '— не задано —';
+      s.appendChild(o);
+    }
+    const vals = options.slice();
+    if (value && !vals.includes(value)) vals.push(value);
+    for (const opt of vals) {
+      const o = document.createElement('option');
+      o.value = opt; o.textContent = opt;
+      if (opt === value) o.selected = true;
+      s.appendChild(o);
+    }
+    s.disabled = Boolean(disabled || isReadonly);
+    s.addEventListener('change', () => { onChange(s.value); markDirty(); });
+    return s;
+  }
+  function makeField(label, control) {
+    const w = el('div', 'field');
+    w.appendChild(el('label', '', label));
+    w.appendChild(control);
+    return w;
+  }
+  function getRuSyn(entries) {
+    const ru = (entries || []).find((e) => e.lang === 'ru');
+    return ru ? ru.content : '';
+  }
+  function setRuSyn(entries, content) {
+    const list = (entries || []).slice();
+    const idx = list.findIndex((e) => e.lang === 'ru');
+    if (content) {
+      if (idx >= 0) list[idx] = { lang: 'ru', content };
+      else list.push({ lang: 'ru', content });
+    } else if (idx >= 0) {
+      list.splice(idx, 1);
+    }
+    return list;
+  }
+  function getSelectedRegisterDims() {
+    const regs = (model.workspaceContext && model.workspaceContext.registers) || [];
+    const matched = regs.find((r) => r.ref.toLowerCase() === (model.addressing || '').toLowerCase());
+    return matched ? matched.dimensions.map((d) => d.ref) : [];
+  }
+  function renderHeader() {
+    document.getElementById('taskTitle').textContent = 'Адресация задачи: ' + (model.name || '');
+    document.getElementById('fmtBadge').textContent = model.format === 'designer' ? 'Designer XML' : model.format;
+    document.getElementById('roBadge').hidden = !isReadonly;
+    document.getElementById('btnSave').disabled = isReadonly;
+    document.getElementById('btnReg').disabled = !model.addressing;
+  }
+  function renderBanner() {
+    const b = document.getElementById('diagBanner');
+    b.replaceChildren();
+    if (!diagnostics || diagnostics.length === 0) { b.classList.add('hidden'); return; }
+    b.classList.remove('hidden');
+    for (const d of diagnostics) {
+      b.appendChild(el('div', d.severity === 'error' ? 'banner-err' : 'banner-warn', '[' + d.code + '] ' + d.message));
+    }
+  }
+  function renderContent() {
+    const host = document.getElementById('contentHost');
+    host.replaceChildren();
+    const ctx = model.workspaceContext || { registers: [], sessionParameters: [] };
+
+    const card = el('div', 'card');
+    card.appendChild(el('h2', '', 'Основные правила адресации'));
+    const g = el('div', 'grid2');
+
+    const regOpts = (ctx.registers || []).map((r) => r.ref);
+    g.appendChild(makeField('Addressing (регистр адресации)', makeSelect(regOpts, model.addressing, (v) => { model.addressing = v; renderHeader(); renderContent(); }, false, true)));
+    const attrNames = (model.addressingAttributes || []).map((a) => a.name);
+    g.appendChild(makeField('MainAddressingAttribute', makeSelect(attrNames, model.mainAddressingAttribute, (v) => { model.mainAddressingAttribute = v; }, false, true)));
+    const spOpts = (ctx.sessionParameters || []).map((p) => p.ref);
+    g.appendChild(makeField('CurrentPerformer (SessionParameter)', makeSelect(spOpts, model.currentPerformer, (v) => { model.currentPerformer = v; }, false, true)));
+    g.appendChild(makeField('TaskNumberAutoPrefix', makeSelect(AUTO_PREFIXES, model.taskNumberAutoPrefix, (v) => { model.taskNumberAutoPrefix = v; })));
+
+    const synInp = document.createElement('input');
+    synInp.value = getRuSyn(model.synonyms); synInp.disabled = isReadonly;
+    synInp.addEventListener('input', () => { model.synonyms = setRuSyn(model.synonyms, synInp.value); markDirty(); });
+    g.appendChild(makeField('Синоним (ru)', synInp));
+
+    const comInp = document.createElement('input');
+    comInp.value = model.comment || ''; comInp.disabled = isReadonly;
+    comInp.addEventListener('input', () => { model.comment = comInp.value; markDirty(); });
+    g.appendChild(makeField('Комментарий', comInp));
+
+    card.appendChild(g);
+    host.appendChild(card);
+
+    const attrCard = el('div', 'card');
+    const h = el('h2', '', 'Реквизиты адресации (' + model.addressingAttributes.length + ')');
+    h.appendChild(el('span', 'spacer'));
+    const btnAdd = el('button', 'sm primary', '+ Реквизит');
+    btnAdd.disabled = isReadonly;
+    btnAdd.addEventListener('click', () => {
+      const n = model.addressingAttributes.length + 1;
+      model.addressingAttributes.push({
+        id: '', name: 'AddressingAttr' + n, synonyms: [], comment: '',
+        rawTypes: ['xs:string'], typeEditable: true, addressingDimension: '',
+        indexing: 'DontIndex', fillChecking: 'DontCheck', fullTextSearch: 'Use', dataHistory: 'Use',
+      });
+      markDirty();
+      renderContent();
+    });
+    h.appendChild(btnAdd);
+    attrCard.appendChild(h);
+
+    const dims = getSelectedRegisterDims();
+    const tbl = document.createElement('table');
+    const thead = document.createElement('thead');
+    const htr = document.createElement('tr');
+    for (const col of ['Имя', 'Тип', 'AddressingDimension', 'Indexing', 'FillChecking', 'FullText', 'History', '']) {
+      htr.appendChild(el('th', '', col));
+    }
+    thead.appendChild(htr); tbl.appendChild(thead);
+    const tbody = document.createElement('tbody');
+    model.addressingAttributes.forEach((attr, idx) => {
+      const tr = document.createElement('tr');
+      const tdName = document.createElement('td');
+      const nInp = document.createElement('input'); nInp.value = attr.name; nInp.disabled = isReadonly;
+      nInp.addEventListener('input', () => { attr.name = nInp.value; markDirty(); });
+      tdName.appendChild(nInp); tr.appendChild(tdName);
+
+      const tdType = document.createElement('td');
+      if (attr.typeEditable) {
+        const tInp = document.createElement('input'); tInp.value = (attr.rawTypes || [])[0] || ''; tInp.disabled = isReadonly;
+        tInp.addEventListener('input', () => { attr.rawTypes = tInp.value ? [tInp.value] : []; markDirty(); });
+        tdType.appendChild(tInp);
+      } else {
+        tdType.appendChild(el('span', 'badge warn', 'Preserved: ' + ((attr.rawTypes || []).join(', ') || 'opaque')));
+      }
+      tr.appendChild(tdType);
+
+      const tdDim = document.createElement('td');
+      tdDim.appendChild(makeSelect(dims, attr.addressingDimension, (v) => { attr.addressingDimension = v; }, false, true));
+      tr.appendChild(tdDim);
+
+      const tdIdx = document.createElement('td');
+      tdIdx.appendChild(makeSelect(INDEXING, attr.indexing, (v) => { attr.indexing = v; }));
+      tr.appendChild(tdIdx);
+
+      const tdFill = document.createElement('td');
+      tdFill.appendChild(makeSelect(FILL_CHECKING, attr.fillChecking, (v) => { attr.fillChecking = v; }));
+      tr.appendChild(tdFill);
+
+      const tdFts = document.createElement('td');
+      tdFts.appendChild(makeSelect(USE_DONT_USE, attr.fullTextSearch, (v) => { attr.fullTextSearch = v; }));
+      tr.appendChild(tdFts);
+
+      const tdHist = document.createElement('td');
+      tdHist.appendChild(makeSelect(USE_DONT_USE, attr.dataHistory, (v) => { attr.dataHistory = v; }));
+      tr.appendChild(tdHist);
+
+      const tdDel = document.createElement('td');
+      const dBtn = el('button', 'sm', '×'); dBtn.disabled = isReadonly;
+      dBtn.addEventListener('click', () => {
+        const removed = attr.name;
+        model.addressingAttributes.splice(idx, 1);
+        if (model.mainAddressingAttribute === removed) model.mainAddressingAttribute = '';
+        markDirty(); renderContent();
+      });
+      tdDel.appendChild(dBtn); tr.appendChild(tdDel);
+      tbody.appendChild(tr);
+    });
+    tbl.appendChild(tbody); attrCard.appendChild(tbl);
+    host.appendChild(attrCard);
+  }
+  function renderAll() { renderHeader(); renderBanner(); renderContent(); }
+
+  document.getElementById('btnCopy').addEventListener('click', () => vscode.postMessage({ type: 'copyAddressing', model }));
+  document.getElementById('btnReg').addEventListener('click', () => vscode.postMessage({ type: 'openRegisterXml', ref: model.addressing }));
+  document.getElementById('btnXml').addEventListener('click', () => vscode.postMessage({ type: 'openXml' }));
+  document.getElementById('btnSave').addEventListener('click', () => {
+    setStatus('Сохранение...', '');
+    vscode.postMessage({ type: 'save', model, filePath: initial.filePath, generation: initial.generation });
+  });
+  window.addEventListener('message', (event) => {
+    const msg = event.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'saveResult') {
+      diagnostics = msg.diagnostics || diagnostics;
+      if (msg.ok) {
+        model = msg.model || model;
+        document.getElementById('dirtyBadge').hidden = true;
+        setStatus('Сохранено.', 'ok');
+        renderAll();
+      } else {
+        setStatus(msg.error || 'Ошибка сохранения.', 'err');
+        renderBanner();
+      }
+    }
+  });
+  renderAll();
+  setStatus(isReadonly ? (model.readonlyReason || 'Только чтение') : 'Готово к редактированию.');
+})();
+</script>
+</body>
+</html>

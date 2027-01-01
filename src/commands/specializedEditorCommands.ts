@@ -157,11 +157,39 @@ export function registerSpecializedEditorCommands(state: EditorCommandsContext):
     },
   );
 
+  const editTaskAddressingCommand = vscode.commands.registerCommand(
+    '1c-metadata-tree.editTaskAddressing',
+    async (node?: TreeNode) => {
+      const selected = getSelectedNode(state, node);
+      if (!selected) {
+        vscode.window.showWarningMessage('Выберите задачу в дереве метаданных.');
+        return;
+      }
+      let cursor: TreeNode | undefined = selected;
+      while (cursor && cursor.type !== MetadataType.Task) {
+        cursor = cursor.parent;
+      }
+      if (!cursor?.filePath) {
+        vscode.window.showWarningMessage('Выберите задачу или реквизит адресации в дереве метаданных.');
+        return;
+      }
+      try {
+        await state.taskEditorProvider.show(cursor);
+      } catch (err) {
+        Logger.error('Failed to open Task addressing editor', err);
+        vscode.window.showErrorMessage(
+          `CDT 41: ошибка открытия редактора адресации задачи: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
   return [
     editHttpServiceCommand,
     editWebServiceCommand,
     editIntegrationServiceCommand,
     editExternalDataSourceCommand,
     editBusinessProcessCommand,
+    editTaskAddressingCommand,
   ];
 }

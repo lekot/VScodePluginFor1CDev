@@ -20,6 +20,12 @@ import {
   EDS_TABLE_TYPES,
 } from '../../../externalDataSourceEditor/externalDataSourceTypes';
 import { BP_ROUTE_POINT_KINDS } from '../../../businessProcessEditor/businessProcessTypes';
+import {
+  TASK_AUTO_PREFIX_VALUES,
+  TASK_FILL_CHECKING_VALUES,
+  TASK_INDEXING_VALUES,
+  TASK_USE_DONT_USE_VALUES,
+} from '../../../taskEditor/taskTypes';
 import { configurationScopeShape, mutationOptionsShape, rootObjectPath } from './schemas';
 
 export const SUPPORTED_OBJECT_MODEL_READ_TAGS = [
@@ -29,6 +35,7 @@ export const SUPPORTED_OBJECT_MODEL_READ_TAGS = [
   'IntegrationService',
   'ExternalDataSource',
   'BusinessProcess',
+  'Task',
 ] as const;
 
 export const SUPPORTED_OBJECT_MODEL_WRITE_TAGS = [
@@ -37,6 +44,7 @@ export const SUPPORTED_OBJECT_MODEL_WRITE_TAGS = [
   'IntegrationService',
   'ExternalDataSource',
   'BusinessProcess',
+  'Task',
 ] as const;
 
 function makeRootTypePath(allowedTags: readonly string[]) {
@@ -258,6 +266,30 @@ export const businessProcessPatchSchema = z.strictObject({
   links: z.array(bpLinkSchema).optional(),
 });
 
+const taskAddressingAttributeSchema = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  synonyms: z.array(localizedEntrySchema),
+  comment: z.string(),
+  rawTypes: z.array(z.string()),
+  typeEditable: z.boolean(),
+  addressingDimension: z.string(),
+  indexing: z.enum(TASK_INDEXING_VALUES),
+  fillChecking: z.enum(TASK_FILL_CHECKING_VALUES),
+  fullTextSearch: z.enum(TASK_USE_DONT_USE_VALUES),
+  dataHistory: z.enum(TASK_USE_DONT_USE_VALUES),
+});
+
+export const taskPatchSchema = z.strictObject({
+  synonyms: z.array(localizedEntrySchema).optional(),
+  comment: z.string().optional(),
+  addressing: z.string().optional(),
+  mainAddressingAttribute: z.string().optional(),
+  currentPerformer: z.string().optional(),
+  taskNumberAutoPrefix: z.enum(TASK_AUTO_PREFIX_VALUES).optional(),
+  addressingAttributes: z.array(taskAddressingAttributeSchema).optional(),
+});
+
 const objectModelGetInput = z.strictObject({
   ...configurationScopeShape,
   path: makeRootTypePath(SUPPORTED_OBJECT_MODEL_READ_TAGS),
@@ -274,7 +306,7 @@ export const SERVICE_EDITOR_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'cdt_object_model_get',
     description:
-      'Read a specialized 1C metadata object model (HTTPService, WebService, WSReference readonly, IntegrationService, ExternalDataSource, BusinessProcess) with handlers/formatMapping, endpoint previews, route maps, unresolved branches, and validation diagnostics.',
+      'Read a specialized 1C metadata object model (HTTPService, WebService, WSReference readonly, IntegrationService, ExternalDataSource, BusinessProcess, Task) with handlers/formatMapping, endpoint previews, route maps, unresolved branches, addressing rules, and validation diagnostics.',
     command: '1c-metadata-tree.agent.objectModel.get',
     inputSchema: objectModelGetInput,
     annotations: READ_CLOSED,
@@ -282,7 +314,7 @@ export const SERVICE_EDITOR_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'cdt_object_model_update',
     description:
-      'Losslessly update a specialized 1C metadata object model (HTTPService, WebService, IntegrationService, ExternalDataSource, BusinessProcess) via typed patch with validation, platform limits, dryRun, and ifRev CAS locking.',
+      'Losslessly update a specialized 1C metadata object model (HTTPService, WebService, IntegrationService, ExternalDataSource, BusinessProcess, Task) via typed patch with validation, platform limits, dryRun, and ifRev CAS locking.',
     command: '1c-metadata-tree.agent.objectModel.update',
     inputSchema: objectModelUpdateInput,
     annotations: WRITE_CLOSED,

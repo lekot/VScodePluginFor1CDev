@@ -344,6 +344,12 @@
         "icon": "$(type-hierarchy)"
       },
       {
+        "command": "1c-metadata-tree.editTaskAddressing",
+        "title": "Редактор адресации задачи",
+        "category": "CDT 41",
+        "icon": "$(checklist)"
+      },
+      {
         "command": "1c-metadata-tree.exportXdtoPackageToXsd",
         "title": "XDTO-пакет: экспорт в XSD",
         "category": "CDT 41"
@@ -1838,6 +1844,11 @@
           "command": "1c-metadata-tree.editBusinessProcess",
           "when": "view == 1c-metadata-tree && viewItem =~ /^BusinessProcess\\b/",
           "group": "2_bp@0"
+        },
+        {
+          "command": "1c-metadata-tree.editTaskAddressing",
+          "when": "view == 1c-metadata-tree && viewItem =~ /^(Task|AddressingAttribute)\\b/",
+          "group": "2_task@0"
         },
         {
           "command": "1c-metadata-tree.exportXdtoPackageToXsd",

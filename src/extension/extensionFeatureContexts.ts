@@ -72,6 +72,7 @@ export type EditorCommandsContext = RequiredFeatureHandles<
   | 'integrationServiceEditorProvider'
   | 'externalDataSourceEditorProvider'
   | 'businessProcessEditorProvider'
+  | 'taskEditorProvider'
 > & ExtensionContextHandle;
 export type UtilityCommandsContext = RequiredFeatureHandles<
   'propertiesProvider' | 'treeDataProvider' | 'treeView'
@@ -235,6 +236,7 @@ export function createEditorCommandsContext(
       'integrationServiceEditorProvider',
       'externalDataSourceEditorProvider',
       'businessProcessEditorProvider',
+      'taskEditorProvider',
     ]),
     ...createExtensionContextHandle(extensionContext),
   });
