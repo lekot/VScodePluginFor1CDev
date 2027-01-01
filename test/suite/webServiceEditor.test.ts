@@ -460,6 +460,9 @@ suite('WebService & WSReference specialized editor (Issue #31)', () => {
     fs.writeFileSync(wsPath, RICH_WS_XML, 'utf8');
 
     const posted: Array<Record<string, unknown>> = [];
+    const saveWaiters: Array<(m: Record<string, unknown>) => void> = [];
+    const waitForNextSave = (): Promise<Record<string, unknown>> =>
+      new Promise((resolve) => { saveWaiters.push(resolve); });
     let receiveHandler: ((msg: unknown) => void) | undefined;
     const fakePanel = {
       title: '',
@@ -470,7 +473,14 @@ suite('WebService & WSReference specialized editor (Issue #31)', () => {
         html: '',
         cspSource: 'vscode-webview://test',
         asWebviewUri: (u: vscode.Uri) => u,
-        postMessage: async (m: Record<string, unknown>) => { posted.push(m); return true; },
+        postMessage: async (m: Record<string, unknown>) => {
+          posted.push(m);
+          if (m?.type === 'saveResult' && saveWaiters.length > 0) {
+            const resolve = saveWaiters.shift()!;
+            setImmediate(() => resolve(m));
+          }
+          return true;
+        },
         onDidReceiveMessage: (cb: (msg: unknown) => void) => {
           receiveHandler = cb;
           return { dispose: () => undefined };
@@ -505,18 +515,20 @@ suite('WebService & WSReference specialized editor (Issue #31)', () => {
       assert.strictEqual(posted.length, 0);
 
       // Valid CAS save commits
+      const validSave = waitForNextSave();
       receiveHandler?.({ type: 'save', model: updated, filePath: wsPath, generation: provider.sessionGeneration });
-      await new Promise((r) => setTimeout(r, 60));
-      assert.strictEqual(posted[posted.length - 1]?.type, 'saveResult');
-      assert.strictEqual(posted[posted.length - 1]?.ok, true);
+      const validRes = await validSave;
+      assert.strictEqual(validRes.type, 'saveResult');
+      assert.strictEqual(validRes.ok, true);
       assert.ok(fs.readFileSync(wsPath, 'utf8').includes('<Comment>Saved via provider</Comment>'));
 
       // External conflict detected via CAS expectedRevision
       fs.writeFileSync(wsPath, RICH_WS_XML.replace('Line &amp; &lt;note&gt;', 'External'), 'utf8');
       assert.notStrictEqual(hashContent(fs.readFileSync(wsPath, 'utf8')), '');
+      const conflictSave = waitForNextSave();
       receiveHandler?.({ type: 'save', model: { ...updated, comment: 'Conflict' } });
-      await new Promise((r) => setTimeout(r, 60));
-      assert.strictEqual(posted[posted.length - 1]?.ok, false);
+      const conflictRes = await conflictSave;
+      assert.strictEqual(conflictRes.ok, false);
 
       // Auxiliary messages
       receiveHandler?.({ type: 'copyContract', document: updated });
@@ -534,10 +546,11 @@ suite('WebService & WSReference specialized editor (Issue #31)', () => {
       fs.writeFileSync(refPath, WSREF_XML, 'utf8');
       fs.writeFileSync(wsdlPath, WSDL_XML, 'utf8');
       await provider.show({ name: 'ExternalSoap', type: MetadataType.WSReference, filePath: refPath } as TreeNode);
+      const roSave = waitForNextSave();
       receiveHandler?.({ type: 'save', model: updated });
       receiveHandler?.({ type: 'openWsdl' });
-      await new Promise((r) => setTimeout(r, 40));
-      assert.strictEqual(posted[posted.length - 1]?.ok, false);
+      const roRes = await roSave;
+      assert.strictEqual(roRes.ok, false);
     } finally {
       provider.dispose();
       (vscode.window as unknown as Record<string, unknown>).createWebviewPanel = origCreate;
