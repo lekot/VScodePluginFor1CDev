@@ -279,6 +279,10 @@ suite('BusinessProcess route map editor (Issue #31 Slice 5)', () => {
 
     let listener: ((msg: unknown) => void) | undefined;
     const posted: unknown[] = [];
+    let waitForSaveResolve: ((m: { type: string; ok: boolean }) => void) | undefined;
+    const saveResultPromise = new Promise<{ type: string; ok: boolean }>((resolve) => {
+      waitForSaveResolve = resolve;
+    });
     const opened: string[] = [];
     let clip = '';
     const origCreate = vscode.window.createWebviewPanel;
@@ -291,7 +295,14 @@ suite('BusinessProcess route map editor (Issue #31 Slice 5)', () => {
       webview: {
         html: '', cspSource: 'vscode-webview:',
         onDidReceiveMessage: (cb: (m: unknown) => void) => { listener = cb; return { dispose: () => undefined }; },
-        postMessage: async (m: unknown) => { posted.push(m); return true; },
+        postMessage: async (m: unknown) => {
+          posted.push(m);
+          const rec = m as { type?: string; ok?: boolean };
+          if (rec?.type === 'saveResult' && waitForSaveResolve) {
+            waitForSaveResolve({ type: rec.type, ok: Boolean(rec.ok) });
+          }
+          return true;
+        },
       },
     });
     (vscode.commands as unknown as Record<string, unknown>).executeCommand = async (cmd: string, uri?: vscode.Uri) => {
@@ -323,10 +334,10 @@ suite('BusinessProcess route map editor (Issue #31 Slice 5)', () => {
       listener!({ type: 'save', model: makeSimpleModel(), filePath: bpPath, generation: gen + 9 });
       listener!({ type: 'save', model: makeSimpleModel(), filePath: 'C:/other.xml', generation: gen });
       listener!({ type: 'save', model: makeSimpleModel(), filePath: bpPath, generation: gen });
-      await new Promise((r) => setTimeout(r, 120));
-      const last = posted[posted.length - 1] as { type: string; ok: boolean };
+      const last = await saveResultPromise;
       assert.strictEqual(last?.type, 'saveResult');
       assert.strictEqual(last?.ok, true);
+      assert.ok(posted.some((m) => (m as { type?: string }).type === 'saveResult'));
       provider.dispose();
     } finally {
       (vscode.window as unknown as Record<string, unknown>).createWebviewPanel = origCreate;
