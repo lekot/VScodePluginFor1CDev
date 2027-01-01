@@ -7,8 +7,24 @@ import {
   externalDataSourcePatchSchema,
   httpServicePatchSchema,
   integrationServicePatchSchema,
+  taskPatchSchema,
   webServicePatchSchema,
 } from './mcpAdapter/catalog/serviceEditorTools';
+import {
+  getTaskForAgent,
+  updateTaskForAgent,
+  type AgentTaskGetResult,
+  type AgentTaskUpdateParams,
+  type AgentTaskUpdateResult,
+} from '../taskEditor/taskAgentOps';
+export {
+  getTaskForAgent,
+  updateTaskForAgent,
+  type AgentTaskGetParams,
+  type AgentTaskGetResult,
+  type AgentTaskUpdateParams,
+  type AgentTaskUpdateResult,
+} from '../taskEditor/taskAgentOps';
 import {
   getBusinessProcessForAgent,
   updateBusinessProcessForAgent,
@@ -623,11 +639,11 @@ function extractRootTag(agentPath: string): string | undefined {
   }
 }
 
-/** Unified polymorphic reader for specialized 1C metadata object models (HTTPService, WebService, WSReference, IntegrationService, ExternalDataSource, BusinessProcess). */
+/** Unified polymorphic reader for specialized 1C metadata object models (HTTPService, WebService, WSReference, IntegrationService, ExternalDataSource, BusinessProcess, Task). */
 export async function getObjectModelForAgent(
   configRoot: string,
   params: AgentObjectModelGetParams,
-): Promise<AgentResult<AgentHttpServiceGetResult | AgentWebServiceGetResult | AgentIntegrationServiceGetResult | AgentExternalDataSourceGetResult | AgentBusinessProcessGetResult>> {
+): Promise<AgentResult<AgentHttpServiceGetResult | AgentWebServiceGetResult | AgentIntegrationServiceGetResult | AgentExternalDataSourceGetResult | AgentBusinessProcessGetResult | AgentTaskGetResult>> {
   const rootTag = extractRootTag(params.path);
   switch (rootTag) {
     case 'HTTPService':
@@ -641,6 +657,8 @@ export async function getObjectModelForAgent(
       return getExternalDataSourceForAgent(configRoot, params);
     case 'BusinessProcess':
       return getBusinessProcessForAgent(configRoot, params);
+    case 'Task':
+      return getTaskForAgent(configRoot, params);
     default:
       return {
         success: false,
@@ -654,7 +672,7 @@ export async function getObjectModelForAgent(
 export async function updateObjectModelForAgent(
   configRoot: string,
   params: AgentObjectModelUpdateParams,
-): Promise<AgentResult<AgentHttpServiceUpdateResult | AgentWebServiceUpdateResult | AgentIntegrationServiceUpdateResult | AgentExternalDataSourceUpdateResult | AgentBusinessProcessUpdateResult>> {
+): Promise<AgentResult<AgentHttpServiceUpdateResult | AgentWebServiceUpdateResult | AgentIntegrationServiceUpdateResult | AgentExternalDataSourceUpdateResult | AgentBusinessProcessUpdateResult | AgentTaskUpdateResult>> {
   const rootTag = extractRootTag(params.path);
   const rawPatch = params.patch;
   switch (rootTag) {
@@ -706,6 +724,16 @@ export async function updateObjectModelForAgent(
       return updateBusinessProcessForAgent(configRoot, {
         ...params,
         ...(parsed.data as Partial<AgentBusinessProcessUpdateParams>),
+      });
+    }
+    case 'Task': {
+      const parsed = taskPatchSchema.safeParse(rawPatch);
+      if (!parsed.success) {
+        return { success: false, code: 'INVALID_ARGUMENTS', error: `Некорректный patch для Task: ${parsed.error.message}` };
+      }
+      return updateTaskForAgent(configRoot, {
+        ...params,
+        ...(parsed.data as Partial<AgentTaskUpdateParams>),
       });
     }
     default:

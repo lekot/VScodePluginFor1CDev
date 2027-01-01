@@ -8,12 +8,14 @@ import {
   getHttpServiceForAgent,
   getIntegrationServiceForAgent,
   getObjectModelForAgent,
+  getTaskForAgent,
   getWebServiceForAgent,
   updateBusinessProcessForAgent,
   updateExternalDataSourceForAgent,
   updateHttpServiceForAgent,
   updateIntegrationServiceForAgent,
   updateObjectModelForAgent,
+  updateTaskForAgent,
   updateWebServiceForAgent,
 } from '../../src/agent/agentServiceEditorOperations';
 import {
@@ -404,5 +406,22 @@ suite('Agent service editor operations (HTTPService + WebService)', () => {
     assert.strictEqual(bpSaved.success, true);
     assert.ok(fs.readFileSync(bpPath, 'utf8').includes('<Comment>UpdatedBp</Comment>'));
     assert.ok(fs.existsSync(path.join(root, 'BusinessProcesses', 'Approval', 'Ext', 'Flowchart.xml')));
+
+    // Task unified MCP dispatch
+    const taskPath = path.join(root, 'Tasks', 'MyTask.xml');
+    fs.mkdirSync(path.dirname(taskPath), { recursive: true });
+    fs.writeFileSync(taskPath, `\uFEFF<?xml version="1.0" encoding="UTF-8"?>\r\n<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20">\r\n\t<Task uuid="22222222-2222-4222-8222-222222222222">\r\n\t\t<InternalInfo/>\r\n\t\t<Properties><Name>MyTask</Name><Synonym/><Comment>OldTask</Comment><Addressing/><MainAddressingAttribute/><CurrentPerformer/><TaskNumberAutoPrefix>DontUse</TaskNumberAutoPrefix></Properties>\r\n\t\t<ChildObjects/>\r\n\t</Task>\r\n</MetaDataObject>`, 'utf8');
+    const taskGot = await getObjectModelForAgent(root, { path: 'Task.MyTask' });
+    assert.strictEqual(taskGot.success, true);
+    assert.strictEqual((await getTaskForAgent(root, { path: 'Catalog.Goods' })).code, 'INVALID_ARGUMENTS');
+    assert.strictEqual((await updateObjectModelForAgent(root, { path: 'Task.MyTask', patch: { unknownTask: 1 } })).code, 'INVALID_ARGUMENTS');
+    assert.strictEqual((await updateTaskForAgent(root, { path: 'Task.MyTask', ifRev: 'stale', comment: 'No' })).code, 'CONFLICT');
+    const taskSaved = await updateObjectModelForAgent(root, {
+      path: 'Task.MyTask',
+      ifRev: taskGot.data?.rev,
+      patch: { comment: 'UpdatedTask', taskNumberAutoPrefix: 'BusinessProcessNumber' },
+    });
+    assert.strictEqual(taskSaved.success, true);
+    assert.ok(fs.readFileSync(taskPath, 'utf8').includes('<Comment>UpdatedTask</Comment>'));
   });
 });
