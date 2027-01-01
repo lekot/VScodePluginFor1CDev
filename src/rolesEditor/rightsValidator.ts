@@ -11,6 +11,13 @@ import {
   INTERACTIVE_RIGHTS
 } from './models';
 import { getRoleRightByKey } from './roleRightsRegistry';
+import { resolveObjectRightsRule } from './rightsParityMatrix';
+import {
+  type RlsWorkspaceContext,
+  inspectRlsWorkspaceContext,
+  validateRestrictionTemplatesText,
+  validateRightsXmlSemantics,
+} from './rlsSemanticValidator';
 
 /**
  * Result of a validation operation
@@ -32,13 +39,43 @@ export class RightsValidator {
    * 
    * Requirements: 5.1
    */
-  validateRights(roleModel: RoleModel): ValidationResult {
+  validateRights(
+    roleModel: RoleModel,
+    options?: {
+      readonly workspaceContext?: RlsWorkspaceContext;
+      readonly configRoot?: string;
+      readonly rightsXml?: string;
+      readonly deferMalformedRlsXml?: boolean;
+    },
+  ): ValidationResult {
     const errors: string[] = [];
+    const workspaceContext = options?.workspaceContext
+      ?? (options?.configRoot ? inspectRlsWorkspaceContext(options.configRoot) : undefined);
 
     // Validate each object's rights
     for (const [objectName, rights] of Object.entries(roleModel.rights)) {
       const objectErrors = this.validateObjectRights(objectName, rights);
       errors.push(...objectErrors);
+    }
+
+    if (roleModel.restrictionTemplatesText) {
+      const rlsResult = validateRestrictionTemplatesText(
+        roleModel.restrictionTemplatesText,
+        workspaceContext,
+      );
+      for (const diag of rlsResult.diagnostics) {
+        if (diag.severity === 'error' && !(options?.deferMalformedRlsXml && diag.code === 'MALFORMED_RLS_XML')) {
+          errors.push(diag.message);
+        }
+      }
+    }
+
+    if (options?.rightsXml) {
+      for (const diag of validateRightsXmlSemantics(options.rightsXml, workspaceContext)) {
+        if (diag.severity === 'error') {
+          errors.push(diag.message);
+        }
+      }
     }
 
     return {
@@ -66,6 +103,22 @@ export class RightsValidator {
     // Check interactive rights require base rights
     const combinationErrors = this.validateRightCombination(objectName, rights);
     errors.push(...combinationErrors);
+
+    // Check applicability against versioned parity matrix
+    const rule = resolveObjectRightsRule(objectName);
+    if (rule && rule.validationStatus === 'validated') {
+      for (const [key, value] of Object.entries(rights)) {
+        if (!value) {
+          continue;
+        }
+        const descriptor = getRoleRightByKey(key);
+        if (descriptor && !rule.allowedRights.includes(descriptor.xmlName)) {
+          errors.push(
+            `${objectName}: ${descriptor.xmlName} right is not applicable to ${rule.ruleKey}`
+          );
+        }
+      }
+    }
 
     return errors;
   }

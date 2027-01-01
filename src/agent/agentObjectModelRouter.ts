@@ -16,6 +16,7 @@ import {
   subsystemCommandInterfacePatchSchema,
 } from './mcpAdapter/catalog/serviceEditorTools';
 import type { AgentServiceEditorRunner } from './agentServiceEditorCommands';
+import { readRoleRightsWithDiagnostics } from '../rolesEditor/rlsSemanticValidator';
 
 export type AgentCommandDispatch = (
   command: string,
@@ -172,7 +173,13 @@ export async function dispatchObjectModelGet(
     })) as AgentResult<unknown>;
   }
 
-  const { rootTag } = extractAddressParts(params.path);
+  const { rootTag, objectName } = extractAddressParts(params.path);
+  if (rootTag === 'Role' && objectName) {
+    return runForConfiguration(params, 'read', undefined, async (root) => ({
+      success: true,
+      data: readRoleRightsWithDiagnostics(root, objectName),
+    }));
+  }
   if (rootTag === 'EventSubscription') {
     return (await executeCommand('1c-metadata-tree.agent.getSource', { ...scope, path: params.path })) as AgentResult<unknown>;
   }

@@ -25,6 +25,10 @@ import {
   getRoleRightPreset,
   getRoleRightsForType,
 } from '../rolesEditor/roleRightsRegistry';
+import {
+  inspectRlsWorkspaceContext,
+  validateRightsXmlSemantics,
+} from '../rolesEditor/rlsSemanticValidator';
 import { requireDocumentWriteFormatProfile } from '../utils/format/formatRank';
 import type {
   AgentResult,
@@ -472,6 +476,11 @@ export async function planSetRoleRights(
     });
   }
   const updated = serializeRightsDomToXml(dom, version);
+  const rlsContext = inspectRlsWorkspaceContext(configRoot);
+  const semanticErrors = validateRightsXmlSemantics(updated, rlsContext).filter((d) => d.severity === 'error');
+  if (semanticErrors.length > 0) {
+    return fail('ROLE_RIGHTS_METADATA_INVALID', semanticErrors.map((d) => d.message).join('; '));
+  }
   const steps = [] as MutationPlan<AgentResult<AgentSetRoleRightsResult>>['steps'][number][];
   if (!rightsStat) {
     steps.push({ type: 'ensureDirectory', targetPath: path.dirname(rightsPath) });
