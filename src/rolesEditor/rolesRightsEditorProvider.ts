@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
+import { resolveBundledHtmlPath } from '../utils/resolveBundledAssetPath';
 import { getConfigurationMutationEngine } from '../services/configurationSession/ConfigurationMutationEngine';
 import { hashContent } from '../services/configurationSession/atomicFileStorage';
 import { projectMutationFailure, unwrapMutationReceipt } from '../services/configurationSession/mutationReceiptError';
@@ -158,21 +159,11 @@ export class RolesRightsEditorProvider {
    * Fallback: extensionUri-based path for cases where __dirname differs from the extension root layout.
    */
   private resolveRolesEditorWebviewHtmlPath(): string {
-    const primary = path.join(__dirname, 'rolesEditorWebview.html');
-    if (fs.existsSync(primary)) {
-      return primary;
-    }
-    const fallback = path.join(
+    return resolveBundledHtmlPath(
+      __dirname,
       this.context.extensionUri.fsPath,
-      'dist',
-      'rolesEditor',
-      'rolesEditorWebview.html'
+      path.join('rolesEditor', 'rolesEditorWebview.html'),
     );
-    if (fs.existsSync(fallback)) {
-      return fallback;
-    }
-    Logger.warn(`rolesEditorWebview.html not found; falling back to ${primary}`);
-    return primary;
   }
 
   /** Returns true if the rights editor panel is currently open (created and not disposed). */

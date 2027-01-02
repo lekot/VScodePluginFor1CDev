@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
+import { resolveBundledHtmlPath } from '../utils/resolveBundledAssetPath';
 import type { QueryBuilderContext } from '../extension/extensionFeatureContexts';
 import { QueryPackage } from './sdbl/sdblAst';
 import { parseSdbl } from './sdbl/sdblParser';
@@ -470,34 +471,12 @@ export class QueryBuilderProvider {
   }
 
   private resolveWebviewHtmlPath(): string {
-    const primary = path.join(__dirname, 'ui', 'queryBuilderWebview.html');
-    if (fs.existsSync(primary)) {
-      return primary;
-    }
-
-    const direct = path.join(__dirname, 'queryBuilderWebview.html');
-    if (fs.existsSync(direct)) {
-      return direct;
-    }
-
     const extPath = this.context.extensionPath || this.context.extensionUri?.fsPath;
-    if (extPath) {
-      const dist = path.join(extPath, 'dist', 'queryBuilder', 'ui', 'queryBuilderWebview.html');
-      if (fs.existsSync(dist)) {
-        return dist;
-      }
-      const src = path.join(extPath, 'src', 'queryBuilder', 'ui', 'queryBuilderWebview.html');
-      if (fs.existsSync(src)) {
-        return src;
-      }
-    }
-
-    const repoSrc = path.resolve(__dirname, '../../src/queryBuilder/ui/queryBuilderWebview.html');
-    if (fs.existsSync(repoSrc)) {
-      return repoSrc;
-    }
-
-    return primary;
+    return resolveBundledHtmlPath(
+      __dirname,
+      extPath,
+      path.join('queryBuilder', 'ui', 'queryBuilderWebview.html'),
+    );
   }
 
   private getHtmlContent(): string {

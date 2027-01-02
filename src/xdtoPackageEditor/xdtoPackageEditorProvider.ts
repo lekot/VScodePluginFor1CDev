@@ -8,6 +8,7 @@ import type { XdtoPackageModel } from '../types/xdtoPackage';
 import { MESSAGES } from '../constants/messages';
 import { Logger } from '../utils/logger';
 import { escapeJsonForScript } from '../utils/escapeJsonForScript';
+import { resolveBundledHtmlPath } from '../utils/resolveBundledAssetPath';
 import { resolveXdtoPackageSchemaPath } from './xdtoPackagePaths';
 import { ensureXdtoPackageSourceFile } from './xdtoPackageFiles';
 import { serializeXdtoPackageModel } from './xdtoPackageSerializer';
@@ -72,15 +73,11 @@ export class XdtoPackageEditorProvider implements vscode.Disposable {
   constructor(private readonly context: vscode.ExtensionContext) {}
 
   private resolveWebviewHtmlPath(): string {
-    const primary = path.join(__dirname, 'xdtoPackageWebview.html');
-    if (fs.existsSync(primary)) { return primary; }
-    const fallback = path.join(
+    return resolveBundledHtmlPath(
+      __dirname,
       this.context.extensionPath,
-      'dist',
-      'xdtoPackageEditor',
-      'xdtoPackageWebview.html'
+      path.join('xdtoPackageEditor', 'xdtoPackageWebview.html'),
     );
-    return fs.existsSync(fallback) ? fallback : primary;
   }
 
   private isValidMessage(msg: unknown): msg is XdtoWebviewMessage {

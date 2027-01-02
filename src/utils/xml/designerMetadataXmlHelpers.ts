@@ -4,7 +4,7 @@ import {
   textContent,
   type XmlChildNode,
   type XmlElement,
-} from '../../compareMerge/xml/xmlDom';
+} from './xmlDom';
 
 export interface DesignerLocalizedTextEntry {
   readonly lang: string;

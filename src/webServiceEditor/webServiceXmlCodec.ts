@@ -7,7 +7,7 @@ import {
   type XmlChildNode,
   type XmlDocument,
   type XmlElement,
-} from '../compareMerge/xml/xmlDom';
+} from '../utils/xml/xmlDom';
 import {
   attachParents,
   appendWithIndent,

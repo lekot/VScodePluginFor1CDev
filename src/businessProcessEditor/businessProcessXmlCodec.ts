@@ -4,7 +4,7 @@ import {
   serializeXmlDocument,
   type XmlDocument,
   type XmlElement,
-} from '../compareMerge/xml/xmlDom';
+} from '../utils/xml/xmlDom';
 import {
   ensureChild,
   findChild,

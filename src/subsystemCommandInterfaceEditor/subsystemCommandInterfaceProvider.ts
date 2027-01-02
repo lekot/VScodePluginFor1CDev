@@ -10,6 +10,7 @@ import type { CommandInterfaceModel, CommandVisibilityEntry } from '../types/com
 import { MESSAGES } from '../constants/messages';
 import { Logger } from '../utils/logger';
 import { escapeJsonForScript } from '../utils/escapeJsonForScript';
+import { resolveBundledHtmlPath } from '../utils/resolveBundledAssetPath';
 import { renderSecureWebviewHtml } from '../utils/webviewSecurity';
 import { EditorSessionCoordinator } from '../services/editorSession/editorSessionCoordinator';
 
@@ -31,15 +32,11 @@ export class SubsystemCommandInterfaceProvider implements vscode.Disposable {
   constructor(private readonly context: vscode.ExtensionContext) {}
 
   private resolveWebviewHtmlPath(): string {
-    const primary = path.join(__dirname, 'subsystemCommandInterfaceWebview.html');
-    if (fs.existsSync(primary)) { return primary; }
-    const fallback = path.join(
+    return resolveBundledHtmlPath(
+      __dirname,
       this.context.extensionPath,
-      'dist',
-      'subsystemCommandInterfaceEditor',
-      'subsystemCommandInterfaceWebview.html'
+      path.join('subsystemCommandInterfaceEditor', 'subsystemCommandInterfaceWebview.html'),
     );
-    return fs.existsSync(fallback) ? fallback : primary;
   }
 
   private isValidMessage(msg: unknown): msg is CiWebviewMessage {
