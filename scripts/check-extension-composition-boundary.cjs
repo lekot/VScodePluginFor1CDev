@@ -39,11 +39,13 @@ const forbiddenStateModules = new Set([
 const forbiddenExtensionEntryModules = new Set(['src/extension']);
 const forbiddenCompositionModules = new Set([
   'src/extension/agentFeatureComposition',
+  'src/extension/editorsFeatureComposition',
   'src/extension/supportFeatureComposition',
   'src/extension/extensionCompositionRoot',
 ]);
 const stateAssemblyImportAllowlist = new Set([
   'src/extension/agentFeatureComposition.ts',
+  'src/extension/editorsFeatureComposition.ts',
   'src/extension/extensionCompositionRoot.ts',
   'src/extension/extensionFeatureContexts.ts',
   'src/extension/extensionWorkspaceSetup.ts',
@@ -54,6 +56,7 @@ const stateAssemblyImportAllowlist = new Set([
 ]);
 const compositionFactoryExports = new Set([
   'createAgentFeatureComposition',
+  'createEditorsFeatureComposition',
   'createSupportFeatureComposition',
   'createExtensionCompositionRoot',
   'createExtensionState',

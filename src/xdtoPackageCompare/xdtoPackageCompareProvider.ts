@@ -5,6 +5,7 @@ import type * as vscode from 'vscode';
 import type { TreeNode } from '../models/treeNode';
 import { Logger } from '../utils/logger';
 import { escapeJsonForScript } from '../utils/escapeJsonForScript';
+import { resolveBundledHtmlPath } from '../utils/resolveBundledAssetPath';
 import { getNodeNamespace, ensureXdtoPackageSourceFile } from '../xdtoPackageEditor/xdtoPackageFiles';
 import { resolveXdtoPackageSchemaPath } from '../xdtoPackageEditor/xdtoPackagePaths';
 import { serializeAndValidateXdtoModelForSave } from '../xdtoPackageEditor/xdtoPackageEditorProvider';
@@ -65,12 +66,11 @@ function isJoinStrategy(value: unknown): value is XdtoCompareJoinStrategy {
 }
 
 function resolveWebviewHtmlPath(context: vscode.ExtensionContext): string {
-  const primary = path.join(__dirname, 'xdtoPackageCompareWebview.html');
-  if (fs.existsSync(primary)) {
-    return primary;
-  }
-  const fallback = path.join(context.extensionPath, 'dist', 'xdtoPackageCompare', 'xdtoPackageCompareWebview.html');
-  return fs.existsSync(fallback) ? fallback : primary;
+  return resolveBundledHtmlPath(
+    __dirname,
+    context.extensionPath,
+    path.join('xdtoPackageCompare', 'xdtoPackageCompareWebview.html'),
+  );
 }
 
 async function pickComparableFile(): Promise<vscode.Uri | undefined> {

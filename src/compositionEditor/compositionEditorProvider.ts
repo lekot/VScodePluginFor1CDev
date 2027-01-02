@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
+import { resolveBundledHtmlPath } from '../utils/resolveBundledAssetPath';
 import type { TreeNode } from '../models/treeNode';
 import type { MetadataTreeDataProvider } from '../providers/treeDataProvider';
 import type {
@@ -116,21 +117,11 @@ export class CompositionEditorProvider implements vscode.Disposable {
    * Fallback: extensionPath-based path for VSIX production layout.
    */
   private resolveWebviewHtmlPath(): string {
-    const primary = path.join(__dirname, 'compositionWebview.html');
-    if (fs.existsSync(primary)) {
-      return primary;
-    }
-    const fallback = path.join(
+    return resolveBundledHtmlPath(
+      __dirname,
       this.context.extensionPath,
-      'dist',
-      'compositionEditor',
-      'compositionWebview.html'
+      path.join('compositionEditor', 'compositionWebview.html'),
     );
-    if (fs.existsSync(fallback)) {
-      return fallback;
-    }
-    Logger.warn(`compositionWebview.html not found; falling back to ${primary}`);
-    return primary;
   }
 
   private isValidMessage(msg: unknown): msg is CompositionWebviewMessage {

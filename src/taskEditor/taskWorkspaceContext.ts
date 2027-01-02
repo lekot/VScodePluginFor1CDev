@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { elementChildren, parseXmlDocument, textContent, type XmlElement } from '../compareMerge/xml/xmlDom';
+import { elementChildren, parseXmlDocument, textContent, type XmlElement } from '../utils/xml/xmlDom';
 import { findChild, getChildText } from '../utils/xml/designerMetadataXmlHelpers';
 import type {
   TaskAddressingRegisterContext,

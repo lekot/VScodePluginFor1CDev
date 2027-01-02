@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import type { TreeNode } from '../../models/treeNode';
 import { Logger } from '../logger';
 import { escapeJsonForScript } from '../escapeJsonForScript';
+import { resolveBundledHtmlPath } from '../resolveBundledAssetPath';
 import { renderSecureWebviewHtml } from '../webviewSecurity';
 import { EditorSessionCoordinator } from '../../services/editorSession/editorSessionCoordinator';
 import type { BundleCommitResult } from './multiFileBundleHelper';
@@ -22,9 +23,14 @@ export interface BundleEditorConfig<
   readonly webviewFileName: string;
   readonly dataPlaceholder: string;
   readonly dataGlobalName: string;
+  readonly modelKey?: 'model' | 'document';
+  readonly saveProtocol?: 'unified' | 'split';
+  readonly includeHandlersOnSaveSuccess?: boolean;
+  readonly includeAffectedFilesOnSaveSuccess?: boolean;
   readonly readonlyError: string;
   readonly saveErrorFallback: string;
-  readonly loadFromDisk: (filePath: string) => { readonly model: TModel; readonly rev: string };
+  readonly getTitle?: (model: TModel, fallbackName: string) => string;
+  readonly loadFromDisk: (filePath: string, nodeName: string) => { readonly model: TModel; readonly rev: string };
   readonly commit: (
     filePath: string,
     nextModel: TModel,
@@ -77,12 +83,11 @@ export class BundleModelEditorProvider<
   ) {}
 
   private resolveWebviewHtmlPath(): string {
-    const primary = path.join(__dirname, '..', '..', this.config.webviewSubdir, this.config.webviewFileName);
-    if (fs.existsSync(primary)) {
-      return primary;
-    }
-    const fallback = path.join(this.context.extensionPath, 'src', this.config.webviewSubdir, this.config.webviewFileName);
-    return fs.existsSync(fallback) ? fallback : primary;
+    return resolveBundledHtmlPath(
+      __dirname,
+      this.context.extensionPath,
+      path.join(this.config.webviewSubdir, this.config.webviewFileName),
+    );
   }
 
   private isValidMessage(msg: unknown): msg is Record<string, unknown> {
@@ -109,7 +114,7 @@ export class BundleModelEditorProvider<
     let model: TModel;
     let rev: string;
     try {
-      const snapshot = this.config.loadFromDisk(filePath);
+      const snapshot = this.config.loadFromDisk(filePath, node.name);
       model = snapshot.model;
       rev = snapshot.rev;
     } catch (err) {
@@ -125,7 +130,9 @@ export class BundleModelEditorProvider<
     this.currentModel = model;
     this.sessionExpectedRev = rev;
 
-    const title = `${this.config.titlePrefix}: ${this.currentName}`;
+    const title = this.config.getTitle
+      ? this.config.getTitle(model, this.currentName)
+      : `${this.config.titlePrefix}: ${this.currentName}`;
     if (this.panel) {
       this.panel.reveal(vscode.ViewColumn.Beside);
       this.panel.title = title;
@@ -164,8 +171,9 @@ export class BundleModelEditorProvider<
     session.panel = this.panel;
 
     const inspected = this.config.inspectHandlers?.(filePath, this.currentName);
+    const modelKey = this.config.modelKey ?? 'model';
     const payload = {
-      model,
+      [modelKey]: model,
       filePath,
       generation: session.generation,
       ...(inspected ? { handlers: inspected.handlers } : {}),
@@ -236,6 +244,16 @@ export class BundleModelEditorProvider<
     error: string,
     diagnostics?: TDiag[],
   ): void {
+    if (this.config.saveProtocol === 'split') {
+      session.postMessage({
+        type: 'saveError',
+        filePath,
+        generation,
+        message: error,
+        ...(diagnostics ? { diagnostics } : {}),
+      });
+      return;
+    }
     session.postMessage({
       type: 'saveResult',
       ok: false,
@@ -292,16 +310,28 @@ export class BundleModelEditorProvider<
         this.sessionExpectedRev = result.rev;
         this.currentModel = result.model;
         this.currentName = result.model.name;
-        session.postMessage({
-          type: 'saveResult',
-          ok: true,
-          filePath: targetFilePath,
-          generation: targetGeneration,
-          model: result.model,
-          ...(inspected ? { handlers: inspected.handlers } : {}),
-          diagnostics: this.config.validate(result.model, inspected?.handlerKeys),
-          affectedFiles: result.affectedFiles,
-        });
+        const modelKey = this.config.modelKey ?? 'model';
+        const postDiagnostics = this.config.validate(result.model, inspected?.handlerKeys);
+        if (this.config.saveProtocol === 'split') {
+          session.postMessage({
+            type: 'saveSuccess',
+            filePath: targetFilePath,
+            generation: targetGeneration,
+            [modelKey]: result.model,
+            diagnostics: postDiagnostics,
+          });
+        } else {
+          session.postMessage({
+            type: 'saveResult',
+            ok: true,
+            filePath: targetFilePath,
+            generation: targetGeneration,
+            [modelKey]: result.model,
+            ...(inspected && this.config.includeHandlersOnSaveSuccess !== false ? { handlers: inspected.handlers } : {}),
+            diagnostics: postDiagnostics,
+            ...(this.config.includeAffectedFilesOnSaveSuccess !== false ? { affectedFiles: result.affectedFiles } : {}),
+          });
+        }
       } catch (err) {
         Logger.error(`Failed to save ${this.config.logLabel} bundle`, err);
         if (session.isCurrent(snapshot)) {

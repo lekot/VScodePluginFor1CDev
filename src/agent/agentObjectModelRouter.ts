@@ -245,44 +245,61 @@ export async function dispatchObjectModelUpdate(
       updateObjectModelForAgent(root, { ...params, path: params.path!, aspect: 'localization' } as AgentObjectModelUpdateParams));
   }
   if (isSubsystemDotPath(params.path)) {
+    if (params.dryRun === true || params.ifRev !== undefined) {
+      return {
+        success: false,
+        code: 'UNSUPPORTED_OPTION',
+        error: 'Subsystem command-interface updates do not support dryRun or ifRev.',
+      };
+    }
     const parsed = subsystemCommandInterfacePatchSchema.safeParse(params.patch);
     if (!parsed.success) {
       return invalidArgs(`Invalid Subsystem patch: ${parsed.error.message}`);
     }
-    let lastResult: AgentResult<unknown> = { success: true };
+    const presentFields = [
+      parsed.data.commandVisibility !== undefined ? 'commandVisibility' : undefined,
+      parsed.data.commandOrder !== undefined ? 'commandOrder' : undefined,
+      parsed.data.subsystemsOrder !== undefined ? 'subsystemsOrder' : undefined,
+    ].filter((field): field is string => field !== undefined);
+    if (presentFields.length > 1) {
+      return invalidArgs(
+        `Subsystem patch supports one command-interface field per call until atomic batching is available; received: ${presentFields.join(', ')}.`,
+      );
+    }
     if (parsed.data.commandVisibility !== undefined) {
-      lastResult = (await executeCommand('1c-metadata-tree.agent.setSubsystemCommandVisibility', {
+      return (await executeCommand('1c-metadata-tree.agent.setSubsystemCommandVisibility', {
         ...scope,
         subsystemPath: params.path,
         commandName: parsed.data.commandVisibility.commandName,
         common: parsed.data.commandVisibility.common,
       })) as AgentResult<unknown>;
-      if (!lastResult.success) {
-        return lastResult;
-      }
     }
     if (parsed.data.commandOrder !== undefined) {
-      lastResult = (await executeCommand('1c-metadata-tree.agent.setSubsystemCommandOrder', {
+      return (await executeCommand('1c-metadata-tree.agent.setSubsystemCommandOrder', {
         ...scope,
         subsystemPath: params.path,
         entries: parsed.data.commandOrder,
       })) as AgentResult<unknown>;
-      if (!lastResult.success) {
-        return lastResult;
-      }
     }
     if (parsed.data.subsystemsOrder !== undefined) {
-      lastResult = (await executeCommand('1c-metadata-tree.agent.setSubsystemSubsystemsOrder', {
+      return (await executeCommand('1c-metadata-tree.agent.setSubsystemSubsystemsOrder', {
         ...scope,
         subsystemPath: params.path,
         order: parsed.data.subsystemsOrder,
       })) as AgentResult<unknown>;
     }
-    return lastResult;
+    return invalidArgs('Subsystem patch must specify one command-interface field.');
   }
 
   const { rootTag, objectName } = extractAddressParts(params.path);
   if (rootTag === 'Role') {
+    if (params.dryRun === true || params.ifRev !== undefined) {
+      return {
+        success: false,
+        code: 'UNSUPPORTED_OPTION',
+        error: 'Role rights updates do not support dryRun or ifRev.',
+      };
+    }
     const parsed = roleRightsPatchSchema.safeParse(params.patch);
     if (!parsed.success) {
       return invalidArgs(`Invalid Role rights patch: ${parsed.error.message}`);
@@ -309,6 +326,13 @@ export async function dispatchObjectModelUpdate(
     })) as AgentResult<unknown>;
   }
   if (rootTag === 'ChartOfCharacteristicTypes') {
+    if (params.dryRun === true || params.ifRev !== undefined) {
+      return {
+        success: false,
+        code: 'UNSUPPORTED_OPTION',
+        error: 'ChartOfCharacteristicTypes predefined type updates do not support dryRun or ifRev.',
+      };
+    }
     const parsed = predefinedCharacteristicPatchSchema.safeParse(params.patch);
     if (!parsed.success) {
       return invalidArgs(`Invalid ChartOfCharacteristicTypes patch: ${parsed.error.message}`);

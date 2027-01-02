@@ -120,6 +120,10 @@ suite('Configuration project scaffold', () => {
       path.join(process.cwd(), 'out', 'src', 'utils', 'elementNameValidator.js'),
       path.join(distRoot, 'utils', 'elementNameValidator.js'),
     );
+    await fs.promises.copyFile(
+      path.join(process.cwd(), 'out', 'src', 'utils', 'resolveBundledAssetPath.js'),
+      path.join(distRoot, 'utils', 'resolveBundledAssetPath.js'),
+    );
     await fs.promises.cp(
       path.join(process.cwd(), 'resources', 'configuration-project'),
       path.join(extensionRoot, 'resources', 'configuration-project'),

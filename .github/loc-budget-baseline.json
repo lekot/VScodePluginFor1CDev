@@ -67,7 +67,7 @@
       "reason": "1C SDBL query AST parser (#201)"
     },
     "src/rolesEditor/rolesRightsEditorProvider.ts": {
-      "maxLines": 1453,
+      "maxLines": 1444,
       "reason": "Roles rights editor webview provider (#201)"
     },
     "src/services/configurationSession/mutationPlan.ts": {

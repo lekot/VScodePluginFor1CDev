@@ -64,7 +64,7 @@ suite('Unified objectModel router (Issue #449)', () => {
     assert.strictEqual((await dispatchObjectModelGet({}, runForConfiguration, exec)).code, 'INVALID_ARGUMENTS');
   });
 
-  test('dispatchObjectModelUpdate routes Role, EventSubscription, Subsystem (multi-field), ChartOfCharacteristicTypes, Form, and Localization', async () => {
+  test('dispatchObjectModelUpdate routes Role, EventSubscription, Subsystem (single-field), ChartOfCharacteristicTypes, Form, and Localization', async () => {
     const { calls, exec, runForConfiguration } = createRecorder();
 
     await dispatchObjectModelUpdate({
@@ -91,7 +91,19 @@ suite('Unified objectModel router (Issue #449)', () => {
       path: 'Subsystem.Sales',
       patch: {
         commandVisibility: { commandName: 'Catalog.Goods.StandardCommand.OpenList', common: 'visible' },
+      },
+    }, runForConfiguration, exec);
+    await dispatchObjectModelUpdate({
+      configurationId: 'cfg',
+      path: 'Subsystem.Sales',
+      patch: {
         commandOrder: [{ commandName: 'Catalog.Goods.StandardCommand.OpenList', commandGroup: 'NavigationPanelOrdinary' }],
+      },
+    }, runForConfiguration, exec);
+    await dispatchObjectModelUpdate({
+      configurationId: 'cfg',
+      path: 'Subsystem.Sales',
+      patch: {
         subsystemsOrder: ['Orders'],
       },
     }, runForConfiguration, exec);
@@ -129,21 +141,34 @@ suite('Unified objectModel router (Issue #449)', () => {
     assert.strictEqual((await dispatchObjectModelUpdate({ path: 'Subsystem.Sales', patch: {} }, runForConfiguration, exec)).code, 'INVALID_ARGUMENTS');
     assert.strictEqual((await dispatchObjectModelUpdate({ path: 'ChartOfCharacteristicTypes.Props', patch: {} }, runForConfiguration, exec)).code, 'INVALID_ARGUMENTS');
 
-    // Short-circuit Subsystem multi-step on failure
-    const failingExec = async (command: string): Promise<AgentResult<unknown>> => (
-      command.endsWith('setSubsystemCommandVisibility')
-        ? { success: false, code: 'FAIL', error: 'stop' }
-        : { success: true }
-    );
-    const shortCircuited = await dispatchObjectModelUpdate({
+    // Reject multi-field Subsystem updates until atomic batching is supported (no side effects)
+    const beforeMulti = calls.length;
+    const multiSubsystem = await dispatchObjectModelUpdate({
       path: 'Subsystem.Sales',
       patch: {
         commandVisibility: { commandName: 'X', common: 'hidden' },
         commandOrder: [],
       },
-    }, runForConfiguration, failingExec);
-    assert.strictEqual(shortCircuited.success, false);
-    assert.strictEqual(shortCircuited.code, 'FAIL');
+    }, runForConfiguration, exec);
+    assert.strictEqual(multiSubsystem.success, false);
+    assert.strictEqual(multiSubsystem.code, 'INVALID_ARGUMENTS');
+    assert.strictEqual(calls.length, beforeMulti);
+
+    // Fail-closed when dryRun or ifRev is passed to targets that do not support them
+    for (const unsupported of [
+      { path: 'Role.Operator', patch: { objects: ['Catalog.Goods: @view'] }, dryRun: true },
+      { path: 'Role.Operator', patch: { objects: ['Catalog.Goods: @view'] }, ifRev: 'rev-1' },
+      { path: 'Subsystem.Sales', patch: { subsystemsOrder: ['Orders'] }, dryRun: true },
+      { path: 'Subsystem.Sales', patch: { subsystemsOrder: ['Orders'] }, ifRev: 'rev-1' },
+      { path: 'ChartOfCharacteristicTypes.Props', patch: { predefinedName: 'Color', types: ['xs:string'] }, dryRun: true },
+      { path: 'ChartOfCharacteristicTypes.Props', patch: { predefinedName: 'Color', types: ['xs:string'] }, ifRev: 'rev-1' },
+    ]) {
+      const before = calls.length;
+      const res = await dispatchObjectModelUpdate(unsupported, runForConfiguration, exec);
+      assert.strictEqual(res.success, false, `expected fail-closed for ${unsupported.path}`);
+      assert.strictEqual(res.code, 'UNSUPPORTED_OPTION');
+      assert.strictEqual(calls.length, before, `must not execute commands for ${unsupported.path}`);
+    }
   });
 
   test('dispatchObjectModelAction and dispatchObjectModelLiveAction route all XDTO and SKD actions and forward cancellation', async () => {

@@ -7,7 +7,6 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import type { ExtensionState } from '../state/extensionState';
 import type {
-  ExtensionRuntimeHandles,
   ExtensionStateAssembly,
   ExtensionStateCompositionPort,
 } from '../state/extensionStateComposition';
@@ -43,32 +42,7 @@ import {
 } from '../reload/requestConfigurationReload';
 import { reconcileAfterCommit } from '../reload/reconciliation';
 import { MetadataTreeDataProvider } from '../providers/treeDataProvider';
-import { PropertiesProvider } from '../providers/propertiesProvider';
-import { TypeEditorProvider } from '../providers/typeEditorProvider';
-import { RolesRightsEditorProvider } from '../rolesEditor/rolesRightsEditorProvider';
-import { CompositionEditorProvider } from '../compositionEditor/compositionEditorProvider';
-import { SubsystemStrategy } from '../compositionEditor/strategies/subsystemStrategy';
-import { ExchangePlanStrategy } from '../compositionEditor/strategies/exchangePlanStrategy';
-import { CommonAttributeStrategy } from '../compositionEditor/strategies/commonAttributeStrategy';
-import { FunctionalOptionStrategy } from '../compositionEditor/strategies/functionalOptionStrategy';
-import { FilterCriterionStrategy } from '../compositionEditor/strategies/filterCriterionStrategy';
-import { SubsystemCommandInterfaceProvider } from '../subsystemCommandInterfaceEditor';
-import { XdtoPackageEditorProvider } from '../xdtoPackageEditor';
-import { HttpServiceEditorProvider } from '../httpServiceEditor';
-import { WebServiceEditorProvider } from '../webServiceEditor';
-import { IntegrationServiceEditorProvider } from '../integrationServiceEditor';
-import { ExternalDataSourceEditorProvider } from '../externalDataSourceEditor';
-import { BusinessProcessEditorProvider } from '../businessProcessEditor';
-import { TaskEditorProvider } from '../taskEditor';
-import { LocalizationEditorProvider } from '../localizationEditor';
-import { FormEditorProvider } from '../formEditor/formEditorProvider';
-import { MxlPreviewProvider } from '../mxlPreview/mxlPreviewProvider';
-import {
-  TEMPLATE_EDITOR_VIEW_TYPE,
-  TemplateEditorProvider,
-} from '../templateEditor/templateEditorProvider';
-import { registerTemplateDiffCommands } from '../templateEditor/templateDiffPanel';
-import { registerFormDiffCommands } from '../formEditor/formDiffPanel';
+import { createEditorsFeatureComposition } from './editorsFeatureComposition';
 import { INFOBASE_TREE_VIEW_ID, InfobaseTreeDataProvider } from '../infobases/infobaseTreeProvider';
 import { registerIbcmdInfobaseHooks } from '../services/ibcmdService';
 import { resetIbcmdService } from '../services/ibcmd/ibcmdServiceSingleton';
@@ -102,7 +76,6 @@ import {
   resolveRepositoryTreeDecoration,
 } from '../services/configurationRepository/repositoryTreeDecorations';
 import { registerAllCommands } from '../commands';
-import { MetadataType } from '../models/treeNode';
 import { Logger } from '../utils/logger';
 import { getActivationSubscriptionScope } from './activationSubscriptionScope';
 import {
@@ -670,110 +643,19 @@ export class ExtensionCompositionRoot implements vscode.Disposable {
     this._requestConfigurationReload = createRequestConfigurationReload(createRequestReloadContext(this.state));
   }
 
-  private registerHandle<K extends keyof ExtensionRuntimeHandles>(
-    key: K,
-    instance: NonNullable<ExtensionRuntimeHandles[K]> & vscode.Disposable,
-  ): void {
-    this.registerDisposable(String(key), instance);
-    this.composition.publish({ [key]: instance } as Partial<ExtensionRuntimeHandles>);
-  }
-
   private async defaultInitEditors(): Promise<void> {
-    const compositionDeps = {
+    createEditorsFeatureComposition({
+      context: this.context,
+      state: this.state,
       loadMetadataTree: () => this._workspaceFolderLifecycle.loadMetadataTree(),
       invalidateTreeCacheOnly: (cp: string) => this.lifecycle.invalidateTreeCacheOnly(cp),
-    };
-
-    this.registerHandle('typeEditorProvider', new TypeEditorProvider(this.context));
-    this.registerHandle('rolesRightsEditorProvider', new RolesRightsEditorProvider(this.context));
-    this.registerHandle('subsystemCompositionEditorProvider', new CompositionEditorProvider(this.context, compositionDeps, SubsystemStrategy));
-    this.registerHandle('exchangePlanCompositionEditorProvider', new CompositionEditorProvider(this.context, compositionDeps, ExchangePlanStrategy));
-    this.registerHandle('commonAttributeCompositionEditorProvider', new CompositionEditorProvider(this.context, compositionDeps, CommonAttributeStrategy));
-    this.registerHandle('functionalOptionCompositionEditorProvider', new CompositionEditorProvider(this.context, compositionDeps, FunctionalOptionStrategy));
-    this.registerHandle('filterCriterionCompositionEditorProvider', new CompositionEditorProvider(this.context, compositionDeps, FilterCriterionStrategy));
-    this.registerHandle('subsystemCommandInterfaceProvider', new SubsystemCommandInterfaceProvider(this.context));
-    this.registerHandle('xdtoPackageEditorProvider', new XdtoPackageEditorProvider(this.context));
-    this.registerHandle('httpServiceEditorProvider', new HttpServiceEditorProvider(this.context));
-    this.registerHandle('webServiceEditorProvider', new WebServiceEditorProvider(this.context));
-    this.registerHandle('integrationServiceEditorProvider', new IntegrationServiceEditorProvider(this.context));
-    this.registerHandle('externalDataSourceEditorProvider', new ExternalDataSourceEditorProvider(this.context));
-    this.registerHandle('businessProcessEditorProvider', new BusinessProcessEditorProvider(this.context));
-    this.registerHandle('taskEditorProvider', new TaskEditorProvider(this.context));
-    this.registerHandle('localizationEditorProvider', new LocalizationEditorProvider(this.context));
-
-    const propertiesProvider = new PropertiesProvider(
-      this.context,
-      this.state.treeDataProvider!,
-      this.state.typeEditorProvider!,
-      (payload) => {
-        this.state.formEditorProvider?.applySelectionPropertyChange(payload);
+      registerDisposable: (name, disposable) => {
+        this.registerDisposable(name, disposable);
       },
-      (payload) => {
-        this.state.formEditorProvider?.gotoEventHandler(payload);
+      publish: (partial) => {
+        this.composition.publish(partial);
       },
-      (payload) => {
-        this.state.formEditorProvider?.createEventHandler(payload);
-      },
-    );
-    this.registerDisposable('propertiesProvider', propertiesProvider);
-    this.composition.publish({ propertiesProvider });
-
-    if (this.state.treeView) {
-      const treeSelectionDisposable = this.state.treeView.onDidChangeSelection(async (e) => {
-        if (e.selection.length > 0) {
-          const selectedNode = e.selection[0];
-          Logger.debug(`Tree selection changed: ${selectedNode.name}`);
-
-          if (selectedNode.type === MetadataType.Role && selectedNode.filePath) {
-            if (this.state.rolesRightsEditorProvider?.isOpen()) {
-              await this.state.rolesRightsEditorProvider.updateIfOpen(selectedNode);
-            }
-          } else if (this.state.propertiesProvider?.isOpen()) {
-            await this.state.propertiesProvider.updateIfOpen(selectedNode);
-          }
-        }
-      });
-      this.registerDisposable('treeSelectionDisposable', treeSelectionDisposable);
-    }
-
-    const formEditor = new FormEditorProvider((payload) => {
-      if (this.state.propertiesProvider) {
-        void this.state.propertiesProvider.showFormSelectionProperties(payload);
-      }
     });
-    this.registerDisposable('formEditorProviderInstance', formEditor);
-    this.composition.publish({ formEditorProvider: formEditor });
-    this.registerDisposable(
-      'formEditorProvider',
-      vscode.window.registerCustomEditorProvider('1c-form-editor', formEditor, {
-        webviewOptions: { retainContextWhenHidden: true },
-      }),
-    );
-
-    const mxlPreview = new MxlPreviewProvider();
-    this.registerDisposable(
-      'mxlPreviewProvider',
-      vscode.window.registerCustomEditorProvider('1c-mxl-preview', mxlPreview, {
-        webviewOptions: { retainContextWhenHidden: true },
-        supportsMultipleEditorsPerDocument: true,
-      }),
-    );
-    this.composition.publish({ mxlPreviewProvider: mxlPreview });
-
-    this.registerDisposable(
-      'templateEditorProvider',
-      vscode.window.registerCustomEditorProvider(
-        TEMPLATE_EDITOR_VIEW_TYPE,
-        new TemplateEditorProvider(this.context.extensionUri),
-        { webviewOptions: { retainContextWhenHidden: true } },
-      ),
-    );
-    for (const disposable of registerTemplateDiffCommands(this.context.extensionUri)) {
-      this.registerDisposable('templateDiffCommand', disposable);
-    }
-    for (const disposable of registerFormDiffCommands(this.context.extensionUri)) {
-      this.registerDisposable('formDiffCommand', disposable);
-    }
   }
 
   private defaultInitSupportServices(infra: ConfigurationInfrastructure): void {

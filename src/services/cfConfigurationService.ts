@@ -1,5 +1,4 @@
 import * as fs from 'fs';
-import { createRequire } from 'module';
 import * as os from 'os';
 import * as path from 'path';
 import { CONFIGURATION_XML } from '../constants/fileNames';
@@ -18,8 +17,6 @@ import {
 } from './ibcmd/IbcmdStreamingRunner';
 import { interpretIbcmdInfobaseOutcome } from './ibcmd/ibcmdInfobaseOperationResult';
 import type { IbcmdConsoleOutputEncoding } from './ibcmd/ibcmdConsoleEncodingTypes';
-
-const requireFromHere = createRequire(__filename);
 
 export interface CfConfigurationServiceDeps {
   resolveExecutablePath: () => Promise<IbcmdPathResolveResult>;
@@ -51,13 +48,9 @@ export interface BuildCfFromXmlConfigurationParams {
   token: IbcmdStreamCancellation;
 }
 
-function defaultDeps(): CfConfigurationServiceDeps {
-  const { getIbcmdService } = requireFromHere(
-    './ibcmd/ibcmdServiceSingleton',
-  ) as typeof import('./ibcmd/ibcmdServiceSingleton');
-  const { getIbcmdConsoleOutputEncodingSetting } = requireFromHere(
-    './metadataTreeSettings',
-  ) as typeof import('./metadataTreeSettings');
+async function defaultDeps(): Promise<CfConfigurationServiceDeps> {
+  const { getIbcmdService } = await import('./ibcmd/ibcmdServiceSingleton');
+  const { getIbcmdConsoleOutputEncodingSetting } = await import('./metadataTreeSettings');
   const ibcmd = getIbcmdService();
   return {
     resolveExecutablePath: () => ibcmd.resolveExecutablePathAsync(),
@@ -207,36 +200,37 @@ function ibcmdNotFoundResult(resolved: IbcmdPathResolveResult): CfConfigurationO
 
 export async function decomposeCfToXmlDirectory(
   params: DecomposeCfToXmlDirectoryParams,
-  deps: CfConfigurationServiceDeps = defaultDeps(),
+  deps?: CfConfigurationServiceDeps,
 ): Promise<CfConfigurationOperationResult> {
+  const effectiveDeps = deps ?? await defaultDeps();
   const cfValidation = await ensureExistingFile(params.cfPath, 'CF-файл');
   if (cfValidation) {
     return cfValidation;
   }
   await fs.promises.mkdir(params.outDir, { recursive: true });
 
-  const resolved = await deps.resolveExecutablePath();
+  const resolved = await effectiveDeps.resolveExecutablePath();
   if (resolved.kind !== 'resolved') {
     return ibcmdNotFoundResult(resolved);
   }
 
   let tempRoot: string | null = null;
   try {
-    const prepared = await prepareTempConnection(resolved.path, deps, params.token);
+    const prepared = await prepareTempConnection(resolved.path, effectiveDeps, params.token);
     tempRoot = prepared.tempRoot;
     if (!prepared.ok) {
       return prepared.result;
     }
 
-    const outcome = await deps.runStreaming({
+    const outcome = await effectiveDeps.runStreaming({
       executablePath: resolved.path,
       args: buildInfobaseConfigExportArgs(prepared.connection, params.outDir, {
         file: params.cfPath,
         force: true,
       }),
-      timeoutMs: deps.getTimeoutMs(),
+      timeoutMs: effectiveDeps.getTimeoutMs(),
       cancellation: params.token,
-      consoleOutputEncoding: deps.getConsoleOutputEncoding(),
+      consoleOutputEncoding: effectiveDeps.getConsoleOutputEncoding(),
     });
     const interpreted = interpretIbcmdInfobaseOutcome('export', outcome);
     return {
@@ -254,35 +248,36 @@ export async function decomposeCfToXmlDirectory(
 
 export async function buildCfFromXmlConfiguration(
   params: BuildCfFromXmlConfigurationParams,
-  deps: CfConfigurationServiceDeps = defaultDeps(),
+  deps?: CfConfigurationServiceDeps,
 ): Promise<CfConfigurationOperationResult> {
+  const effectiveDeps = deps ?? await defaultDeps();
   const rootValidation = await ensureConfigurationRoot(params.configRoot);
   if (rootValidation) {
     return rootValidation;
   }
   await fs.promises.mkdir(path.dirname(params.outFile), { recursive: true });
 
-  const resolved = await deps.resolveExecutablePath();
+  const resolved = await effectiveDeps.resolveExecutablePath();
   if (resolved.kind !== 'resolved') {
     return ibcmdNotFoundResult(resolved);
   }
 
   let tempRoot: string | null = null;
   try {
-    const prepared = await prepareTempConnection(resolved.path, deps, params.token);
+    const prepared = await prepareTempConnection(resolved.path, effectiveDeps, params.token);
     tempRoot = prepared.tempRoot;
     if (!prepared.ok) {
       return prepared.result;
     }
 
-    const outcome = await deps.runStreaming({
+    const outcome = await effectiveDeps.runStreaming({
       executablePath: resolved.path,
       args: buildInfobaseConfigImportArgs(prepared.connection, params.configRoot, {
         outFile: params.outFile,
       }),
-      timeoutMs: deps.getTimeoutMs(),
+      timeoutMs: effectiveDeps.getTimeoutMs(),
       cancellation: params.token,
-      consoleOutputEncoding: deps.getConsoleOutputEncoding(),
+      consoleOutputEncoding: effectiveDeps.getConsoleOutputEncoding(),
     });
     const interpreted = interpretIbcmdInfobaseOutcome('import', outcome);
     return {

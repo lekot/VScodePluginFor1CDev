@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { parseXmlDocument } from '../compareMerge/xml/xmlDom';
+import { parseXmlDocument } from '../utils/xml/xmlDom';
 import { findChild, getChildText } from '../utils/xml/designerMetadataXmlHelpers';
 import type { LocalizationLanguageInfo, LocalizationWorkspaceContext } from './localizationTypes';
 

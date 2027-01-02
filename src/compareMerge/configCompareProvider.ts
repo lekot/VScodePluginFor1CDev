@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 
 import { escapeJsonForScript } from '../utils/escapeJsonForScript';
 import { Logger } from '../utils/logger';
+import { resolveBundledHtmlPath } from '../utils/resolveBundledAssetPath';
 import { renderSecureWebviewHtml } from '../utils/webviewSecurity';
 import type { MutationFailureProjection } from '../services/configurationSession/mutationReceiptError';
 import type { BslModuleComparisonResolution } from './bsl/bslModuleComparison';
@@ -922,13 +923,12 @@ function readConfigCompareWebviewTemplate(): string {
   return htmlPath ? fs.readFileSync(htmlPath, 'utf8') : DEFAULT_CONFIG_COMPARE_WEBVIEW_HTML;
 }
 function resolveConfigCompareWebviewHtmlPath(): string | undefined {
-  const candidates = [
-    path.join(__dirname, 'configCompareWebview.html'),
-    path.join(__dirname, '..', '..', 'src', 'compareMerge', 'configCompareWebview.html'),
-    path.join(__dirname, '..', '..', '..', 'src', 'compareMerge', 'configCompareWebview.html'),
-    path.join(process.cwd(), 'src', 'compareMerge', 'configCompareWebview.html'),
-  ];
-  return candidates.find((candidate) => fs.existsSync(candidate));
+  const resolved = resolveBundledHtmlPath(__dirname, undefined, path.join('compareMerge', 'configCompareWebview.html'));
+  if (fs.existsSync(resolved)) {
+    return resolved;
+  }
+  const cwdCandidate = path.join(process.cwd(), 'src', 'compareMerge', 'configCompareWebview.html');
+  return fs.existsSync(cwdCandidate) ? cwdCandidate : undefined;
 }
 function assertNever(value: never): never {
   throw new Error(`Unexpected configuration compare message: ${String(value)}`);

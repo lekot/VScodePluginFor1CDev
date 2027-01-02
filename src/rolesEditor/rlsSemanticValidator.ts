@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { elementChildren, parseXmlDocument, textContent } from '../compareMerge/xml/xmlDom';
+import { elementChildren, parseXmlDocument, textContent } from '../utils/xml/xmlDom';
 import { findChild, getChildText, isValid1cIdentifier } from '../utils/xml/designerMetadataXmlHelpers';
 import { getRoleRightByXmlName } from './roleRightsRegistry';
 import { RIGHTS_PARITY_MATRIX_VERSION, resolveObjectRightsRule } from './rightsParityMatrix';

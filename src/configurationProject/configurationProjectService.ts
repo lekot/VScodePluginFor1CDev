@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { resolveBundledResourceDir } from '../utils/resolveBundledAssetPath';
 import { randomUUID } from 'crypto';
 import { XMLValidator } from 'fast-xml-parser';
 import {
@@ -68,7 +69,7 @@ const CONTAINED_OBJECT_CLASS_IDS = [
   'fb282519-d103-4dd3-bc12-cb271d631dfc',
 ] as const;
 
-const DEFAULT_TEMPLATE_DIRECTORY = path.resolve(__dirname, '../../resources/configuration-project');
+const DEFAULT_TEMPLATE_DIRECTORY = resolveBundledResourceDir(__dirname, 'configuration-project');
 
 /** Creates the pinned empty Designer XML 2.20 profile without starting the 1C platform. */
 export class ConfigurationProjectService {
