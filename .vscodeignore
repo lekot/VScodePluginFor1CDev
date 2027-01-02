@@ -52,8 +52,6 @@ shcntx_help.db
 !resources/help/shcntx_help.db
 DEVELOPING.md
 node_modules/**
-!node_modules/sql.js/
-!node_modules/sql.js/dist/
 !node_modules/sql.js/dist/sql-wasm.wasm
 coverage/tmp/**
 .playwright-mcp/
